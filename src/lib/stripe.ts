@@ -11,14 +11,20 @@ export function hasRealStripeSecretKey(): boolean {
   );
 }
 
+export function hasLiveStripeSecretKey(): boolean {
+  const key = (process.env.STRIPE_SECRET_KEY || '').trim();
+  return (
+    key.startsWith('sk_live_') &&
+    !key.includes('sample') &&
+    !key.includes('placeholder')
+  );
+}
+
 export function isDemoCheckoutAllowed(): boolean {
-  if (getAppEnv() === 'production') {
+  if (getAppEnv() === 'production' || hasLiveStripeSecretKey()) {
     return false;
   }
-  return (
-    !hasRealStripeSecretKey() &&
-    (process.env.ALLOW_DEMO_CHECKOUT || '').trim().toLowerCase() === 'true'
-  );
+  return (process.env.ALLOW_DEMO_CHECKOUT || '').trim().toLowerCase() === 'true';
 }
 
 function getDemoSigningSecret(): string {
@@ -59,6 +65,120 @@ export function requireStripe(): Stripe {
     throw new Error('Stripe 클라이언트 초기화에 실패했습니다.');
   }
   return client;
+}
+
+export async function createStripeSetupIntent(params: {
+  customerEmail: string;
+  customerName?: string;
+  metadata?: Record<string, string>;
+  demoMode?: boolean;
+}): Promise<{
+  clientSecret: string;
+  setupIntentId: string;
+  customerId?: string;
+  demoMode: boolean;
+}> {
+  if (params.demoMode) {
+    if (!isDemoCheckoutAllowed()) {
+      throw new Error(
+        '데모 결제 시뮬레이션 모드가 비활성화되어 있거나 실제 Stripe 키가 이미 설정되어 있습니다.'
+      );
+    }
+
+    const ts = Date.now().toString(36);
+    const nonce = crypto.randomBytes(6).toString('hex');
+    const sig = computeDemoSig(ts, nonce, 0, 0);
+    const setupIntentId = `seti_demo_${ts}_${nonce}_${sig}`;
+
+    return {
+      clientSecret: `demo_secret_${setupIntentId}`,
+      setupIntentId,
+      customerId: 'cus_demo',
+      demoMode: true,
+    };
+  }
+
+  const stripeClient = requireStripe();
+  const email = params.customerEmail.trim().toLowerCase();
+  const existingCustomers = await stripeClient.customers.list({ email, limit: 1 });
+  const customer =
+    existingCustomers.data[0] ||
+    (await stripeClient.customers.create({
+      email,
+      name: params.customerName?.trim() || undefined,
+    }));
+
+  const setupIntent = await stripeClient.setupIntents.create({
+    customer: customer.id,
+    automatic_payment_methods: { enabled: true },
+    usage: 'off_session',
+    metadata: {
+      mode: 'card_on_file',
+      ...params.metadata,
+    },
+  });
+
+  if (!setupIntent.client_secret) {
+    throw new Error('Stripe SetupIntent client_secret 생성에 실패했습니다.');
+  }
+
+  return {
+    clientSecret: setupIntent.client_secret,
+    setupIntentId: setupIntent.id,
+    customerId: customer.id,
+    demoMode: false,
+  };
+}
+
+export async function verifySucceededSetupIntent(params: {
+  setupIntentId: string;
+}): Promise<{
+  setupIntentId: string;
+  customerId?: string;
+  paymentMethodId?: string;
+  demoMode: boolean;
+}> {
+  const id = (params.setupIntentId || '').trim();
+  if (id.startsWith('seti_demo_')) {
+    if (!isDemoCheckoutAllowed()) {
+      throw new Error('데모 결제 모드가 비활성화되어 있어 데모 카드 등록을 승인할 수 없습니다.');
+    }
+    const match = /^seti_demo_([a-z0-9]+)_([a-f0-9]{12})_([a-f0-9]{16})$/.exec(id);
+    if (!match) {
+      throw new Error('유효하지 않은 데모 SetupIntent 형식입니다.');
+    }
+    const [, ts, nonce, providedSig] = match;
+    const expectedSig = computeDemoSig(ts, nonce, 0, 0);
+    const expectedBuf = Buffer.from(expectedSig, 'utf-8');
+    const providedBuf = Buffer.from(providedSig, 'utf-8');
+    if (
+      expectedBuf.length !== providedBuf.length ||
+      !crypto.timingSafeEqual(expectedBuf, providedBuf)
+    ) {
+      throw new Error('데모 SetupIntent 서명 검증에 실패했습니다.');
+    }
+    return {
+      setupIntentId: id,
+      customerId: 'cus_demo',
+      paymentMethodId: 'pm_demo',
+      demoMode: true,
+    };
+  }
+
+  const stripeClient = requireStripe();
+  const intent = await stripeClient.setupIntents.retrieve(id);
+  if (intent.status !== 'succeeded') {
+    throw new Error(`카드 등록이 완료되지 않았습니다. (현재 상태: ${intent.status})`);
+  }
+  return {
+    setupIntentId: intent.id,
+    customerId: typeof intent.customer === 'string' ? intent.customer : intent.customer?.id,
+    paymentMethodId:
+      typeof intent.payment_method === 'string'
+        ? intent.payment_method
+        : intent.payment_method?.id,
+    demoMode: false,
+  };
 }
 
 // 결제 인텐트 생성 (데모 모드 허용 조건 미충족 시 실제 Stripe API만 사용)

@@ -21,9 +21,9 @@ import GiftCardVoucher from '@/components/GiftCardVoucher';
 import Footer from '@/components/Footer';
 import { GiftCardDesignId } from '@/types/gift-card';
 import { normalizeGiftCardCode } from '@/lib/barcode';
-
-const BOOKING_URL =
-  process.env.NEXT_PUBLIC_BOOKING_URL || 'https://kheadspawellness.glossgenius.com';
+import { getBookingHref } from '@/lib/booking-config';
+import BookNowTrigger from '@/components/BookNowTrigger';
+import { usePersistedLang } from '@/lib/lang-store';
 
 const STUDIO_LOCATIONS = [
   {
@@ -31,27 +31,30 @@ const STUDIO_LOCATIONS = [
     regionKo: '뉴욕 맨해튼',
     nameEn: 'Manhattan Flagship',
     nameKo: '맨해튼 플래그십',
-    address: '820 Washington St, New York, NY',
-    noteEn: 'Heart of Meatpacking District',
-    noteKo: '미트패킹 디스트릭트 본점',
+    address: 'Suite 16 & 25, 94 Gansevoort Street, New York, NY 10014',
+    noteEn: 'Across from the Whitney Museum · Meatpacking District',
+    noteKo: '휘트니 미술관 맞은편 · 미트패킹 디스트릭트',
+    bookingUrl: getBookingHref('manhattan'),
   },
   {
     regionEn: 'Bergen County, NJ',
     regionKo: '뉴저지 노우드',
     nameEn: 'Norwood Studio',
     nameKo: '노우드 스튜디오',
-    address: '450 Livingston St, Norwood, NJ',
-    noteEn: 'Serene Private Scalp Chambers',
-    noteKo: '프라이빗 두피 테라피 룸 완비',
+    address: '521 Livingston Street #14, Norwood, NJ 07648',
+    noteEn: 'Bergen County · Private Scalp Chambers',
+    noteKo: '버겐 카운티 · 프라이빗 두피 테라피 룸',
+    bookingUrl: getBookingHref('norwood'),
   },
   {
-    regionEn: 'Hudson Palisades, NJ',
+    regionEn: 'Bergen County, NJ',
     regionKo: '뉴저지 포트리',
     nameEn: 'Fort Lee Studio',
     nameKo: '포트리 스튜디오',
-    address: '204 Tom Hunter Rd, Fort Lee, NJ',
-    noteEn: 'Minutes from George Washington Bridge',
-    noteKo: '조지 워싱턴 브릿지 인접',
+    address: '2175 Lemoine Avenue #103, Fort Lee, NJ 07024',
+    noteEn: 'Bergen County · Minutes from George Washington Bridge',
+    noteKo: '버겐 카운티 · 조지 워싱턴 브릿지 인접',
+    bookingUrl: getBookingHref('fort-lee'),
   },
 ];
 
@@ -85,8 +88,8 @@ export default function Home() {
   const [manualTab, setManualTab] = useState<'buy' | 'check' | 'staff' | null>(null);
   const [amount, setAmount] = useState<number>(200);
   const [recipientName, setRecipientName] = useState<string>('');
-  const [designId, setDesignId] = useState<GiftCardDesignId>('signature-gold');
-  const [lang, setLang] = useState<'ko' | 'en'>('en');
+  const [designId, setDesignId] = useState<GiftCardDesignId>('thanksgiving');
+  const [lang, setLang] = usePersistedLang();
   const [discountRate, setDiscountRate] = useState<number>(20);
   const [isPromoActive, setIsPromoActive] = useState<boolean>(true);
   const [demoCheckoutAvailable, setDemoCheckoutAvailable] = useState<boolean>(
@@ -227,7 +230,7 @@ export default function Home() {
                       <p className="text-sm sm:text-base text-[#424844] max-w-2xl leading-relaxed">
                         {lang === 'ko'
                           ? '정밀 두피 진단부터 세라믹 워터폴 바신 테라피까지. 맨해튼·노우드·포트리 3개 지점에서 유효기간 제한 없이 자유롭게 사용할 수 있는 바코드 디지털 바우처를 즉시 또는 예약 발송하세요.'
-                          : 'Gift restorative Korean scalp diagnosis, herbal steam infusion, and waterfall ceramic basin therapy across Manhattan, Norwood, and Fort Lee. Delivered via Email and SMS with a scannable pass that never expires.'}
+                          : 'Gift restorative Korean scalp diagnosis, herbal steam infusion, and waterfall ceramic basin therapy across Manhattan, Norwood, and Fort Lee. Delivered via Email with a scannable barcode & QR pass that never expires.'}
                       </p>
                     </div>
 
@@ -245,7 +248,7 @@ export default function Home() {
                             <span>
                               {lang === 'ko'
                                 ? '1D 바코드 · QR 코드 즉시 발급'
-                                : 'Instant Email & SMS Barcode + QR Pass'}
+                                : 'Instant Email Barcode + QR Pass'}
                             </span>
                           </li>
                           <li className="flex items-center gap-2">
@@ -315,15 +318,13 @@ export default function Home() {
                             : 'Signature Rituals Redeemable With Every Card'}
                         </h2>
                       </div>
-                      <a
-                        href={BOOKING_URL}
-                        target="_blank"
-                        rel="noopener noreferrer"
+                      <BookNowTrigger
+                        lang={lang}
                         className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[#775a19] hover:text-[#061910] transition"
                       >
                         <span>{lang === 'ko' ? '전체 시술 메뉴 예약 보기' : 'Explore Booking Menu'}</span>
                         <ArrowUpRight className="w-4 h-4" />
-                      </a>
+                      </BookNowTrigger>
                     </div>
 
                     <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
@@ -332,24 +333,24 @@ export default function Home() {
                           <div className="h-32 rounded-2xl bg-gradient-to-br from-[#1b2e24] to-[#061910] p-4 flex flex-col justify-between text-[#fff8f5]">
                             <div className="flex justify-between items-center">
                               <span className="px-2.5 py-0.5 rounded-full bg-white/15 text-[10px] font-semibold uppercase tracking-wider">
-                                45 Min · Detox
+                                50–60 Min · Essential
                               </span>
                               <Microscope className="w-5 h-5 text-[#ffdea5]" />
                             </div>
                             <span className="font-serif-luxury text-xl text-[#ffdea5]">
-                              {lang === 'ko' ? '스캘프 디톡스 익스프레스' : 'Scalp Detox Express'}
+                              {lang === 'ko' ? '코리안 헤드스파 — 리셋' : 'Korean Head Spa — The Reset'}
                             </span>
                           </div>
                           <p className="text-xs text-[#424844] leading-relaxed">
                             {lang === 'ko'
-                              ? '초고배율 마이크로 카메라 정밀 두피 진단, 모공 각질 스케일링 및 보태니컬 미스트로 상쾌한 두피 밸런스를 회복합니다.'
-                              : 'Includes microscopic scalp analysis, gentle exfoliation cleansing, and soothing botanical steam mist.'}
+                              ? '두피 각질 스케일링·세정 마사지·헤어 마스크·워터폴 린스(맨해튼·노우드), 또는 전 지점 이용 가능한 드라이 헤드스파(The Stillness Ritual) 입문 코스입니다.'
+                              : 'Scalp exfoliation, cleansing massage, hair mask, and waterfall rinse (Manhattan & Norwood), or Dry Head Spa — The Stillness Ritual at all 3 studios.'}
                           </p>
                         </div>
                         <div className="pt-3 border-t border-[#c2c8c2]/40 flex items-center justify-between text-xs">
-                          <span className="font-serif-luxury text-xl font-semibold text-[#061910]">$100+</span>
+                          <span className="font-serif-luxury text-xl font-semibold text-[#061910]">$130–$180</span>
                           <span className="text-[#775a19] font-semibold">
-                            {lang === 'ko' ? '$100 카드 추천' : 'Ideal with $100 Pass'}
+                            {lang === 'ko' ? '$150 카드 추천' : 'Ideal with $150 Pass'}
                           </span>
                         </div>
                       </div>
@@ -359,22 +360,22 @@ export default function Home() {
                           <div className="h-32 rounded-2xl bg-gradient-to-br from-[#2b3b5e] to-[#111827] p-4 flex flex-col justify-between text-[#fff8f5]">
                             <div className="flex justify-between items-center">
                               <span className="px-2.5 py-0.5 rounded-full bg-white/15 text-[10px] font-semibold uppercase tracking-wider">
-                                75 Min · Signature
+                                70 Min · Signature
                               </span>
                               <Droplets className="w-5 h-5 text-[#ffdea5]" />
                             </div>
                             <span className="font-serif-luxury text-xl text-[#ffdea5]">
-                              {lang === 'ko' ? '15단계 시그니처 워터폴 스파' : '15-Step Waterfall Sanctuary'}
+                              {lang === 'ko' ? '코리안 헤드스파 — 편안한 휴식' : 'Korean Head Spa — The Unwind'}
                             </span>
                           </div>
                           <p className="text-xs text-[#424844] leading-relaxed">
                             {lang === 'ko'
-                              ? '세라믹 바신 골든 워터폴, 허브 찜질, 림프 경락 데콜테·두피 마사지가 어우러진 대표 힐링 코스입니다.'
-                              : 'Our signature ceramic basin waterfall halo therapy paired with herbal steam and lymphatic neck-shoulder release.'}
+                              ? '세라믹 바신 워터폴 린스, 초음파 미스트, 헤어 마스크와 목·어깨 이완 케어까지 여유 있게 받는 대표 시그니처 프로그램입니다.'
+                              : 'Extended Korean head spa with scalp exfoliation, ultrasonic mist, nourishing hair mask, waterfall rinse, and neck-shoulder care.'}
                           </p>
                         </div>
                         <div className="pt-3 border-t border-[#c2c8c2]/40 flex items-center justify-between text-xs">
-                          <span className="font-serif-luxury text-xl font-semibold text-[#061910]">$200</span>
+                          <span className="font-serif-luxury text-xl font-semibold text-[#061910]">$170–$220</span>
                           <span className="text-[#775a19] font-semibold">
                             {lang === 'ko' ? '$200 베스트 추천' : 'Most Gifted $200 Pass'}
                           </span>
@@ -386,22 +387,22 @@ export default function Home() {
                           <div className="h-32 rounded-2xl bg-gradient-to-br from-[#423222] to-[#2e2216] p-4 flex flex-col justify-between text-[#fff8f5]">
                             <div className="flex justify-between items-center">
                               <span className="px-2.5 py-0.5 rounded-full bg-white/15 text-[10px] font-semibold uppercase tracking-wider">
-                                90 Min · Bespoke
+                                90 Min · For Two
                               </span>
                               <HeartHandshake className="w-5 h-5 text-[#ffdea5]" />
                             </div>
                             <span className="font-serif-luxury text-xl text-[#ffdea5]">
-                              {lang === 'ko' ? 'VIP · 커플 프리미엄 리트리트' : 'VIP & Couples Botanical Retreat'}
+                              {lang === 'ko' ? '2인 럭셔리 코리안 헤드스파' : 'Luxury Head Spa for Two'}
                             </span>
                           </div>
                           <p className="text-xs text-[#424844] leading-relaxed">
                             {lang === 'ko'
-                              ? '소중한 분과 함께 프라이빗 스위트에서 두피·스킨·아로마 케어를 풀코스로 누리며 분할 사용도 가능합니다.'
-                              : 'Designed for multi-session self-care journeys or shared VIP sanctuary rituals with full balance flexibility.'}
+                              ? '소중한 분과 나란히 각 90분씩 받는 2인 헤드스파, 또는 K-페이셜·아로마 바디 케어를 여러 번 나누어 결제할 수 있는 여유 금액권입니다.'
+                              : 'Enjoy side-by-side 90-minute head spa sessions for two, or apply your balance across K-Facial and Aroma Renewal visits.'}
                           </p>
                         </div>
                         <div className="pt-3 border-t border-[#c2c8c2]/40 flex items-center justify-between text-xs">
-                          <span className="font-serif-luxury text-xl font-semibold text-[#061910]">$500</span>
+                          <span className="font-serif-luxury text-xl font-semibold text-[#061910]">$500+</span>
                           <span className="text-[#775a19] font-semibold">
                             {lang === 'ko' ? '$500 VIP 패스' : 'Ideal with $500 Pass'}
                           </span>
@@ -450,7 +451,7 @@ export default function Home() {
                           </div>
 
                           <a
-                            href={BOOKING_URL}
+                            href={loc.bookingUrl}
                             target="_blank"
                             rel="noopener noreferrer"
                             className="pt-3 border-t border-[#c2c8c2]/50 inline-flex items-center justify-between text-xs font-bold uppercase tracking-wider text-[#061910] hover:text-[#775a19] transition"
@@ -482,8 +483,8 @@ export default function Home() {
                         </h3>
                         <p className="text-[#424844] leading-relaxed">
                           {lang === 'ko'
-                            ? '결제 즉시(또는 지정 날짜 오전 8시 EST) 이메일과 SMS로 16자리 코드, 1D 바코드 및 QR 바우처 링크가 발송됩니다.'
-                            : 'Sent via Email and SMS with a 16-character redemption code, 1D barcode, and QR link immediately or on your scheduled date.'}
+                            ? '결제 즉시(또는 지정 날짜 오전 8시 EST) 이메일로 16자리 코드, 1D 바코드 및 QR 모바일 바우처 링크가 발송됩니다.'
+                            : 'Sent via Email with a 16-character redemption code, 1D barcode, and mobile QR voucher link immediately or on your scheduled date.'}
                         </p>
                       </div>
 

@@ -99,10 +99,19 @@ async function runTests() {
     assert.strictEqual(mod.normalizeUsPhone('   '), undefined);
   });
 
-  await test('QA-05', '8 card designs catalog and fallback', async () => {
-    assert.strictEqual(mod.CARD_DESIGNS.length, 8);
-    assert.strictEqual(mod.getCardDesign('happy-birthday').headlineEn, 'Happy Birthday');
-    assert.strictEqual(mod.getCardDesign('non-existent-theme').id, 'signature-gold');
+  await test('QA-05', 'Seasonal +60d & General card designs catalog and legacy alias fallback', async () => {
+    assert.ok(mod.CARD_DESIGNS.length >= 14);
+    assert.strictEqual(mod.getCardDesign('happy-birthday').headlineEn, 'HAPPY BIRTHDAY');
+    assert.strictEqual(mod.getCardDesign('non-existent-theme').id, 'with-love');
+
+    const nov21 = mod.getOrderedVisibleCardDesigns('2026-11-21');
+    const nov21SeasonalIds = nov21.seasonal.map((d) => d.id);
+    assert.deepStrictEqual(nov21SeasonalIds, ['thanksgiving', 'christmas', 'new-year']);
+    assert.ok(nov21.general.some((d) => d.id === 'congratulations'));
+    assert.ok(nov21.general.some((d) => d.id === 'get-well-soon'));
+
+    const jul01 = mod.getOrderedVisibleCardDesigns('2026-07-01');
+    assert.strictEqual(jul01.seasonal.length, 0);
   });
 
   let issuedCode = '';
@@ -473,6 +482,252 @@ async function runTests() {
     }
   });
 
+  await test('QA-31', 'Staging sk_test demo coexistence, invalid location guard, formatUsd, and PIN brute-force rate limit', async () => {
+    const prevAllow = process.env.ALLOW_DEMO_CHECKOUT;
+    const prevSecret = process.env.STRIPE_SECRET_KEY;
+    const prevEnv = process.env.APP_ENV;
+    const prevPin = process.env.STAFF_PORTAL_PIN;
+    try {
+      // 1. Staging with sk_test_... AND ALLOW_DEMO_CHECKOUT=true enables demo checkout
+      process.env.APP_ENV = 'staging';
+      process.env.ALLOW_DEMO_CHECKOUT = 'true';
+      process.env.STRIPE_SECRET_KEY = ['sk', 'test', 'qa_mock_key_99999'].join('_');
+      assert.strictEqual(mod.isDemoCheckoutAllowed(), true);
+
+      // 2. formatUsd, maskName, formatRecordCount, formatTxTimestamp, and localizeTxSummary helpers
+      assert.strictEqual(mod.formatUsd(1600.8), '1,600.80');
+      assert.strictEqual(mod.formatUsd(2000, 0), '2,000');
+      assert.strictEqual(mod.localizeTxSummary('Gift Card Issued / 기프트 카드 충전 발급', 'INITIAL_PURCHASE', 'en'), 'Gift Card Issued');
+      assert.strictEqual(mod.localizeTxSummary('Gift Card Issued / 기프트 카드 충전 발급', 'INITIAL_PURCHASE', 'ko'), '기프트 카드 충전 발급');
+      assert.strictEqual(mod.localizeTxSummary('매장 시술 차감', 'REDEEM', 'en'), 'Spa Service Redemption');
+      assert.strictEqual(mod.localizeTxSummary('Spa Service Redemption', 'REDEEM', 'ko'), '매장 시술 차감');
+      assert.strictEqual(mod.formatRecordCount(1, 'en'), '1 record');
+      assert.strictEqual(mod.formatRecordCount(3, 'en'), '3 records');
+      assert.strictEqual(mod.formatRecordCount(1, 'ko'), '총 1건');
+      assert(!/오전|오후/.test(mod.formatTxTimestamp('2026-11-19T02:07:59.000Z', 'en')));
+      assert.strictEqual(mod.maskName('QA Tester'), 'Q***r');
+
+      // 3. Invalid location rejection
+      const locCard = await mod.issueGiftCard({
+        faceValue: 100,
+        paidAmount: 80,
+        buyerName: 'Loc Tester',
+        buyerEmail: 'loc@example.com',
+        recipientType: 'self',
+        stripePaymentIntentId: 'pi_qa_loc_001',
+      });
+      const badLocRes = await mod.redeemGiftCardAsync({
+        code: locCard.code,
+        redeemAmount: 20,
+        location: 'Atlantis',
+        staffName: 'Tester',
+      });
+      assert.strictEqual(badLocRes.success, false);
+      assert.strictEqual((await mod.getGiftCardByCodeAsync(locCard.code)).card.currentBalance, 100);
+
+      // 4. Per-IP PIN brute-force rate limit returns 429 after 5 failed attempts
+      process.env.STAFF_PORTAL_PIN = '5678';
+      mod.resetPinRateLimitForTests('203.0.113.99');
+      for (let i = 0; i < 5; i++) {
+        const failRes = mod.verifyStaffAuth({
+          headers: new Headers({ 'x-staff-pin': '0000', 'x-forwarded-for': '203.0.113.99' }),
+        });
+        assert.strictEqual(failRes.authorized, false);
+        assert.strictEqual(failRes.status, 401);
+      }
+      const lockedRes = mod.verifyStaffAuth({
+        headers: new Headers({ 'x-staff-pin': '5678', 'x-forwarded-for': '203.0.113.99' }),
+      });
+      assert.strictEqual(lockedRes.authorized, false);
+      assert.strictEqual(lockedRes.status, 429);
+      assert(lockedRes.retryAfterSec >= 1);
+      mod.resetPinRateLimitForTests('203.0.113.99');
+    } finally {
+      if (prevAllow === undefined) delete process.env.ALLOW_DEMO_CHECKOUT;
+      else process.env.ALLOW_DEMO_CHECKOUT = prevAllow;
+      if (prevSecret === undefined) delete process.env.STRIPE_SECRET_KEY;
+      else process.env.STRIPE_SECRET_KEY = prevSecret;
+      if (prevEnv === undefined) delete process.env.APP_ENV;
+      else process.env.APP_ENV = prevEnv;
+      if (prevPin === undefined) delete process.env.STAFF_PORTAL_PIN;
+      else process.env.STAFF_PORTAL_PIN = prevPin;
+    }
+  });
+
+  await test('QA-35', 'Booking v2: 15% promo (through Nov 30), add-on matching, for-two 2x/215m, and v2-10q intake validation', async () => {
+    const nov25Ms = Date.UTC(2026, 10, 25, 16, 0, 0);
+    const dec01Ms = Date.UTC(2026, 11, 1, 16, 0, 0);
+
+    // 1. 15% Opening Promo active on Nov 25, automatically off on Dec 1; Aroma Glow Add-On is $0 Opening Free
+    const promoPricing = mod.calculateBookingPricing({
+      branchId: 'manhattan',
+      serviceIds: ['service-the-reset', 'service-addon-aroma-glow-facial'],
+      nowMs: nov25Ms,
+    });
+    assert.strictEqual(promoPricing.originalSubtotalCents, 17000);
+    assert.strictEqual(promoPricing.subtotalCents, 14450);
+    assert.strictEqual(promoPricing.discountCents, 2550);
+    assert.ok(promoPricing.promoApplied && promoPricing.promoApplied.percent === 15);
+
+    const paidAddonPricing = mod.calculateBookingPricing({
+      branchId: 'manhattan',
+      serviceIds: ['service-the-reset', 'service-addon-dewy-glow-facial'],
+      nowMs: nov25Ms,
+    });
+    assert.strictEqual(paidAddonPricing.originalSubtotalCents, 26000);
+    assert.strictEqual(paidAddonPricing.subtotalCents, 22100);
+    assert.strictEqual(paidAddonPricing.discountCents, 3900);
+
+    const expiredPricing = mod.calculateBookingPricing({
+      branchId: 'manhattan',
+      serviceIds: ['service-the-reset', 'service-addon-aroma-glow-facial'],
+      nowMs: dec01Ms,
+    });
+    assert.strictEqual(expiredPricing.subtotalCents, 17000);
+    assert.strictEqual(expiredPricing.discountCents, 0);
+    assert.strictEqual(expiredPricing.promoApplied, null);
+
+    // 2. For Two 2x Add-on price (+$180 Manhattan, +$120 Fort Lee) & 200m + 15m = 215m occupancy
+    const forTwoManhattan = mod.calculateBookingPricing({
+      branchId: 'manhattan',
+      serviceIds: ['service-head-spa-for-two', 'service-addon-dewy-glow-facial'],
+      nowMs: nov25Ms,
+    });
+    assert.strictEqual(forTwoManhattan.originalSubtotalCents, 68000);
+    assert.strictEqual(forTwoManhattan.subtotalCents, 57800);
+    assert.strictEqual(forTwoManhattan.durationMin + forTwoManhattan.bufferMin, 215);
+
+    const forTwoFortLee = mod.calculateBookingPricing({
+      branchId: 'fort-lee',
+      serviceIds: ['service-signature-sculpt-lift-glow-for-two', 'service-addon-aroma-dry-head-spa'],
+      nowMs: dec01Ms,
+    });
+    assert.strictEqual(forTwoFortLee.subtotalCents, 68000);
+
+    // 3. Reject mismatched add-on and >1 add-on
+    assert.throws(() =>
+      mod.calculateBookingPricing({
+        branchId: 'manhattan',
+        serviceIds: ['service-the-reset', 'service-addon-shin-ki-chong'],
+        nowMs: nov25Ms,
+      })
+    );
+    assert.throws(() =>
+      mod.calculateBookingPricing({
+        branchId: 'manhattan',
+        serviceIds: ['service-the-reset', 'service-addon-dewy-glow-facial', 'service-addon-aroma-glow-facial'],
+        nowMs: nov25Ms,
+      })
+    );
+
+    // 4. Intake v2-10q validation: missing required, conditional Q8/Q9, max 2 on Q3, and valid payload
+    const missingCheck = mod.validateIntakeAnswers({}, 'ko');
+    assert.strictEqual(missingCheck.valid, false);
+    assert.ok(missingCheck.missingQuestionNumbers.includes(4));
+    assert.ok(missingCheck.missingQuestionNumbers.includes(8));
+    assert.ok(missingCheck.missingQuestionNumbers.includes(9));
+    assert.ok(missingCheck.missingQuestionNumbers.includes(10));
+    assert.ok(!missingCheck.missingQuestionNumbers.includes(11));
+    assert.ok(!missingCheck.missingQuestionNumbers.includes(12));
+    assert.ok(missingCheck.missingCheckboxes.includes('accuracy'));
+    assert.ok(missingCheck.missingCheckboxes.includes('belongings'));
+    assert.ok(missingCheck.errorDetail && missingCheck.errorDetail.includes('필수 문항'));
+
+    const conditionalMissing = mod.validateIntakeAnswers({
+      q4_scalp_type: 'Balanced',
+      q8_allergies: 'Yes',
+      q9_focus_notes: 'Yes, I’ll share a few details',
+      q10_drying: 'Self-Dry',
+      consent_accurate: true,
+      consent_belongings: true,
+    }, 'en');
+    assert.strictEqual(conditionalMissing.valid, false);
+    assert.ok(conditionalMissing.missingQuestionNumbers.includes(8));
+    assert.ok(conditionalMissing.missingQuestionNumbers.includes(9));
+    assert.ok(conditionalMissing.errorDetail && conditionalMissing.errorDetail.includes('details'));
+
+    const validIntake = mod.validateIntakeAnswers({
+      q1_dob: '05 / 12 / 1992',
+      q3_visit_goal: ['Time to relax', 'A fresher-feeling scalp'],
+      q4_scalp_type: 'Balanced',
+      q8_allergies: 'Yes',
+      q8_allergies_details: 'Lavender essential oil',
+      q9_focus_notes: 'Yes, I’ll share a few details',
+      q9_focus_details: 'Gentle pressure around neck',
+      q10_drying: 'Staff Dry',
+      consent_accurate: true,
+      consent_belongings: true,
+    });
+    assert.strictEqual(validIntake.valid, true);
+  });
+
+  await test('QA-38', 'Intake Q1 DOB auto-formats digits with slashes without Backspace trap and validates calendar dates', async () => {
+    assert.strictEqual(mod.formatIntakeDateInput('05'), '05');
+    assert.strictEqual(mod.formatIntakeDateInput('051'), '05/1');
+    assert.strictEqual(mod.formatIntakeDateInput('0512'), '05/12');
+    assert.strictEqual(mod.formatIntakeDateInput('05121992'), '05/12/1992');
+    assert.strictEqual(mod.formatIntakeDateInput('0512199299'), '05/12/1992');
+    assert.strictEqual(mod.formatIntakeDateInput('05/12/'), '05/12');
+    assert.strictEqual(mod.formatIntakeDateInput('05/'), '05');
+    assert.strictEqual(mod.formatIntakeDateInput('5/'), '05/');
+    assert.strictEqual(mod.formatIntakeDateInput('05/3/'), '05/03/');
+    assert.strictEqual(mod.formatIntakeDateInput('05 / 12 / 1992'), '05/12/1992');
+    assert.strictEqual(mod.formatIntakeDateInput('1992-05-12'), '05/12/1992');
+
+    for (const validVal of ['', '05/12/1992', '05 / 12 / 1992', '5/3/1992', '05121992', '1992-05-12', '02/29/2000']) {
+      assert.strictEqual(mod.isValidIntakeDateInput(validVal), true, 'Expected valid date: ' + validVal);
+    }
+    for (const invalidVal of ['0512199', '13/01/1992', '02/29/1999', '02/30/1992', '1992-13-45', 'abcd']) {
+      assert.strictEqual(mod.isValidIntakeDateInput(invalidVal), false, 'Expected invalid date: ' + invalidVal);
+    }
+  });
+
+  await test('QA-40', 'Booking feature flag switches all booking links cleanly between production GlossGenius and staging /book', async () => {
+    const prevFlag = process.env.NEXT_PUBLIC_INTERNAL_BOOKING_ENABLED;
+    const prevAppEnv = process.env.APP_ENV;
+    const prevPublicEnv = process.env.NEXT_PUBLIC_APP_ENV;
+    try {
+      delete process.env.NEXT_PUBLIC_INTERNAL_BOOKING_ENABLED;
+      assert.strictEqual(mod.isInternalBookingEnabled(), false);
+      assert.strictEqual(mod.getBookingHref(), 'https://kheadspawellness.glossgenius.com');
+      assert.strictEqual(
+        mod.getBookingHref('manhattan'),
+        'https://kheadspawellness.glossgenius.com/locations/1003d-92bff44a-e4f4-49dd-b0f0-e0a85e9f6358'
+      );
+      assert.strictEqual(
+        mod.getBookingHref('norwood'),
+        'https://kheadspawellness.glossgenius.com/locations/1003d-a0600669-0997-46b7-bb20-35ad83d55941'
+      );
+      assert.strictEqual(
+        mod.getBookingHref('fort-lee'),
+        'https://kheadspawellness.glossgenius.com/locations/1003d-2539024f-b006-408a-a3dc-88134db81f29'
+      );
+
+      process.env.NEXT_PUBLIC_INTERNAL_BOOKING_ENABLED = 'true';
+      assert.strictEqual(mod.isInternalBookingEnabled(), true);
+      assert.strictEqual(mod.getBookingHref(), '/book');
+      assert.strictEqual(mod.getBookingHref('manhattan'), '/book?branch=manhattan');
+      assert.strictEqual(mod.getBookingHref('norwood'), '/book?branch=norwood');
+      assert.strictEqual(mod.getBookingHref('fort-lee'), '/book?branch=fort-lee');
+
+      process.env.APP_ENV = 'staging';
+      process.env.NEXT_PUBLIC_APP_ENV = 'staging';
+      process.env.NEXT_PUBLIC_INTERNAL_BOOKING_ENABLED = 'false';
+      assert.strictEqual(mod.isInternalBookingEnabled(), false);
+      assert.strictEqual(
+        mod.getBookingHref('manhattan'),
+        'https://kheadspawellness.glossgenius.com/locations/1003d-92bff44a-e4f4-49dd-b0f0-e0a85e9f6358'
+      );
+    } finally {
+      if (prevFlag === undefined) delete process.env.NEXT_PUBLIC_INTERNAL_BOOKING_ENABLED;
+      else process.env.NEXT_PUBLIC_INTERNAL_BOOKING_ENABLED = prevFlag;
+      if (prevAppEnv === undefined) delete process.env.APP_ENV;
+      else process.env.APP_ENV = prevAppEnv;
+      if (prevPublicEnv === undefined) delete process.env.NEXT_PUBLIC_APP_ENV;
+      else process.env.NEXT_PUBLIC_APP_ENV = prevPublicEnv;
+    }
+  });
+
   process.stdout.write(JSON.stringify(results));
 }
 
@@ -574,7 +829,6 @@ function runStaticChecks(invariants) {
   // QA-20: Promotion expiry & frontend-server price sync check
   check('QA-20', 'Frontend syncs live promotion discount from /api/promotions and server chargeAmount', () => {
     const pageSrc = readText('src/app/page.tsx');
-    const heroSrc = readText('src/components/GiftCardHero.tsx');
     const formSrc = readText('src/components/GiftCardForm.tsx');
 
     if (/const\s+discountRate\s*=\s*20\b/.test(pageSrc)) {
@@ -582,9 +836,6 @@ function runStaticChecks(invariants) {
     }
     if (!pageSrc.includes('/api/promotions')) {
       throw new Error('src/app/page.tsx must fetch /api/promotions to sync active promo status');
-    }
-    if (!heroSrc.includes('discountRate > 0')) {
-      throw new Error('GiftCardHero.tsx must guard promo badge and You Pay subtitle with discountRate > 0');
     }
     if (!formSrc.includes('discountRate > 0') || !formSrc.includes('intentData.chargeAmount')) {
       throw new Error('GiftCardForm.tsx must guard discount row with discountRate > 0 and sync intentData.chargeAmount');
@@ -662,6 +913,693 @@ function runStaticChecks(invariants) {
     }
   });
 
+  // QA-28: Studio addresses in page.tsx and Footer.tsx match live kheadspawellness.com locations
+  check('QA-28', 'Studio addresses in page.tsx and Footer.tsx match live kheadspawellness.com locations', () => {
+    const pageSrc = readText('src/app/page.tsx');
+    const footerSrc = readText('src/components/Footer.tsx');
+    const requiredTokens = [
+      '94 Gansevoort Street',
+      '521 Livingston Street #14',
+      '2175 Lemoine Avenue #103',
+    ];
+    const forbiddenLegacy = [
+      '820 Washington St',
+      '450 Livingston St',
+      '204 Tom Hunter Rd',
+    ];
+    for (const [label, src] of [
+      ['src/app/page.tsx', pageSrc],
+      ['src/components/Footer.tsx', footerSrc],
+    ]) {
+      for (const reqTok of requiredTokens) {
+        if (!src.includes(reqTok)) {
+          throw new Error(`${label} missing live studio address token "${reqTok}"`);
+        }
+      }
+      for (const oldTok of forbiddenLegacy) {
+        if (src.includes(oldTok)) {
+          throw new Error(`${label} still contains legacy placeholder address "${oldTok}"`);
+        }
+      }
+    }
+  });
+
+  // QA-29: Main-site Fort Lee menu, sticky/anchor CSS, branded 404, copy polish, and TikTok/YouTube links
+  check(
+    'QA-29',
+    'Cloned main-site Fort Lee menu, sticky/anchor CSS, branded 404, copy polish, and TikTok/YouTube links',
+    () => {
+      const mainSiteDir = path.join(ROOT_DIR, 'main-site');
+      const extractedPath = path.join(mainSiteDir, 'src', 'data', 'extracted-data.json');
+      const siteDataPath = path.join(mainSiteDir, 'src', 'data', 'site-data.ts');
+      const headerPath = path.join(mainSiteDir, 'src', 'components', 'SiteHeader.tsx');
+      const footerPath = path.join(mainSiteDir, 'src', 'components', 'SiteFooter.tsx');
+      const servicesPath = path.join(mainSiteDir, 'src', 'components', 'ServicesSection.tsx');
+      const cssPath = path.join(mainSiteDir, 'src', 'styles', 'site.css');
+      const notFoundPath = path.join(mainSiteDir, 'src', 'app', 'not-found.tsx');
+
+      const rawExtracted = fs.readFileSync(extractedPath, 'utf-8');
+      const extracted = JSON.parse(rawExtracted);
+
+      // 1. Fort Lee menu exact 11 priced treatments, no Wet Head Spa / Ask for price
+      for (const locale of ['en', 'ko']) {
+        const fl = extracted.menus[locale]['fort-lee'];
+        if (fl.groups.some((g) => g.title === 'Wet Head Spa' || g.title === '워터 헤드스파')) {
+          throw new Error(`Fort Lee (${locale}) still contains Wet Head Spa group`);
+        }
+        const services = fl.groups.flatMap((g) => g.services);
+        if (services.length !== 11) {
+          throw new Error(`Fort Lee (${locale}) expected 11 treatments, found ${services.length}`);
+        }
+        if (services.some((s) => s.priceIsInquiry || /Ask for price|가격 문의/.test(s.priceValue))) {
+          throw new Error(`Fort Lee (${locale}) still contains Ask for price service`);
+        }
+      }
+
+      // 2. Copy/spacing/naming normalization & 2-guest 180 min note
+      if (/\b1 treatments\b/.test(rawExtracted)) {
+        throw new Error('extracted-data.json still contains "1 treatments"');
+      }
+      if (/\d+\s+분/.test(rawExtracted)) {
+        throw new Error('extracted-data.json still contains Korean "<digits> 분" spacing');
+      }
+      if (/\bellaB\b/.test(rawExtracted)) {
+        throw new Error('extracted-data.json still contains lowercase "ellaB"');
+      }
+      if (/K Head Spa—|K Head Spa -|K Head Spa:/.test(rawExtracted)) {
+        throw new Error('extracted-data.json still contains inconsistent K Head Spa dashes/colons');
+      }
+      if (!rawExtracted.includes('180')) {
+        throw new Error('extracted-data.json missing 180 min GlossGenius booking clarification for 2-guest items');
+      }
+
+      // 3. TikTok & YouTube presence across site-data, Header, Footer, JSON-LD
+      const siteData = fs.readFileSync(siteDataPath, 'utf-8');
+      const headerSrc = fs.readFileSync(headerPath, 'utf-8');
+      const footerSrc = fs.readFileSync(footerPath, 'utf-8');
+      for (const [name, content] of [
+        ['site-data.ts', siteData],
+        ['SiteHeader.tsx', headerSrc],
+        ['SiteFooter.tsx', footerSrc],
+        ['extracted-data.json', rawExtracted],
+      ]) {
+        if (!content.includes('tiktok.com/@kheadspawellness.ny') && !content.includes('TIKTOK_URL')) {
+          throw new Error(`${name} missing TikTok URL`);
+        }
+        if (!content.includes('youtube.com/@kheadspawellness') && !content.includes('YOUTUBE_URL')) {
+          throw new Error(`${name} missing YouTube URL`);
+        }
+      }
+      if (!siteData.includes('TIKTOK_URL') || !siteData.includes('YOUTUBE_URL')) {
+        throw new Error('site-data.ts missing TIKTOK_URL / YOUTUBE_URL constants');
+      }
+
+      // 4. Sticky switcher opaque background + data-stuck + scroll-margin-top
+      const servicesSrc = fs.readFileSync(servicesPath, 'utf-8');
+      const cssSrc = fs.readFileSync(cssPath, 'utf-8');
+      if (!servicesSrc.includes('data-stuck')) {
+        throw new Error('ServicesSection.tsx missing data-stuck toggle on studio switcher');
+      }
+      if (!cssSrc.includes('.cs-price-region-switcher{background:var(--md-sys-color-surface)}')) {
+        throw new Error('site.css missing non-transparent background rule for .cs-price-region-switcher');
+      }
+      if (!cssSrc.includes('#services,#locations,#contact,#policies') || !cssSrc.includes('scroll-margin-top')) {
+        throw new Error('site.css missing scroll-margin-top rule for anchor headings');
+      }
+
+      // 5. Custom branded 404 source & built HTML (when main-site/out exists)
+      if (!fs.existsSync(notFoundPath)) {
+        throw new Error('main-site/src/app/not-found.tsx is missing');
+      }
+      const built404Path = path.join(mainSiteDir, 'out', '404.html');
+      if (fs.existsSync(built404Path)) {
+        const html404 = fs.readFileSync(built404Path, 'utf-8');
+        if (html404.includes('This page could not be found.') && !html404.includes('We couldn')) {
+          throw new Error('main-site/out/404.html still renders Next.js default white 404 screen');
+        }
+        if (!html404.includes('K-HEADSPA &amp; WELLNESS')) {
+          throw new Error('main-site/out/404.html missing K-HEADSPA & WELLNESS branding');
+        }
+      }
+    }
+  );
+
+  // QA-30: Zero utility-bar ResizeObserver feedback loop & 100% homepage/subpage/giftcard menu parity
+  check(
+    'QA-30',
+    'Zero utility-bar ResizeObserver feedback loop & menu parity across main-site and gift card app',
+    () => {
+      const mainSiteDir = path.join(ROOT_DIR, 'main-site');
+      const headerSrc = fs.readFileSync(
+        path.join(mainSiteDir, 'src', 'components', 'SiteHeader.tsx'),
+        'utf-8'
+      );
+      const cssSrc = fs.readFileSync(
+        path.join(mainSiteDir, 'src', 'styles', 'site.css'),
+        'utf-8'
+      );
+      const extracted = JSON.parse(
+        fs.readFileSync(
+          path.join(mainSiteDir, 'src', 'data', 'extracted-data.json'),
+          'utf-8'
+        )
+      );
+
+      // 1. Prevent ResizeObserver feedback loop on --k-sys-layout-utility-bar-height
+      if (
+        headerSrc.includes("setProperty('--k-sys-layout-utility-bar-height'") ||
+        headerSrc.includes("setProperty('--k-sys-layout-header-sticky-offset'")
+      ) {
+        throw new Error(
+          'SiteHeader.tsx must NOT write measured utility bar height back into --k-sys-layout-utility-bar-height (infinite growth bug)'
+        );
+      }
+      if (!headerSrc.includes("setProperty('--k-measured-utility-height'")) {
+        throw new Error('SiteHeader.tsx missing consumer-only --k-measured-utility-height');
+      }
+      if (/min-height:\s*var\(--k-measured-|height:\s*var\(--k-measured-/.test(cssSrc)) {
+        throw new Error('site.css must never reference --k-measured-* in height or min-height');
+      }
+
+      // 2. Homepage === Subpage counts (MN 17, NW 16, FL 11) and zero Ask-for-price ghost items
+      const expected = { manhattan: 17, norwood: 16, 'fort-lee': 11 };
+      for (const locale of ['en', 'ko']) {
+        for (const studio of ['manhattan', 'norwood', 'fort-lee']) {
+          const menuSvcs = extracted.menus[locale][studio].groups.flatMap((g) => g.services);
+          const subItems = extracted.subpages[locale][studio].catalogGroups.flatMap(
+            (g) => g.items
+          );
+          if (menuSvcs.length !== expected[studio] || subItems.length !== expected[studio]) {
+            throw new Error(
+              `Menu/subpage count mismatch for ${locale}/${studio}: menu=${menuSvcs.length}, sub=${subItems.length}, expected=${expected[studio]}`
+            );
+          }
+          if (menuSvcs.some((s) => s.id === 'service-calm-comfort-facial')) {
+            throw new Error(`Removed ghost service-calm-comfort-facial found in ${locale}/${studio}`);
+          }
+          if (menuSvcs.some((s) => /Ask for price|가격 문의/.test(s.priceValue) || s.actionType !== 'link')) {
+            throw new Error(`Unlinked or Ask-for-price service found in ${locale}/${studio}`);
+          }
+        }
+      }
+
+      // 3. Gift card app uses real K-headspa treatment names (no Stitch mockup rituals)
+      const giftPageSrc = readText('src/app/page.tsx');
+      const giftFormSrc = readText('src/components/GiftCardForm.tsx');
+      for (const bad of ['Scalp Detox Express', 'Herbal Steam Ritual', '15-Step Waterfall Sanctuary']) {
+        if (giftPageSrc.includes(bad) || giftFormSrc.includes(bad)) {
+          throw new Error(`Legacy mockup ritual name "${bad}" still present in gift card UI`);
+        }
+      }
+      for (const reqName of [
+        'Korean Head Spa — The Reset',
+        'Korean Head Spa — The Unwind',
+        'Luxury Head Spa for Two',
+      ]) {
+        if (!giftPageSrc.includes(reqName)) {
+          throw new Error(`src/app/page.tsx missing real ritual name "${reqName}"`);
+        }
+      }
+    }
+  );
+
+  // QA-32: Responsive header overflow guard, US PaymentElement default, and dual-backend POS/location parity
+  check(
+    'QA-32',
+    'Responsive header overflow guard, Stripe US country default, and dual-backend POS PIN & location checks',
+    () => {
+      const headerSrc = readText('src/components/Header.tsx');
+      const formSrc = readText('src/components/GiftCardForm.tsx');
+      const staffSrc = readText('src/components/StaffTerminal.tsx');
+      const checkSrc = readText('src/app/api/gift-cards/check/route.ts');
+      const redeemSrc = readText('src/app/api/gift-cards/redeem/route.ts');
+      const fnSrc = readText('functions/src/index.ts');
+
+      if (!headerSrc.includes('overflow-x-clip') || !headerSrc.includes('min-w-0') || !headerSrc.includes('truncate')) {
+        throw new Error('Header.tsx missing mobile/tablet overflow protection classes');
+      }
+      if (!formSrc.includes("country: 'US'") || !formSrc.includes("setCustomAmount('')")) {
+        throw new Error('GiftCardForm.tsx missing US billing default or custom amount reset on preset selection');
+      }
+      if (!staffSrc.includes('pos=1') || !staffSrc.includes("'x-staff-pin'")) {
+        throw new Error('StaffTerminal.tsx missing PIN-protected POS lookup header/param');
+      }
+      if (!checkSrc.includes('verifyStaffAuth') || !fnSrc.includes("queryPos")) {
+        throw new Error('Dual backends must both enforce Staff PIN on POS lookup (pos=1)');
+      }
+      if (!redeemSrc.includes('isAllowedLocation') || !fnSrc.includes('isAllowedLocation')) {
+        throw new Error('Dual backends must both enforce strict isAllowedLocation whitelist with HTTP 400');
+      }
+      if (!fnSrc.includes('Retry-After') || !readText('src/app/api/gift-cards/resend/route.ts').includes('Retry-After')) {
+        throw new Error('Dual backends must emit Retry-After header on PIN rate limit (429)');
+      }
+    }
+  );
+
+  // QA-33: Round 2 QA polish — EN/KO locale formatting, custom cap sync, email-only copy, and POS redeem masking parity
+  check(
+    'QA-33',
+    'Locale-aware tx timestamps/plurals, custom cap hero reset, email-only static copy, and POS redeem masking parity',
+    () => {
+      const balanceSrc = readText('src/components/BalanceTracker.tsx');
+      const voucherSrc = readText('src/components/GiftCardVoucher.tsx');
+      const redeemSrc = readText('src/app/api/gift-cards/redeem/route.ts');
+      const fnSrc = readText('functions/src/index.ts');
+      const formSrc = readText('src/components/GiftCardForm.tsx');
+      const heroSrc = readText('src/components/GiftCardHero.tsx');
+      const pageSrc = readText('src/app/page.tsx');
+
+      for (const [name, src] of [
+        ['BalanceTracker.tsx', balanceSrc],
+        ['GiftCardVoucher.tsx', voucherSrc],
+      ]) {
+        if (!src.includes('formatTxTimestamp') || !src.includes('formatRecordCount')) {
+          throw new Error(`${name} must use formatTxTimestamp and formatRecordCount helpers`);
+        }
+        if (/\.toLocaleString\(\)/.test(src)) {
+          throw new Error(`${name} still contains locale-less toLocaleString() call`);
+        }
+      }
+
+      for (const [name, src] of [
+        ['redeem/route.ts', redeemSrc],
+        ['functions/src/index.ts', fnSrc],
+      ]) {
+        if (!src.includes('recipientMaskedName: maskName(')) {
+          throw new Error(`${name} redeem response must return recipientMaskedName: maskName(...)`);
+        }
+        if (src.includes('recipientName: result.card.recipientName')) {
+          throw new Error(`${name} redeem response still exposes unmasked recipientName`);
+        }
+      }
+
+      if (!formSrc.includes('setAmount(valid ? numeric : 0)')) {
+        throw new Error('GiftCardForm.tsx missing setAmount(valid ? numeric : 0) cap reset');
+      }
+      if (
+        heroSrc.includes('Delivered instantly via Email & SMS') ||
+        pageSrc.includes('Sent via Email and SMS') ||
+        pageSrc.includes('Delivered via Email and SMS')
+      ) {
+        throw new Error('Static marketing/voucher copy still promises unconfigured Email & SMS');
+      }
+    }
+  );
+
+  // QA-34: Direct Room-based Booking System dual-backend parity & prerender safety
+  check(
+    'QA-34',
+    'Direct room-based booking dual-backend parity, no-store headers, and Next.js 16 prerender safety',
+    () => {
+      const fnSrc = readText('functions/src/index.ts');
+      const bookingClientSrc = readText('src/components/booking/BookingClient.tsx');
+      const adminCalSrc = readText('src/components/booking/AdminRoomCalendar.tsx');
+
+      const requiredRoutes = [
+        '/api/bookings/availability',
+        '/api/bookings/email-otp',
+        '/api/bookings/create-payment-intent',
+        '/api/bookings/confirm',
+        '/api/bookings/lookup',
+        '/api/bookings/cancel',
+        '/api/bookings/admin',
+      ];
+      for (const r of requiredRoutes) {
+        if (!fnSrc.includes(`'${r}'`)) {
+          throw new Error(`functions/src/index.ts missing booking route ${r}`);
+        }
+        const routeFile = `src/app${r}/route.ts`;
+        const routeSrc = readText(routeFile);
+        if (!routeSrc.includes('no-store')) {
+          throw new Error(`${routeFile} missing Cache-Control: no-store header`);
+        }
+      }
+
+      if (!readText('src/app/api/bookings/admin/route.ts').includes('verifyStaffPinHeaders')) {
+        throw new Error('Admin booking route must enforce verifyStaffPinHeaders');
+      }
+      for (const [name, src] of [
+        ['BookingClient.tsx', bookingClientSrc],
+        ['AdminRoomCalendar.tsx', adminCalSrc],
+      ]) {
+        if (/useMemo\([\s\S]*new Date\(/.test(src)) {
+          throw new Error(`${name} must not call new Date() inside useMemo`);
+        }
+      }
+    }
+  );
+
+  // QA-36: Booking v2 UI & Intake Wording Invariants
+  check(
+    'QA-36',
+    'Booking v2 UI single-branch deep link, AddonSelectModal, Google Sign-In, Notification Prefs, and v2-10q intake',
+    () => {
+      const bookingClientSrc = readText('src/components/booking/BookingClient.tsx');
+      const modalSrc = readText('src/components/booking/AddonSelectModal.tsx');
+      const intakeSrc = readText('src/lib/intake-schema.ts');
+
+      if (!bookingClientSrc.includes('visibleBranchIds') || bookingClientSrc.includes('Switch Studio')) {
+        throw new Error('BookingClient.tsx must lock to single studio via visibleBranchIds without Switch Studio button');
+      }
+      if (!bookingClientSrc.includes('Continue with Google') || !bookingClientSrc.includes('Appointment Reminders') || !bookingClientSrc.includes('Promotional Emails')) {
+        throw new Error('BookingClient.tsx missing Google Sign-In or Appointment/Promotional notification prefs');
+      }
+      if (!bookingClientSrc.includes('CATEGORY_LABELS_KO') || !bookingClientSrc.includes('useState<string[]>([])')) {
+        throw new Error('BookingClient.tsx missing CATEGORY_LABELS_KO or empty initial selectedServiceIds');
+      }
+      if (!readText('src/components/booking/BookingPaymentStep.tsx').includes('Regular Price')) {
+        throw new Error('BookingPaymentStep.tsx missing Regular Price / discount summary display');
+      }
+      if (!modalSrc.includes('Select up to one option')) {
+        throw new Error('AddonSelectModal.tsx missing "Select up to one option" constraint copy');
+      }
+      if (!intakeSrc.includes('K Head Spa & Wellness · Before Your Visit') || !intakeSrc.includes('Personal Belongings Acknowledgement')) {
+        throw new Error('intake-schema.ts missing v2-10q header or preserved Personal Belongings Acknowledgement');
+      }
+    }
+  );
+
+  // QA-37: Mobile Google Sign-In Redirect State Persistence & iOS Chrome Popup Avoidance
+  check(
+    'QA-37',
+    'Mobile Google Sign-In uses direct redirect + currentUser reuse and persists booking state in sessionStorage',
+    () => {
+      const fbClientSrc = readText('src/lib/firebase-client.ts');
+      const bookingClientSrc = readText('src/components/booking/BookingClient.tsx');
+
+      if (!fbClientSrc.includes('isMobileOrIosBrowser') || !fbClientSrc.includes('auth.currentUser') || !fbClientSrc.includes('shouldHandoffToAuthDomainForRedirect')) {
+        throw new Error('firebase-client.ts must detect mobile/iOS browsers, reuse auth.currentUser, and support same-origin authDomain handoff');
+      }
+      if (!fbClientSrc.includes('subscribeBookingAuthState')) {
+        throw new Error('firebase-client.ts must export subscribeBookingAuthState');
+      }
+      if (!bookingClientSrc.includes('BOOKING_REDIRECT_STATE_KEY') || !bookingClientSrc.includes('saveBookingRedirectState') || !bookingClientSrc.includes('consumeBookingRedirectState') || !bookingClientSrc.includes('REDIRECT_HASH_PREFIX')) {
+        throw new Error('BookingClient.tsx must persist and restore booking state across Google redirect via sessionStorage & hash handoff');
+      }
+      if (!bookingClientSrc.includes('subscribeBookingAuthState')) {
+        throw new Error('BookingClient.tsx must subscribe to subscribeBookingAuthState for redirect hydration');
+      }
+    }
+  );
+
+  // QA-39: Intake Q1 DOB input wires formatIntakeDateInput and avoids maxLength=10 paste truncation
+  check(
+    'QA-39',
+    'IntakeFormStep wires formatIntakeDateInput on date input without maxLength={10} truncation',
+    () => {
+      const intakeStepSrc = readText('src/components/booking/IntakeFormStep.tsx');
+      if (!intakeStepSrc.includes('formatIntakeDateInput')) {
+        throw new Error('IntakeFormStep.tsx must import and use formatIntakeDateInput for date fields');
+      }
+      if (/maxLength\s*=\s*\{?\s*10\s*\}?/.test(intakeStepSrc)) {
+        throw new Error('IntakeFormStep.tsx must not set maxLength={10} on the date input (breaks pasting spaced dates)');
+      }
+    }
+  );
+
+  // QA-40: Appointment Reminders Email & Text default ON, Free Aroma Glow Add-On ($0), and Intake #9 error clear
+  check(
+    'QA-40',
+    'Appointment Reminders Email/Text default ON, Aroma Glow Add-On $0 default, and Intake #9 error clearing',
+    () => {
+      const bookingClientSrc = readText('src/components/booking/BookingClient.tsx');
+      const catalogSrc = readText('src/lib/booking-catalog.ts');
+      const modalSrc = readText('src/components/booking/AddonSelectModal.tsx');
+
+      if (!bookingClientSrc.includes('useState(true)') || !bookingClientSrc.includes('setReminderEmail') || !bookingClientSrc.includes('setReminderText')) {
+        throw new Error('BookingClient.tsx must default both reminderEmail and reminderText to true');
+      }
+      if (!bookingClientSrc.includes('FREE_OPENING_ADDON_ID') || !catalogSrc.includes("FREE_OPENING_ADDON_ID = 'service-addon-aroma-glow-facial'")) {
+        throw new Error('FREE_OPENING_ADDON_ID must be exported and pre-selected in BookingClient');
+      }
+      if (!modalSrc.includes('Opening Free')) {
+        throw new Error('AddonSelectModal.tsx must display Opening Free badge for $0 add-ons');
+      }
+      if (!bookingClientSrc.includes("setBookingError('')")) {
+        throw new Error('BookingClient.tsx must clear bookingError when intake answers change');
+      }
+    }
+  );
+
+  // QA-41: Production GlossGenius Isolation & Feature Flag Enforcement
+  check(
+    'QA-41',
+    'Internal booking is gated behind isInternalBookingEnabled across UI, /book, StaffTerminal, handlers, and deploy scripts',
+    () => {
+      const pageSrc = readText('src/app/page.tsx');
+      const bookPageSrc = readText('src/app/book/page.tsx');
+      const staffSrc = readText('src/components/StaffTerminal.tsx');
+      const handlersSrc = readText('src/lib/booking-handlers.ts');
+      const prepareSrc = readText('scripts/prepare-firebase-deploy.mjs');
+
+      if (!pageSrc.includes('getBookingHref') || pageSrc.includes("'/book?branch=")) {
+        throw new Error('src/app/page.tsx must use getBookingHref() and never hardcode /book?branch= links');
+      }
+      if (!bookPageSrc.includes('isInternalBookingEnabled') || !bookPageSrc.includes('ExternalBookingRedirect')) {
+        throw new Error('src/app/book/page.tsx must gate BookingClient behind isInternalBookingEnabled()');
+      }
+      if (!staffSrc.includes('isInternalBookingEnabled')) {
+        throw new Error('StaffTerminal.tsx must gate Room Bookings tab behind isInternalBookingEnabled()');
+      }
+      if (!handlersSrc.includes('isInternalBookingEnabled') || !handlersSrc.includes('internalBookingDisabledResult')) {
+        throw new Error('booking-handlers.ts must return 404 when isInternalBookingEnabled() is false');
+      }
+      if (!prepareSrc.includes('NEXT_PUBLIC_INTERNAL_BOOKING_ENABLED')) {
+        throw new Error('prepare-firebase-deploy.mjs must sync NEXT_PUBLIC_INTERNAL_BOOKING_ENABLED to functions/.env');
+      }
+    }
+  );
+
+  // QA-42: Card on File (SetupIntent $0), Vertical Accordion PaymentElement, Apple Pay Domain File, 20% No-Show Policy, Studio Collapse & No Room Badge
+  check(
+    'QA-42',
+    'Card on File SetupIntent ($0), vertical accordion layout, Apple Pay domain association, 20% policy, studio collapse, and no room count badge',
+    () => {
+      const stripeSrc = readText('src/lib/stripe.ts');
+      const paymentStepSrc = readText('src/components/booking/BookingPaymentStep.tsx');
+      const bookingClientSrc = readText('src/components/booking/BookingClient.tsx');
+      const firebaseJsonSrc = readText('firebase.json');
+
+      if (!stripeSrc.includes('createStripeSetupIntent') || !stripeSrc.includes('verifySucceededSetupIntent')) {
+        throw new Error('stripe.ts must export createStripeSetupIntent and verifySucceededSetupIntent');
+      }
+      if (!paymentStepSrc.includes("type: 'accordion'") || !paymentStepSrc.includes('confirmSetup')) {
+        throw new Error('BookingPaymentStep.tsx must use vertical accordion PaymentElement and confirmSetup');
+      }
+      if (paymentStepSrc.includes('50%') || !paymentStepSrc.includes('20%')) {
+        throw new Error('BookingPaymentStep.tsx must state 20% no-show fee (not 50%)');
+      }
+      if (!bookingClientSrc.includes('hasSelectedBranch') || bookingClientSrc.includes('b.roomCount')) {
+        throw new Error('BookingClient.tsx must collapse to selected studio and omit roomCount badge');
+      }
+      if (!fs.existsSync(path.join(ROOT_DIR, 'public/.well-known/apple-developer-merchantid-domain-association')) || !firebaseJsonSrc.includes('!.well-known/**')) {
+        throw new Error('Apple Pay domain association file and firebase.json exception must exist');
+      }
+    }
+  );
+
+  // QA-43: Main Book Now Studio Picker Modal & Fixed Single-Studio Booking View
+  check(
+    'QA-43',
+    'BookNowTrigger opens 3-studio selector linking to /book?branch= and BookingClient locks to selected studio without Switch Studio',
+    () => {
+      const triggerSrc = readText('src/components/BookNowTrigger.tsx');
+      const headerSrc = readText('src/components/Header.tsx');
+      const footerSrc = readText('src/components/Footer.tsx');
+      const bookingClientSrc = readText('src/components/booking/BookingClient.tsx');
+
+      if (!triggerSrc.includes('getBookingHref(bId)') || !triggerSrc.includes('Choose a Studio to Book')) {
+        throw new Error('BookNowTrigger.tsx must render studio picker modal linking to getBookingHref(bId)');
+      }
+      if (!headerSrc.includes('BookNowTrigger') || !footerSrc.includes('BookNowTrigger')) {
+        throw new Error('Header.tsx and Footer.tsx must use BookNowTrigger');
+      }
+      if (bookingClientSrc.includes('Switch Studio') || bookingClientSrc.includes('showAllBranches')) {
+        throw new Error('BookingClient.tsx must not render Switch Studio or showAllBranches');
+      }
+    }
+  );
+
+  // QA-44: Gift Card Seasonal/General Edition Order & Clean Value Display (No Stored Card Value / 20% OFF)
+  check(
+    'QA-44',
+    'GiftCardHero omits Stored Card Value & 20% OFF, emphasizes message headline, and GiftCardForm orders Season Edition before General',
+    () => {
+      const heroSrc = readText('src/components/GiftCardHero.tsx');
+      const formSrc = readText('src/components/GiftCardForm.tsx');
+      const notifSrc = readText('src/lib/notifications.ts');
+
+      if (heroSrc.includes('Stored Card Value') || heroSrc.includes('You Pay:') || heroSrc.includes('특별 할인')) {
+        throw new Error('GiftCardHero.tsx must not render Stored Card Value, You Pay, or 20% OFF badge on the card');
+      }
+      if (!formSrc.includes('Season Edition') || !formSrc.includes('getOrderedVisibleCardDesigns')) {
+        throw new Error('GiftCardForm.tsx must render Season Edition before Everyday Warm Wishes using getOrderedVisibleCardDesigns');
+      }
+      if (notifSrc.includes('Gift card value')) {
+        throw new Error('notifications.ts must use clean Value label instead of Gift card value');
+      }
+    }
+  );
+
+  // QA-45: Google Popup Timeout Guard, GiftCard Bilingual Validation, POS Cancel Detail Sync & Translations
+  check(
+    'QA-45',
+    'Google popup timeout guard, bilingual GiftCardForm/BalanceTracker errors, voucher light contrast, and POS cancel detail sync',
+    () => {
+      const fbClientSrc = readText('src/lib/firebase-client.ts');
+      const formSrc = readText('src/components/GiftCardForm.tsx');
+      const trackerSrc = readText('src/components/BalanceTracker.tsx');
+      const voucherSrc = readText('src/components/GiftCardVoucher.tsx');
+      const posSrc = readText('src/components/booking/AdminRoomCalendar.tsx');
+
+      if (!fbClientSrc.includes('GOOGLE_POPUP_TIMEOUT')) {
+        throw new Error('firebase-client.ts must guard signInWithPopup with GOOGLE_POPUP_TIMEOUT');
+      }
+      if (!formSrc.includes('isValidEmail(buyerEmail)') || !trackerSrc.includes('No matching gift card found')) {
+        throw new Error('GiftCardForm.tsx and BalanceTracker.tsx must validate/localize errors in EN/KO');
+      }
+      if (voucherSrc.includes('In-Store Checkout Pass') && !voucherSrc.includes('매장 결제용 디지털 패스')) {
+        throw new Error('GiftCardVoucher.tsx must localize In-Store Checkout Pass in KO');
+      }
+      if (!posSrc.includes("patch.newStatus === 'CANCELED' && !showCanceled") || !posSrc.includes('formatDateKeyUs')) {
+        throw new Error('AdminRoomCalendar.tsx must clear selectedBooking on cancel and format dates consistently');
+      }
+    }
+  );
+
+  // QA-46: /book Direct Access Studio Modal & Thanksgiving Default Edition and Art
+  check(
+    'QA-46',
+    '/book direct access studio modal, Thanksgiving default gift card edition, and warm botanical artwork',
+    () => {
+      const bookingClientSrc = readText('src/components/booking/BookingClient.tsx');
+      const homeSrc = readText('src/app/page.tsx');
+      const designsSrc = readText('src/lib/card-designs.ts');
+      const artworkSrc = readText('src/components/GiftCardArtwork.tsx');
+
+      if (!bookingClientSrc.includes('studioModalOpen') || !bookingClientSrc.includes('booking-studio-picker-title')) {
+        throw new Error('BookingClient.tsx must render studio picker modal on direct /book access without ?branch=');
+      }
+      if (!homeSrc.includes("useState<GiftCardDesignId>('thanksgiving')")) {
+        throw new Error("src/app/page.tsx must set default designId to 'thanksgiving'");
+      }
+      if (!designsSrc.includes('#52211A') || !artworkSrc.includes('amber-400/25')) {
+        throw new Error('card-designs.ts and GiftCardArtwork.tsx must use warm harvest Thanksgiving palette and artwork');
+      }
+    }
+  );
+
+  // QA-47: Thanksgiving Special Promotion Final (20% OFF + $200+ Free Korean Aroma Glow Facial + Through Nov 30)
+  check(
+    'QA-47',
+    'Thanksgiving Special Promotion final banner, $200+ free facial bonus in summary/voucher, and With Gratitude headline',
+    () => {
+      const bannerSrc = readText('src/components/PromotionBanner.tsx');
+      const formSrc = readText('src/components/GiftCardForm.tsx');
+      const voucherSrc = readText('src/components/GiftCardVoucher.tsx');
+      const designsSrc = readText('src/lib/card-designs.ts');
+
+      if (!bannerSrc.includes('Thanksgiving Special · 20% OFF + Free Korean Aroma Glow Facial ($200+) · Through Nov 30')) {
+        throw new Error('PromotionBanner.tsx must render exact Thanksgiving Special promo banner copy');
+      }
+      if (!formSrc.includes('Korean Aroma Glow Facial') || !formSrc.includes('currentFaceValue >= 200')) {
+        throw new Error('GiftCardForm.tsx must render $200+ Free Korean Aroma Glow Facial bonus in callout and Order Summary');
+      }
+      if (!voucherSrc.includes('Korean Aroma Glow Facial') || !voucherSrc.includes('card.initialBalance >= 200')) {
+        throw new Error('GiftCardVoucher.tsx must display $200+ Free Korean Aroma Glow Facial privilege banner');
+      }
+      if (!designsSrc.includes('With Gratitude') || !designsSrc.includes('Give the Gift of Pure Rest')) {
+        throw new Error('card-designs.ts must use With Gratitude — Give the Gift of Pure Rest for Thanksgiving card');
+      }
+    }
+  );
+
+  // QA-48: Twilio SMS Integration (Gift + Booking Staging, Gift-only Production, Non-fatal A2P / carrier error handling)
+  check(
+    'QA-48',
+    'Twilio SMS integration: Gift & Booking notifications, safe A2P error handling, env gating, and zero secret leakage in git',
+    () => {
+      const notifSrc = readText('src/lib/notifications.ts');
+      const bookingEngineSrc = readText('src/lib/booking-engine.ts');
+      const bookingHandlersSrc = readText('src/lib/booking-handlers.ts');
+      const gitignoreSrc = readText('.gitignore');
+      const prepDeploySrc = readText('scripts/prepare-firebase-deploy.mjs');
+
+      // 1. notifications.ts must export sendTwilioSms and isTwilioConfigured
+      if (!notifSrc.includes('export async function sendTwilioSms') || !notifSrc.includes('export function isTwilioConfigured')) {
+        throw new Error('notifications.ts must export sendTwilioSms and isTwilioConfigured');
+      }
+
+      // 2. Twilio SMS must have safe error parsing (e.g. A2P 30034) and non-fatal logging
+      if (!notifSrc.includes('Twilio API error') && !notifSrc.includes('[Twilio SMS] Non-fatal dispatch warning')) {
+        throw new Error('notifications.ts must handle Twilio API error responses non-fatally');
+      }
+
+      // 3. booking-engine.ts must export sendBookingConfirmationSms and sendBookingCancellationSms
+      if (!bookingEngineSrc.includes('export async function sendBookingConfirmationSms') ||
+          !bookingEngineSrc.includes('export async function sendBookingCancellationSms')) {
+        throw new Error('booking-engine.ts must export sendBookingConfirmationSms and sendBookingCancellationSms');
+      }
+
+      // 4. booking-handlers.ts must trigger SMS dispatch alongside email
+      if (!bookingHandlersSrc.includes('sendBookingConfirmationSms') || !bookingHandlersSrc.includes('sendBookingCancellationSms')) {
+        throw new Error('booking-handlers.ts must invoke sendBookingConfirmationSms and sendBookingCancellationSms');
+      }
+
+      // 5. Security: .gitignore must ignore .env* files and secrets
+      if (!gitignoreSrc.includes('.env*')) {
+        throw new Error('.gitignore must ignore .env* files to protect Twilio Auth Token from tracking');
+      }
+
+      // 6. prepare-firebase-deploy.mjs must sync TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_FROM_NUMBER to functions/.env
+      if (!prepDeploySrc.includes('TWILIO_ACCOUNT_SID') || !prepDeploySrc.includes('TWILIO_AUTH_TOKEN') || !prepDeploySrc.includes('TWILIO_FROM_NUMBER')) {
+        throw new Error('prepare-firebase-deploy.mjs must sync Twilio configuration to functions/.env');
+      }
+    }
+  );
+
+  // QA-49: Intake Form Viewer UI in AdminRoomCalendar & Admin Account Restriction to kheadspawellness@gmail.com
+  check(
+    'QA-49',
+    'AdminRoomCalendar intake modal with digital signature & admin account whitelist kheadspawellness@gmail.com',
+    () => {
+      const calendarSrc = readText('src/components/booking/AdminRoomCalendar.tsx');
+      const terminalSrc = readText('src/components/StaffTerminal.tsx');
+      const authSrc = readText('src/lib/auth.ts');
+      const bookingConfigSrc = readText('src/lib/booking-config.ts');
+      const fnSrc = readText('functions/src/index.ts');
+
+      // 1. booking-config.ts must define and export ALLOWED_ADMIN_EMAILS and isAllowedAdminEmail
+      if (!bookingConfigSrc.includes("ALLOWED_ADMIN_EMAILS = ['kheadspawellness@gmail.com']") ||
+          !bookingConfigSrc.includes('export function isAllowedAdminEmail')) {
+        throw new Error('booking-config.ts must export ALLOWED_ADMIN_EMAILS and isAllowedAdminEmail');
+      }
+
+      // 2. auth.ts and functions/src/index.ts must enforce isAllowedAdminEmail on x-admin-email header
+      if (!authSrc.includes('isAllowedAdminEmail') || !authSrc.includes("params.getHeader('x-admin-email')")) {
+        throw new Error('src/lib/auth.ts must check x-admin-email against isAllowedAdminEmail');
+      }
+      if (!fnSrc.includes('isAllowedAdminEmail') || !fnSrc.includes("getHeaderString(headers['x-admin-email'])")) {
+        throw new Error('functions/src/index.ts must check x-admin-email against isAllowedAdminEmail');
+      }
+
+      // 3. AdminRoomCalendar.tsx must have intake modal, digital signature viewer, and intake questions iteration
+      if (!calendarSrc.includes('viewingIntakeBooking') ||
+          !calendarSrc.includes('INTAKE_QUESTIONS') ||
+          !calendarSrc.includes('viewingIntakeBooking.intake.signatureDataUrl') ||
+          !calendarSrc.includes('Intake Form')) {
+        throw new Error('AdminRoomCalendar.tsx must render intake consultation answers and digital signature modal');
+      }
+
+      // 4. StaffTerminal.tsx must display authorized manager account and provide Google Sign-In verification
+      if (!terminalSrc.includes('kheadspawellness@gmail.com') ||
+          !terminalSrc.includes('signInWithGoogleForBooking') ||
+          !terminalSrc.includes('isAllowedAdminEmail')) {
+        throw new Error('StaffTerminal.tsx must display kheadspawellness@gmail.com and support manager Google verification');
+      }
+    }
+  );
+
   return results;
 }
 
@@ -684,6 +1622,10 @@ async function main() {
       `export * from ${JSON.stringify(path.join(ROOT_DIR, 'src/lib/notifications.ts').replace(/\\/g, '/'))};`,
       `export * from ${JSON.stringify(path.join(ROOT_DIR, 'src/lib/auth.ts').replace(/\\/g, '/'))};`,
       `export * from ${JSON.stringify(path.join(ROOT_DIR, 'src/lib/stripe.ts').replace(/\\/g, '/'))};`,
+      `export * from ${JSON.stringify(path.join(ROOT_DIR, 'src/lib/booking-catalog.ts').replace(/\\/g, '/'))};`,
+      `export * from ${JSON.stringify(path.join(ROOT_DIR, 'src/lib/booking-config.ts').replace(/\\/g, '/'))};`,
+      `export * from ${JSON.stringify(path.join(ROOT_DIR, 'src/lib/booking-engine.ts').replace(/\\/g, '/'))};`,
+      `export * from ${JSON.stringify(path.join(ROOT_DIR, 'src/lib/intake-schema.ts').replace(/\\/g, '/'))};`,
     ].join('\n');
 
     fs.writeFileSync(entryTs, entryContent, 'utf-8');

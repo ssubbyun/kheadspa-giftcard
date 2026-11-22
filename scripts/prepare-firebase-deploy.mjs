@@ -93,6 +93,11 @@ async function main() {
     path.join(firebasePublicDir, '404.html')
   );
 
+  const bookHtmlSrc = path.join(nextDir, 'server', 'app', 'book.html');
+  if (fs.existsSync(bookHtmlSrc)) {
+    copyFileIfExists(bookHtmlSrc, path.join(firebasePublicDir, 'book.html'));
+  }
+
   const publicFavicon = path.join(firebasePublicDir, 'favicon.ico');
   if (!fs.existsSync(publicFavicon)) {
     copyFileIfExists(path.join(rootDir, 'src', 'app', 'favicon.ico'), publicFavicon);
@@ -146,6 +151,9 @@ async function main() {
     NEXT_PUBLIC_BOOKING_URL:
       targetEnv.NEXT_PUBLIC_BOOKING_URL ||
       'https://kheadspawellness.glossgenius.com',
+    NEXT_PUBLIC_INTERNAL_BOOKING_ENABLED:
+      targetEnv.NEXT_PUBLIC_INTERNAL_BOOKING_ENABLED ||
+      (target === 'production' ? 'false' : 'true'),
     RESEND_API_KEY: targetEnv.RESEND_API_KEY || '',
     EMAIL_FROM:
       targetEnv.EMAIL_FROM ||

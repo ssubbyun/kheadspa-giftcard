@@ -1,10 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { redeemGiftCardAsync } from '@/lib/storage';
 import { verifyStaffAuth } from '@/lib/auth';
-import { getErrorMessage, isValidDollarCents } from '@/lib/barcode';
+import {
+  getErrorMessage,
+  isAllowedLocation,
+  isValidDollarCents,
+  maskName,
+} from '@/lib/barcode';
 
 const NO_STORE_HEADERS = { 'Cache-Control': 'no-store, no-cache, must-revalidate' };
-const ALLOWED_LOCATIONS = ['Manhattan', 'Norwood', 'Fort Lee'] as const;
 
 export async function POST(req: NextRequest) {
   try {
@@ -12,7 +16,13 @@ export async function POST(req: NextRequest) {
     if (!auth.authorized) {
       return NextResponse.json(
         { error: auth.error || '직원 인증에 실패했습니다.' },
-        { status: 401, headers: NO_STORE_HEADERS }
+        {
+          status: auth.status || 401,
+          headers: {
+            ...NO_STORE_HEADERS,
+            ...(auth.retryAfterSec ? { 'Retry-After': String(auth.retryAfterSec) } : {}),
+          },
+        }
       );
     }
 
@@ -26,6 +36,13 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    if (!isAllowedLocation(location)) {
+      return NextResponse.json(
+        { error: '유효하지 않은 매장 지점입니다. (허용 지점: Manhattan, Norwood, Fort Lee)' },
+        { status: 400, headers: NO_STORE_HEADERS }
+      );
+    }
+
     const amount = Number(redeemAmount);
     if (!isValidDollarCents(amount, 0.01, 10000)) {
       return NextResponse.json(
@@ -34,13 +51,12 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const validLocation = ALLOWED_LOCATIONS.includes(location) ? location : 'Manhattan';
     const sanitizedStaffName = (staffName || '').trim() || 'Authorized Staff';
 
     const result = await redeemGiftCardAsync({
       code,
       redeemAmount: amount,
-      location: validLocation,
+      location,
       staffName: sanitizedStaffName,
       staffNote,
     });
@@ -66,7 +82,7 @@ export async function POST(req: NextRequest) {
               currentBalance: result.card.currentBalance,
               status: result.card.status,
               designId: result.card.designId || 'signature-gold',
-              recipientName: result.card.recipientName,
+              recipientMaskedName: maskName(result.card.recipientName),
               expiresAt: null,
             }
           : undefined,

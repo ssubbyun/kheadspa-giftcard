@@ -1,0 +1,24 @@
+{
+  "projects": {
+    "default": "kheadspa-giftcard-staging",
+    "staging": "kheadspa-giftcard-staging",
+    "production": "kheadspa-giftcard",
+    "prod": "kheadspa-giftcard"
+  },
+  "targets": {
+    "kheadspa-giftcard-staging": {
+      "hosting": {
+        "main": [
+          "kheadspa-main-web-staging"
+        ]
+      }
+    },
+    "kheadspa-giftcard": {
+      "hosting": {
+        "main": [
+          "kheadspa-main-web"
+        ]
+      }
+    }
+  }
+}

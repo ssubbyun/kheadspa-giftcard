@@ -1,0 +1,1168 @@
+import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
+import { FieldValue, Transaction } from 'firebase-admin/firestore';
+import { db, isFirebaseConfigured } from './firebase';
+import {
+  getAppEnv,
+  getErrorMessage,
+  isTestEnvironment,
+  isValidEmail,
+  normalizeUsPhone,
+} from './barcode';
+import { ChannelDispatchResult, sendTwilioSms } from './notifications';
+import {
+  BLOWOUT_ADDON_OPTIONS,
+  BOOKING_POLICY_VERSION,
+  BOOKING_SERVICES,
+  BRANCHES,
+  DEFAULT_TURNOVER_BUFFER_MIN,
+  OPENING_PROMO_CONFIG,
+  SLOT_INTERVAL_MIN,
+  applyBookingPromoDiscount,
+  formatCentsUsd,
+  formatMinutesLabel,
+  getBranchRooms,
+  getDayOfWeekFromDateKey,
+  getEffectiveAddonPriceCents,
+  getNyCurrentMinutes,
+  getNyTodayDateKey,
+  getSlotKeysForRange,
+  getSlotPeriod,
+  isOpeningPromoActive,
+  isValidBranchId,
+  isValidDateKey,
+} from './booking-catalog';
+import {
+  AvailabilitySlot,
+  BookingAuthProvider,
+  BookingItemSnapshot,
+  BookingNotificationPrefs,
+  BookingPaymentMethod,
+  BookingPaymentStatus,
+  BookingPromoSnapshot,
+  BookingRecord,
+  BookingStatus,
+  BranchId,
+  IntakeAnswerRecord,
+  RoomBlockRecord,
+} from '@/types/booking';
+
+const LOCAL_STORE_PATH = path.join(process.cwd(), 'data', 'bookings_store.json');
+
+interface LocalBookingStore {
+  bookings: BookingRecord[];
+  blocks: RoomBlockRecord[];
+  otps: Record<string, { codeHash: string; expiresAtMs: number; attempts: number }>;
+}
+
+function readLocalStore(): LocalBookingStore {
+  try {
+    if (fs.existsSync(LOCAL_STORE_PATH)) {
+      const raw = fs.readFileSync(LOCAL_STORE_PATH, 'utf8');
+      const parsed = JSON.parse(raw) as Partial<LocalBookingStore>;
+      return {
+        bookings: Array.isArray(parsed.bookings) ? parsed.bookings : [],
+        blocks: Array.isArray(parsed.blocks) ? parsed.blocks : [],
+        otps: parsed.otps && typeof parsed.otps === 'object' ? parsed.otps : {},
+      };
+    }
+  } catch {
+    // ignore corrupt local cache in dev/test
+  }
+  return { bookings: [], blocks: [], otps: {} };
+}
+
+function writeLocalStore(store: LocalBookingStore): void {
+  const dir = path.dirname(LOCAL_STORE_PATH);
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+  fs.writeFileSync(LOCAL_STORE_PATH, JSON.stringify(store, null, 2), 'utf8');
+}
+
+function getOtpSigningSecret(): string {
+  return (
+    process.env.DEMO_CHECKOUT_SECRET ||
+    process.env.STAFF_PORTAL_PIN ||
+    'kheadspa-booking-otp-secret-key'
+  );
+}
+
+export function generateBookingCode(): string {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let suffix = '';
+  const bytes = crypto.randomBytes(6);
+  for (let i = 0; i < 6; i++) {
+    suffix += chars[bytes[i] % chars.length];
+  }
+  const prefix = getAppEnv() === 'production' ? 'KHS-BK' : 'TEST-BK';
+  return `${prefix}-${suffix}`;
+}
+
+export function calculateBookingPricing(params: {
+  branchId: BranchId;
+  serviceIds: string[];
+  blowoutOption?: 'none' | 'short-medium' | 'long';
+  nowMs?: number;
+}): {
+  items: BookingItemSnapshot[];
+  durationMin: number;
+  bufferMin: number;
+  originalSubtotalCents: number;
+  discountCents: number;
+  promoApplied: BookingPromoSnapshot | null;
+  subtotalCents: number;
+  blowoutPriceCents: number;
+} {
+  const uniqueIds = Array.from(new Set(params.serviceIds.filter(Boolean)));
+  if (uniqueIds.length === 0) {
+    throw new Error('최소 1개 이상의 시술을 선택해 주세요.');
+  }
+
+  const resolvedServices = uniqueIds.map((id) => {
+    const svc = BOOKING_SERVICES.find(
+      (s) => s.id === id && s.branchIds.includes(params.branchId)
+    );
+    if (!svc) {
+      throw new Error(`선택한 지점(${params.branchId})에서 제공하지 않는 서비스입니다: ${id}`);
+    }
+    return svc;
+  });
+
+  const mainServices = resolvedServices.filter((s) => !s.isAddon);
+  const addonServices = resolvedServices.filter((s) => s.isAddon);
+
+  if (mainServices.length !== 1) {
+    throw new Error('메인 시술은 1개만 선택해 주세요.');
+  }
+  if (addonServices.length > 1) {
+    throw new Error('애드온(Add-on)은 최대 1개까지 선택 가능합니다.');
+  }
+
+  const mainService = mainServices[0];
+  const addonService = addonServices[0];
+  if (addonService && !(mainService.addonIds || []).includes(addonService.id)) {
+    throw new Error(
+      `선택하신 시술(${mainService.nameEn})에 매칭되지 않는 애드온입니다: ${addonService.nameEn}`
+    );
+  }
+
+  const promoActive = isOpeningPromoActive(params.nowMs);
+  const items: BookingItemSnapshot[] = [];
+  let durationMin = 0;
+  let originalSubtotalCents = 0;
+  let subtotalCents = 0;
+
+  for (const svc of [mainService, ...(addonService ? [addonService] : [])]) {
+    const basePriceCents = svc.isAddon
+      ? getEffectiveAddonPriceCents(mainService, svc, params.branchId)
+      : svc.priceCentsByBranch[params.branchId];
+    if (typeof basePriceCents !== 'number') {
+      throw new Error(`가격 정보가 없는 서비스입니다: ${svc.id}`);
+    }
+    const applyPromo = promoActive && (!svc.isAddon || OPENING_PROMO_CONFIG.appliesToAddons);
+    const finalPriceCents = applyBookingPromoDiscount(basePriceCents, applyPromo);
+
+    items.push({
+      serviceId: svc.id,
+      nameEn: svc.nameEn,
+      nameKo: svc.nameKo,
+      durationMin: svc.durationMin,
+      originalPriceCents: basePriceCents,
+      priceCents: finalPriceCents,
+      isAddon: svc.isAddon,
+    });
+    durationMin += svc.durationMin;
+    originalSubtotalCents += basePriceCents;
+    subtotalCents += finalPriceCents;
+  }
+
+  const blowoutKey = params.blowoutOption || 'none';
+  const blowout = BLOWOUT_ADDON_OPTIONS[blowoutKey] || BLOWOUT_ADDON_OPTIONS.none;
+  durationMin += blowout.durationMin;
+  originalSubtotalCents += blowout.priceCents;
+  const discountedBlowoutCents = applyBookingPromoDiscount(
+    blowout.priceCents,
+    promoActive && OPENING_PROMO_CONFIG.appliesToAddons
+  );
+  subtotalCents += discountedBlowoutCents;
+
+  const discountCents = Math.max(0, originalSubtotalCents - subtotalCents);
+  const promoApplied: BookingPromoSnapshot | null =
+    promoActive && discountCents > 0
+      ? {
+          id: OPENING_PROMO_CONFIG.id,
+          labelEn: OPENING_PROMO_CONFIG.labelEn,
+          labelKo: OPENING_PROMO_CONFIG.labelKo,
+          percent: OPENING_PROMO_CONFIG.percent,
+          endsAtDateKey: OPENING_PROMO_CONFIG.endsAtDateKey,
+          discountCents,
+        }
+      : null;
+
+  return {
+    items,
+    durationMin,
+    bufferMin: DEFAULT_TURNOVER_BUFFER_MIN,
+    originalSubtotalCents,
+    discountCents,
+    promoApplied,
+    subtotalCents,
+    blowoutPriceCents: discountedBlowoutCents,
+  };
+}
+
+function rangesOverlap(aStart: number, aEnd: number, bStart: number, bEnd: number): boolean {
+  return aStart < bEnd && bStart < aEnd;
+}
+
+async function fetchBookingsAndBlocksForDate(
+  branchId: BranchId,
+  dateKey: string
+): Promise<{ bookings: BookingRecord[]; blocks: RoomBlockRecord[] }> {
+  const env = getAppEnv();
+  if (isFirebaseConfigured() && db) {
+    // PITFALL-003: Single-field .where() only, filter in memory (no composite index required)
+    const [bSnap, blkSnap] = await Promise.all([
+      db.collection('bookings').where('dateKey', '==', dateKey).get(),
+      db.collection('booking_room_blocks').where('dateKey', '==', dateKey).get(),
+    ]);
+    const bookings = bSnap.docs
+      .map((d) => d.data() as BookingRecord)
+      .filter((b) => b.branchId === branchId && b.env === env);
+    const blocks = blkSnap.docs
+      .map((d) => d.data() as RoomBlockRecord)
+      .filter((blk) => blk.branchId === branchId && blk.env === env);
+    return { bookings, blocks };
+  }
+
+  const store = readLocalStore();
+  return {
+    bookings: store.bookings.filter(
+      (b) => b.branchId === branchId && b.dateKey === dateKey && b.env === env
+    ),
+    blocks: store.blocks.filter(
+      (blk) => blk.branchId === branchId && blk.dateKey === dateKey && blk.env === env
+    ),
+  };
+}
+
+export async function getAvailabilityForDate(params: {
+  branchId: BranchId;
+  dateKey: string;
+  durationMin: number;
+  bufferMin?: number;
+  nowMs?: number;
+}): Promise<{
+  branchId: BranchId;
+  dateKey: string;
+  slots: AvailabilitySlot[];
+  closed: boolean;
+}> {
+  const { branchId, dateKey } = params;
+  if (!isValidBranchId(branchId)) {
+    throw new Error('유효하지 않은 지점입니다.');
+  }
+  if (!isValidDateKey(dateKey)) {
+    throw new Error('유효하지 않은 날짜 형식(YYYY-MM-DD)입니다.');
+  }
+
+  const branch = BRANCHES[branchId];
+  const dow = getDayOfWeekFromDateKey(dateKey);
+  const hours = branch.weeklyHours[dow];
+  if (!hours) {
+    return { branchId, dateKey, slots: [], closed: true };
+  }
+
+  const durationMin = Math.max(15, Math.min(360, Number(params.durationMin) || 60));
+  const bufferMin = Number.isFinite(params.bufferMin)
+    ? Math.max(0, Number(params.bufferMin))
+    : DEFAULT_TURNOVER_BUFFER_MIN;
+
+  const rooms = getBranchRooms(branchId);
+  const { bookings, blocks } = await fetchBookingsAndBlocksForDate(branchId, dateKey);
+  const activeBookings = bookings.filter(
+    (b) => b.status === 'CONFIRMED' || b.status === 'HOLD' || b.status === 'COMPLETED'
+  );
+
+  const nowMs = params.nowMs ?? Date.now();
+  const todayKey = getNyTodayDateKey(nowMs);
+  const currentNyMin = getNyCurrentMinutes(nowMs);
+  const isToday = dateKey === todayKey;
+  const isPastDate = dateKey < todayKey;
+
+  const slots: AvailabilitySlot[] = [];
+  for (
+    let startMin = hours.openMin;
+    startMin + durationMin <= hours.closeMin;
+    startMin += SLOT_INTERVAL_MIN
+  ) {
+    const occupiedEndMin = startMin + durationMin + bufferMin;
+    let availableRoomsCount = 0;
+
+    if (!isPastDate && (!isToday || startMin > currentNyMin + 15)) {
+      for (const room of rooms) {
+        const hasBookingConflict = activeBookings.some(
+          (b) =>
+            b.roomId === room.id &&
+            rangesOverlap(startMin, occupiedEndMin, b.startMin, b.occupiedEndMin)
+        );
+        const hasBlockConflict = blocks.some(
+          (blk) =>
+            blk.roomId === room.id &&
+            rangesOverlap(startMin, occupiedEndMin, blk.startMin, blk.endMin)
+        );
+        if (!hasBookingConflict && !hasBlockConflict) {
+          availableRoomsCount += 1;
+        }
+      }
+    }
+
+    slots.push({
+      startMin,
+      label: formatMinutesLabel(startMin),
+      period: getSlotPeriod(startMin),
+      available: availableRoomsCount > 0,
+      availableRoomsCount,
+    });
+  }
+
+  return { branchId, dateKey, slots, closed: false };
+}
+
+export async function createConfirmedBooking(params: {
+  branchId: BranchId;
+  dateKey: string;
+  startMin: number;
+  serviceIds: string[];
+  blowoutOption?: 'none' | 'short-medium' | 'long';
+  customerName: string;
+  customerEmail: string;
+  customerPhone: string;
+  emailVerified: boolean;
+  authProvider?: BookingAuthProvider;
+  authUid?: string;
+  notificationPrefs?: BookingNotificationPrefs;
+  intake: IntakeAnswerRecord;
+  paymentMethod: BookingPaymentMethod;
+  paymentStatus?: BookingPaymentStatus;
+  stripePaymentIntentId?: string;
+  stripeSetupIntentId?: string;
+  stripeCustomerId?: string;
+  stripePaymentMethodId?: string;
+  giftCardCode?: string;
+  giftCardAppliedCents?: number;
+  totalChargedCents: number;
+  idempotencyKey: string;
+  policyAcceptedAtIso: string;
+  notes?: string;
+}): Promise<{ booking: BookingRecord; deduplicated: boolean }> {
+  const env = getAppEnv();
+  const branch = BRANCHES[params.branchId];
+  const dow = getDayOfWeekFromDateKey(params.dateKey);
+  const hours = branch.weeklyHours[dow];
+  if (!hours) {
+    throw new Error('선택한 날짜는 지점 휴무일입니다.');
+  }
+
+  const pricing = calculateBookingPricing({
+    branchId: params.branchId,
+    serviceIds: params.serviceIds,
+    blowoutOption: params.blowoutOption,
+  });
+
+  if (params.startMin < hours.openMin || params.startMin + pricing.durationMin > hours.closeMin) {
+    throw new Error('지점 영업시간을 벗어난 시간입니다.');
+  }
+
+  const occupiedEndMin = params.startMin + pricing.durationMin + pricing.bufferMin;
+  const slotKeys = getSlotKeysForRange(params.startMin, occupiedEndMin);
+  const rooms = getBranchRooms(params.branchId);
+  const nowIso = new Date().toISOString();
+
+  const buildRecord = (roomId: string, roomName: string, id: string, bookingCode: string): BookingRecord => ({
+    id,
+    bookingCode,
+    env,
+    branchId: params.branchId,
+    roomId,
+    roomName,
+    dateKey: params.dateKey,
+    startMin: params.startMin,
+    durationMin: pricing.durationMin,
+    bufferMin: pricing.bufferMin,
+    occupiedEndMin,
+    status: 'CONFIRMED',
+    customerName: params.customerName.trim(),
+    customerEmail: params.customerEmail.trim().toLowerCase(),
+    customerPhone: normalizeUsPhone(params.customerPhone) || params.customerPhone.trim(),
+    emailVerified: params.emailVerified,
+    authProvider: params.authProvider,
+    authUid: params.authUid,
+    notificationPrefs: params.notificationPrefs,
+    items: pricing.items,
+    blowoutAddonOption: params.blowoutOption || 'none',
+    blowoutPriceCents: pricing.blowoutPriceCents,
+    originalSubtotalCents: pricing.originalSubtotalCents,
+    discountCents: pricing.discountCents,
+    promoApplied: pricing.promoApplied,
+    subtotalCents: pricing.subtotalCents,
+    giftCardCode: params.giftCardCode,
+    giftCardAppliedCents: params.giftCardAppliedCents || 0,
+    totalChargedCents: params.totalChargedCents,
+    paymentMethod: params.paymentMethod,
+    paymentStatus: params.paymentStatus,
+    stripePaymentIntentId: params.stripePaymentIntentId,
+    stripeSetupIntentId: params.stripeSetupIntentId,
+    stripeCustomerId: params.stripeCustomerId,
+    stripePaymentMethodId: params.stripePaymentMethodId,
+    policyAcceptedAtIso: params.policyAcceptedAtIso,
+    policyVersion: BOOKING_POLICY_VERSION,
+    intake: params.intake,
+    idempotencyKey: params.idempotencyKey,
+    notes: params.notes,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  });
+
+  if (isFirebaseConfigured() && db) {
+    const idempRef = db.collection('booking_idempotency').doc(`${env}__${params.idempotencyKey}`);
+    const blkSnap = await db
+      .collection('booking_room_blocks')
+      .where('dateKey', '==', params.dateKey)
+      .get();
+    const dayBlocks = blkSnap.docs
+      .map((d) => d.data() as RoomBlockRecord)
+      .filter((blk) => blk.branchId === params.branchId && blk.env === env);
+
+    let assignedBooking: BookingRecord | null = null;
+    let deduplicated = false;
+
+    await db.runTransaction(async (t: Transaction) => {
+      const idempDoc = await t.get(idempRef);
+      if (idempDoc.exists) {
+        const existingId = String(idempDoc.data()?.bookingId || '');
+        if (existingId) {
+          const existingSnap = await t.get(db!.collection('bookings').doc(existingId));
+          if (existingSnap.exists) {
+            assignedBooking = existingSnap.data() as BookingRecord;
+            deduplicated = true;
+            return;
+          }
+        }
+      }
+
+      let chosenRoom: { id: string; name: string } | null = null;
+      let chosenLockRefs: FirebaseFirestore.DocumentReference[] = [];
+
+      for (const room of rooms) {
+        const hasBlock = dayBlocks.some(
+          (blk) =>
+            blk.roomId === room.id &&
+            rangesOverlap(params.startMin, occupiedEndMin, blk.startMin, blk.endMin)
+        );
+        if (hasBlock) continue;
+
+        const lockRefs = slotKeys.map((slotMin) =>
+          db!
+            .collection('booking_slot_locks')
+            .doc(`${env}__${params.branchId}__${room.id}__${params.dateKey}__${slotMin}`)
+        );
+        const lockSnaps = await Promise.all(lockRefs.map((r) => t.get(r)));
+        const anyOccupied = lockSnaps.some((s) => s.exists);
+        if (!anyOccupied) {
+          chosenRoom = { id: room.id, name: room.name };
+          chosenLockRefs = lockRefs;
+          break;
+        }
+      }
+
+      if (!chosenRoom) {
+        const err = new Error('선택하신 시간대의 모든 방이 방금 마감되었습니다. 다른 시간을 선택해 주세요.');
+        (err as Error & { code?: string }).code = 'SLOT_UNAVAILABLE';
+        throw err;
+      }
+
+      const id = `bk_${crypto.randomUUID()}`;
+      const bookingCode = generateBookingCode();
+      const record = buildRecord(chosenRoom.id, chosenRoom.name, id, bookingCode);
+
+      t.set(db!.collection('bookings').doc(id), {
+        ...record,
+        createdAtServer: FieldValue.serverTimestamp(),
+      });
+      t.set(idempRef, {
+        bookingId: id,
+        bookingCode,
+        env,
+        createdAt: FieldValue.serverTimestamp(),
+      });
+      for (const lockRef of chosenLockRefs) {
+        t.set(lockRef, {
+          bookingId: id,
+          branchId: params.branchId,
+          roomId: chosenRoom.id,
+          dateKey: params.dateKey,
+          env,
+          createdAt: FieldValue.serverTimestamp(),
+        });
+      }
+
+      assignedBooking = record;
+    });
+
+    if (!assignedBooking) {
+      throw new Error('예약 생성 중 알 수 없는 오류가 발생했습니다.');
+    }
+    return { booking: assignedBooking, deduplicated };
+  }
+
+  // Local / Test Store
+  const store = readLocalStore();
+  const existing = store.bookings.find(
+    (b) => b.env === env && b.idempotencyKey === params.idempotencyKey
+  );
+  if (existing) {
+    return { booking: existing, deduplicated: true };
+  }
+
+  const activeBookings = store.bookings.filter(
+    (b) =>
+      b.env === env &&
+      b.branchId === params.branchId &&
+      b.dateKey === params.dateKey &&
+      (b.status === 'CONFIRMED' || b.status === 'HOLD')
+  );
+  const dayBlocks = store.blocks.filter(
+    (blk) => blk.env === env && blk.branchId === params.branchId && blk.dateKey === params.dateKey
+  );
+
+  let chosenRoom: { id: string; name: string } | null = null;
+  for (const room of rooms) {
+    const hasBookingConflict = activeBookings.some(
+      (b) =>
+        b.roomId === room.id &&
+        rangesOverlap(params.startMin, occupiedEndMin, b.startMin, b.occupiedEndMin)
+    );
+    const hasBlockConflict = dayBlocks.some(
+      (blk) =>
+        blk.roomId === room.id &&
+        rangesOverlap(params.startMin, occupiedEndMin, blk.startMin, blk.endMin)
+    );
+    if (!hasBookingConflict && !hasBlockConflict) {
+      chosenRoom = { id: room.id, name: room.name };
+      break;
+    }
+  }
+
+  if (!chosenRoom) {
+    const err = new Error('선택하신 시간대의 모든 방이 방금 마감되었습니다. 다른 시간을 선택해 주세요.');
+    (err as Error & { code?: string }).code = 'SLOT_UNAVAILABLE';
+    throw err;
+  }
+
+  const record = buildRecord(
+    chosenRoom.id,
+    chosenRoom.name,
+    `bk_${crypto.randomUUID()}`,
+    generateBookingCode()
+  );
+  store.bookings.push(record);
+  writeLocalStore(store);
+  return { booking: record, deduplicated: false };
+}
+
+export async function lookupBookingByCode(
+  bookingCode: string,
+  email: string
+): Promise<BookingRecord | null> {
+  const normCode = bookingCode.trim().toUpperCase();
+  const normEmail = email.trim().toLowerCase();
+  const env = getAppEnv();
+
+  if (isFirebaseConfigured() && db) {
+    const snap = await db.collection('bookings').where('bookingCode', '==', normCode).get();
+    const match = snap.docs
+      .map((d) => d.data() as BookingRecord)
+      .find((b) => b.env === env && b.customerEmail.toLowerCase() === normEmail);
+    return match || null;
+  }
+
+  const store = readLocalStore();
+  return (
+    store.bookings.find(
+      (b) =>
+        b.env === env &&
+        b.bookingCode.toUpperCase() === normCode &&
+        b.customerEmail.toLowerCase() === normEmail
+    ) || null
+  );
+}
+
+async function releaseSlotLocksInFirestore(
+  t: Transaction,
+  booking: BookingRecord
+): Promise<void> {
+  if (!db) return;
+  const slotKeys = getSlotKeysForRange(booking.startMin, booking.occupiedEndMin);
+  for (const slotMin of slotKeys) {
+    const lockRef = db
+      .collection('booking_slot_locks')
+      .doc(
+        `${booking.env}__${booking.branchId}__${booking.roomId}__${booking.dateKey}__${slotMin}`
+      );
+    t.delete(lockRef);
+  }
+}
+
+export async function cancelBooking(params: {
+  bookingCode?: string;
+  bookingId?: string;
+  email?: string;
+  reason?: string;
+  byAdmin?: boolean;
+}): Promise<BookingRecord> {
+  const env = getAppEnv();
+  const nowIso = new Date().toISOString();
+
+  if (isFirebaseConfigured() && db) {
+    let targetDoc: BookingRecord | null = null;
+    if (params.bookingId) {
+      const snap = await db.collection('bookings').doc(params.bookingId).get();
+      if (snap.exists) targetDoc = snap.data() as BookingRecord;
+    } else if (params.bookingCode) {
+      const snap = await db
+        .collection('bookings')
+        .where('bookingCode', '==', params.bookingCode.trim().toUpperCase())
+        .get();
+      targetDoc =
+        snap.docs.map((d) => d.data() as BookingRecord).find((b) => b.env === env) || null;
+    }
+
+    if (!targetDoc || targetDoc.env !== env) {
+      throw new Error('예약을 찾을 수 없습니다.');
+    }
+    if (!params.byAdmin) {
+      if (!params.email || targetDoc.customerEmail.toLowerCase() !== params.email.trim().toLowerCase()) {
+        throw new Error('예약자 이메일이 일치하지 않습니다.');
+      }
+    }
+    if (targetDoc.status === 'CANCELED') {
+      return targetDoc;
+    }
+
+    const updated: BookingRecord = {
+      ...targetDoc,
+      status: 'CANCELED',
+      canceledAt: nowIso,
+      cancelReason: params.reason || (params.byAdmin ? 'Canceled by staff' : 'Canceled by customer'),
+      updatedAt: nowIso,
+    };
+
+    await db.runTransaction(async (t: Transaction) => {
+      const ref = db!.collection('bookings').doc(targetDoc!.id);
+      t.set(ref, updated, { merge: true });
+      await releaseSlotLocksInFirestore(t, targetDoc!);
+    });
+    return updated;
+  }
+
+  const store = readLocalStore();
+  const idx = store.bookings.findIndex(
+    (b) =>
+      b.env === env &&
+      ((params.bookingId && b.id === params.bookingId) ||
+        (params.bookingCode && b.bookingCode.toUpperCase() === params.bookingCode.trim().toUpperCase()))
+  );
+  if (idx < 0) throw new Error('예약을 찾을 수 없습니다.');
+  const target = store.bookings[idx];
+  if (
+    !params.byAdmin &&
+    (!params.email || target.customerEmail.toLowerCase() !== params.email.trim().toLowerCase())
+  ) {
+    throw new Error('예약자 이메일이 일치하지 않습니다.');
+  }
+  const updated: BookingRecord = {
+    ...target,
+    status: 'CANCELED',
+    canceledAt: nowIso,
+    cancelReason: params.reason || (params.byAdmin ? 'Canceled by staff' : 'Canceled by customer'),
+    updatedAt: nowIso,
+  };
+  store.bookings[idx] = updated;
+  writeLocalStore(store);
+  return updated;
+}
+
+export async function getAdminBookingsForDate(params: {
+  dateKey: string;
+  branchId?: BranchId;
+}): Promise<{ bookings: BookingRecord[]; blocks: RoomBlockRecord[] }> {
+  const env = getAppEnv();
+  if (isFirebaseConfigured() && db) {
+    const [bSnap, blkSnap] = await Promise.all([
+      db.collection('bookings').where('dateKey', '==', params.dateKey).get(),
+      db.collection('booking_room_blocks').where('dateKey', '==', params.dateKey).get(),
+    ]);
+    const bookings = bSnap.docs
+      .map((d) => d.data() as BookingRecord)
+      .filter((b) => b.env === env && (!params.branchId || b.branchId === params.branchId))
+      .sort((a, b) => a.startMin - b.startMin);
+    const blocks = blkSnap.docs
+      .map((d) => d.data() as RoomBlockRecord)
+      .filter((blk) => blk.env === env && (!params.branchId || blk.branchId === params.branchId))
+      .sort((a, b) => a.startMin - b.startMin);
+    return { bookings, blocks };
+  }
+
+  const store = readLocalStore();
+  return {
+    bookings: store.bookings
+      .filter(
+        (b) =>
+          b.env === env &&
+          b.dateKey === params.dateKey &&
+          (!params.branchId || b.branchId === params.branchId)
+      )
+      .sort((a, b) => a.startMin - b.startMin),
+    blocks: store.blocks
+      .filter(
+        (blk) =>
+          blk.env === env &&
+          blk.dateKey === params.dateKey &&
+          (!params.branchId || blk.branchId === params.branchId)
+      )
+      .sort((a, b) => a.startMin - b.startMin),
+  };
+}
+
+export async function createRoomBlock(params: {
+  branchId: BranchId;
+  roomId: string;
+  dateKey: string;
+  startMin: number;
+  endMin: number;
+  reason: string;
+  createdBy: string;
+}): Promise<RoomBlockRecord> {
+  const env = getAppEnv();
+  const block: RoomBlockRecord = {
+    id: `blk_${crypto.randomUUID()}`,
+    env,
+    branchId: params.branchId,
+    roomId: params.roomId,
+    dateKey: params.dateKey,
+    startMin: params.startMin,
+    endMin: params.endMin,
+    reason: params.reason.trim() || 'Maintenance / Cleaning',
+    createdBy: params.createdBy || 'Staff',
+    createdAt: new Date().toISOString(),
+  };
+
+  if (isFirebaseConfigured() && db) {
+    await db.collection('booking_room_blocks').doc(block.id).set(block);
+    return block;
+  }
+
+  const store = readLocalStore();
+  store.blocks.push(block);
+  writeLocalStore(store);
+  return block;
+}
+
+export async function deleteRoomBlock(blockId: string): Promise<void> {
+  if (isFirebaseConfigured() && db) {
+    await db.collection('booking_room_blocks').doc(blockId).delete();
+    return;
+  }
+  const store = readLocalStore();
+  store.blocks = store.blocks.filter((b) => b.id !== blockId);
+  writeLocalStore(store);
+}
+
+export async function updateBookingAdmin(params: {
+  bookingId: string;
+  newStatus?: BookingStatus;
+  newRoomId?: string;
+  newStartMin?: number;
+}): Promise<BookingRecord> {
+  const env = getAppEnv();
+  const nowIso = new Date().toISOString();
+
+  if (isFirebaseConfigured() && db) {
+    const ref = db.collection('bookings').doc(params.bookingId);
+    let result: BookingRecord | null = null;
+
+    await db.runTransaction(async (t: Transaction) => {
+      const snap = await t.get(ref);
+      if (!snap.exists) throw new Error('예약을 찾을 수 없습니다.');
+      const current = snap.data() as BookingRecord;
+      if (current.env !== env) throw new Error('환경이 일치하지 않습니다.');
+
+      const targetRoomId = params.newRoomId || current.roomId;
+      const targetStartMin =
+        typeof params.newStartMin === 'number' ? params.newStartMin : current.startMin;
+      const targetEndMin = targetStartMin + current.durationMin + current.bufferMin;
+      const targetStatus = params.newStatus || current.status;
+
+      const rooms = getBranchRooms(current.branchId);
+      const roomObj = rooms.find((r) => r.id === targetRoomId);
+      if (!roomObj) throw new Error('유효하지 않은 방 ID입니다.');
+
+      const movingSlot =
+        targetRoomId !== current.roomId || targetStartMin !== current.startMin;
+
+      if (movingSlot && (targetStatus === 'CONFIRMED' || targetStatus === 'HOLD')) {
+        const newSlotKeys = getSlotKeysForRange(targetStartMin, targetEndMin);
+        const newLockRefs = newSlotKeys.map((slotMin) =>
+          db!
+            .collection('booking_slot_locks')
+            .doc(`${env}__${current.branchId}__${targetRoomId}__${current.dateKey}__${slotMin}`)
+        );
+        const lockSnaps = await Promise.all(newLockRefs.map((r) => t.get(r)));
+        const conflict = lockSnaps.some(
+          (s) => s.exists && s.data()?.bookingId !== current.id
+        );
+        if (conflict) {
+          throw new Error('이동하려는 방/시간대에 이미 다른 예약이 있습니다.');
+        }
+
+        await releaseSlotLocksInFirestore(t, current);
+        for (const lockRef of newLockRefs) {
+          t.set(lockRef, {
+            bookingId: current.id,
+            branchId: current.branchId,
+            roomId: targetRoomId,
+            dateKey: current.dateKey,
+            env,
+            createdAt: FieldValue.serverTimestamp(),
+          });
+        }
+      } else if (targetStatus === 'CANCELED' || targetStatus === 'NO_SHOW') {
+        await releaseSlotLocksInFirestore(t, current);
+      }
+
+      const updated: BookingRecord = {
+        ...current,
+        roomId: roomObj.id,
+        roomName: roomObj.name,
+        startMin: targetStartMin,
+        occupiedEndMin: targetEndMin,
+        status: targetStatus,
+        updatedAt: nowIso,
+      };
+      t.set(ref, updated, { merge: true });
+      result = updated;
+    });
+
+    if (!result) throw new Error('예약 수정에 실패했습니다.');
+    return result;
+  }
+
+  const store = readLocalStore();
+  const idx = store.bookings.findIndex((b) => b.id === params.bookingId && b.env === env);
+  if (idx < 0) throw new Error('예약을 찾을 수 없습니다.');
+  const current = store.bookings[idx];
+  const targetRoomId = params.newRoomId || current.roomId;
+  const targetStartMin =
+    typeof params.newStartMin === 'number' ? params.newStartMin : current.startMin;
+  const targetEndMin = targetStartMin + current.durationMin + current.bufferMin;
+  const targetStatus = params.newStatus || current.status;
+  const roomObj = getBranchRooms(current.branchId).find((r) => r.id === targetRoomId);
+  if (!roomObj) throw new Error('유효하지 않은 방 ID입니다.');
+
+  if (targetRoomId !== current.roomId || targetStartMin !== current.startMin) {
+    const conflict = store.bookings.some(
+      (b) =>
+        b.id !== current.id &&
+        b.env === env &&
+        b.branchId === current.branchId &&
+        b.dateKey === current.dateKey &&
+        b.roomId === targetRoomId &&
+        (b.status === 'CONFIRMED' || b.status === 'HOLD') &&
+        rangesOverlap(targetStartMin, targetEndMin, b.startMin, b.occupiedEndMin)
+    );
+    if (conflict) throw new Error('이동하려는 방/시간대에 이미 다른 예약이 있습니다.');
+  }
+
+  const updated: BookingRecord = {
+    ...current,
+    roomId: roomObj.id,
+    roomName: roomObj.name,
+    startMin: targetStartMin,
+    occupiedEndMin: targetEndMin,
+    status: targetStatus,
+    updatedAt: nowIso,
+  };
+  store.bookings[idx] = updated;
+  writeLocalStore(store);
+  return updated;
+}
+
+function hashOtp(email: string, code: string): string {
+  return crypto
+    .createHmac('sha256', getOtpSigningSecret())
+    .update(`${email.trim().toLowerCase()}:${code.trim()}`)
+    .digest('hex');
+}
+
+export function createEmailVerifiedToken(email: string): string {
+  const norm = email.trim().toLowerCase();
+  const exp = Date.now() + 30 * 60 * 1000; // 30 minutes
+  const sig = crypto
+    .createHmac('sha256', getOtpSigningSecret())
+    .update(`${norm}:${exp}`)
+    .digest('hex');
+  return `${Buffer.from(`${norm}:${exp}`).toString('base64url')}.${sig}`;
+}
+
+export function verifyEmailVerifiedToken(token: string | undefined, email: string): boolean {
+  if (!token || !token.includes('.')) return false;
+  const [payloadB64, sig] = token.split('.');
+  if (!payloadB64 || !sig) return false;
+  let decoded = '';
+  try {
+    decoded = Buffer.from(payloadB64, 'base64url').toString('utf8');
+  } catch {
+    return false;
+  }
+  const [tokenEmail, expStr] = decoded.split(':');
+  const exp = Number(expStr);
+  if (!tokenEmail || !Number.isFinite(exp) || Date.now() > exp) return false;
+  if (tokenEmail !== email.trim().toLowerCase()) return false;
+
+  const expectedSig = crypto
+    .createHmac('sha256', getOtpSigningSecret())
+    .update(`${tokenEmail}:${exp}`)
+    .digest('hex');
+  const a = Buffer.from(sig, 'utf8');
+  const b = Buffer.from(expectedSig, 'utf8');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+export async function sendBookingEmailOtp(email: string): Promise<{
+  sent: boolean;
+  devPreviewCode?: string;
+}> {
+  if (!isValidEmail(email)) {
+    throw new Error('유효한 이메일 주소를 입력해 주세요.');
+  }
+  const normEmail = email.trim().toLowerCase();
+  const code = String(crypto.randomInt(100000, 999999));
+  const codeHash = hashOtp(normEmail, code);
+  const expiresAtMs = Date.now() + 10 * 60 * 1000;
+
+  if (isFirebaseConfigured() && db) {
+    await db
+      .collection('booking_email_otps')
+      .doc(crypto.createHash('sha256').update(normEmail).digest('hex'))
+      .set({
+        email: normEmail,
+        codeHash,
+        expiresAtMs,
+        attempts: 0,
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+  } else {
+    const store = readLocalStore();
+    store.otps[normEmail] = { codeHash, expiresAtMs, attempts: 0 };
+    writeLocalStore(store);
+  }
+
+  const resendKey = (process.env.RESEND_API_KEY || '').trim();
+  const hasRealResend =
+    Boolean(resendKey) && !resendKey.includes('sample') && !resendKey.includes('placeholder');
+
+  if (hasRealResend && !isTestEnvironment()) {
+    const fromEmail =
+      process.env.RESEND_FROM_EMAIL || 'K-headspa & wellness <onboarding@resend.dev>';
+    const res = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${resendKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        from: fromEmail,
+        to: [normEmail],
+        subject: '[K-headspa & wellness] Your Booking Verification Code',
+        html: `<div style="font-family:sans-serif;padding:24px;color:#061910;">
+          <h2>Email Verification Code</h2>
+          <p>Enter the 6-digit code below to continue your appointment booking:</p>
+          <p style="font-size:32px;font-weight:bold;letter-spacing:6px;color:#061910;">${code}</p>
+          <p style="color:#666;font-size:12px;">This code expires in 10 minutes.</p>
+        </div>`,
+      }),
+    });
+    if (!res.ok) {
+      throw new Error('이메일 인증 코드 발송에 실패했습니다.');
+    }
+    return { sent: true };
+  }
+
+  return {
+    sent: false,
+    devPreviewCode: getAppEnv() !== 'production' ? code : undefined,
+  };
+}
+
+export async function verifyBookingEmailOtp(
+  email: string,
+  code: string
+): Promise<{ verified: boolean; token?: string; error?: string }> {
+  const normEmail = email.trim().toLowerCase();
+  const normCode = code.trim();
+  if (!/^\d{6}$/.test(normCode)) {
+    return { verified: false, error: '6자리 숫자 인증 코드를 입력해 주세요.' };
+  }
+
+  const expectedHash = hashOtp(normEmail, normCode);
+
+  if (isFirebaseConfigured() && db) {
+    const docId = crypto.createHash('sha256').update(normEmail).digest('hex');
+    const ref = db.collection('booking_email_otps').doc(docId);
+    const snap = await ref.get();
+    if (!snap.exists) {
+      return { verified: false, error: '인증 코드를 먼저 발송해 주세요.' };
+    }
+    const data = snap.data() as { codeHash: string; expiresAtMs: number; attempts: number };
+    if (Date.now() > data.expiresAtMs) {
+      return { verified: false, error: '인증 코드가 만료되었습니다. 새 코드를 요청해 주세요.' };
+    }
+    if (data.attempts >= 5) {
+      return { verified: false, error: '인증 시도 횟수를 초과했습니다. 새 코드를 요청해 주세요.' };
+    }
+    if (data.codeHash !== expectedHash) {
+      await ref.update({ attempts: (data.attempts || 0) + 1 });
+      return { verified: false, error: '인증 코드가 올바르지 않습니다.' };
+    }
+    await ref.delete();
+    return { verified: true, token: createEmailVerifiedToken(normEmail) };
+  }
+
+  const store = readLocalStore();
+  const entry = store.otps[normEmail];
+  if (!entry) return { verified: false, error: '인증 코드를 먼저 발송해 주세요.' };
+  if (Date.now() > entry.expiresAtMs) return { verified: false, error: '인증 코드가 만료되었습니다.' };
+  if (entry.codeHash !== expectedHash) {
+    entry.attempts += 1;
+    writeLocalStore(store);
+    return { verified: false, error: '인증 코드가 올바르지 않습니다.' };
+  }
+  delete store.otps[normEmail];
+  writeLocalStore(store);
+  return { verified: true, token: createEmailVerifiedToken(normEmail) };
+}
+
+export async function sendBookingConfirmationEmail(booking: BookingRecord): Promise<void> {
+  const resendKey = (process.env.RESEND_API_KEY || '').trim();
+  if (!resendKey || resendKey.includes('sample') || resendKey.includes('placeholder') || isTestEnvironment()) {
+    return;
+  }
+  const branch = BRANCHES[booking.branchId];
+  const fromEmail =
+    process.env.RESEND_FROM_EMAIL || 'K-headspa & wellness <onboarding@resend.dev>';
+  const itemLines = booking.items
+    .map((i) => {
+      const orig =
+        typeof i.originalPriceCents === 'number' && i.originalPriceCents > i.priceCents
+          ? `<s>${formatCentsUsd(i.originalPriceCents)}</s> `
+          : '';
+      const tag = i.isAddon ? '[Add-On] ' : '';
+      return `<li>${tag}${i.nameEn} (${i.durationMin} min) — ${orig}${formatCentsUsd(i.priceCents)}</li>`;
+    })
+    .join('');
+  const promoLine =
+    booking.promoApplied && (booking.discountCents || 0) > 0
+      ? `<li><strong>${booking.promoApplied.labelEn}:</strong> -${formatCentsUsd(booking.discountCents || 0)}</li>`
+      : '';
+
+  await fetch('https://api.resend.com/emails', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${resendKey}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      from: fromEmail,
+      to: [booking.customerEmail],
+      subject: `[K-headspa & wellness] Appointment Confirmed (${booking.bookingCode})`,
+      html: `<div style="font-family:sans-serif;padding:24px;color:#061910;max-width:600px;">
+        <h2>Appointment Confirmed</h2>
+        <p>Hello ${booking.customerName}, your appointment is confirmed.</p>
+        <ul>
+          <li><strong>Booking Code:</strong> ${booking.bookingCode}</li>
+          <li><strong>Studio:</strong> ${branch.nameEn} (${branch.address})</li>
+          <li><strong>Date & Time:</strong> ${booking.dateKey} at ${formatMinutesLabel(booking.startMin)} (ET)</li>
+          ${promoLine}
+          <li><strong>Total Charged:</strong> ${formatCentsUsd(booking.totalChargedCents)}</li>
+        </ul>
+        <h3>Treatments</h3>
+        <ul>${itemLines}</ul>
+        <p style="font-size:12px;color:#555;">Cancellation Policy: Please cancel or reschedule at least 24 hours before your appointment.</p>
+      </div>`,
+    }),
+  }).catch(() => {});
+}
+
+export async function sendBookingConfirmationSms(
+  booking: BookingRecord
+): Promise<ChannelDispatchResult> {
+  const phone = (booking.customerPhone || '').trim();
+  if (!phone) {
+    return { sent: false, skipped: true, reason: 'No customer phone provided' };
+  }
+  if (
+    booking.notificationPrefs?.appointmentReminder === 'email' ||
+    booking.notificationPrefs?.appointmentReminder === 'none'
+  ) {
+    return { sent: false, skipped: true, reason: 'Customer opted out of text notifications' };
+  }
+
+  const branch = BRANCHES[booking.branchId];
+  const branchName = branch ? branch.nameEn : booking.branchId;
+  const appBaseUrl = (
+    process.env.NEXT_PUBLIC_APP_URL || 'https://kheadspa-giftcard-staging.web.app'
+  ).replace(/\/+$/, '');
+  const manageUrl = `${appBaseUrl}/book?tab=lookup`;
+  const subjectPrefix = isTestEnvironment() ? '[TEST] ' : '';
+
+  const smsBody = `${subjectPrefix}[K-headspa & wellness] Appointment Confirmed! Code: ${booking.bookingCode}. Studio: ${branchName}. Date: ${booking.dateKey} at ${formatMinutesLabel(booking.startMin)} (ET). Manage your appointment: ${manageUrl}`;
+
+  try {
+    return await sendTwilioSms({
+      to: phone,
+      body: smsBody,
+    });
+  } catch (err: unknown) {
+    const errorMsg = getErrorMessage(err, 'Failed to dispatch booking confirmation SMS');
+    console.warn('[Booking SMS] Non-fatal confirmation SMS error:', errorMsg);
+    return { sent: false, error: errorMsg };
+  }
+}
+
+export async function sendBookingCancellationSms(
+  booking: BookingRecord
+): Promise<ChannelDispatchResult> {
+  const phone = (booking.customerPhone || '').trim();
+  if (!phone) {
+    return { sent: false, skipped: true, reason: 'No customer phone provided' };
+  }
+  const branch = BRANCHES[booking.branchId];
+  const branchName = branch ? branch.nameEn : booking.branchId;
+  const subjectPrefix = isTestEnvironment() ? '[TEST] ' : '';
+  const smsBody = `${subjectPrefix}[K-headspa & wellness] Your appointment (${booking.bookingCode}) at ${branchName} on ${booking.dateKey} has been canceled.`;
+
+  try {
+    return await sendTwilioSms({
+      to: phone,
+      body: smsBody,
+    });
+  } catch (err: unknown) {
+    const errorMsg = getErrorMessage(err, 'Failed to dispatch booking cancellation SMS');
+    console.warn('[Booking SMS] Non-fatal cancellation SMS error:', errorMsg);
+    return { sent: false, error: errorMsg };
+  }
+}

@@ -18,6 +18,8 @@ const eslintConfig = defineConfig([
     "functions/lib/**",
     "functions/node_modules/**",
     ".agents/reports/**",
+    ".agents/skills/clone-any-website/**",
+    "main-site/**",
   ]),
 ]);
 

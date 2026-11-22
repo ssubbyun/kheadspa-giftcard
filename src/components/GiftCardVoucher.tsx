@@ -14,12 +14,19 @@ import {
   AlertCircle,
   ArrowDownRight,
   ArrowUpRight,
+  Sparkles,
 } from 'lucide-react';
 import { getCardDesign } from '@/lib/card-designs';
-import { getErrorMessage } from '@/lib/barcode';
-
-const BOOKING_URL =
-  process.env.NEXT_PUBLIC_BOOKING_URL || 'https://kheadspawellness.glossgenius.com';
+import {
+  formatCardStatus,
+  formatRecordCount,
+  formatTxTimestamp,
+  formatUsd,
+  getErrorMessage,
+  localizeTxSummary,
+} from '@/lib/barcode';
+import BookNowTrigger from './BookNowTrigger';
+import GiftCardArtwork from './GiftCardArtwork';
 
 interface VoucherCard {
   code: string;
@@ -69,7 +76,9 @@ export default function GiftCardVoucher({ code, lang, onBack }: GiftCardVoucherP
       setLoading(true);
       setError(null);
       try {
-        const res = await fetch(`/api/gift-cards/check?code=${encodeURIComponent(code)}`);
+        const res = await fetch(
+          `/api/gift-cards/check?code=${encodeURIComponent(code)}&lang=${lang}`
+        );
         const data = await res.json();
         if (!res.ok) {
           throw new Error(data.error || 'Gift card not found.');
@@ -91,7 +100,7 @@ export default function GiftCardVoucher({ code, lang, onBack }: GiftCardVoucherP
     return () => {
       cancelled = true;
     };
-  }, [code]);
+  }, [code, lang]);
 
   const design = getCardDesign(card?.designId);
 
@@ -192,73 +201,107 @@ export default function GiftCardVoucher({ code, lang, onBack }: GiftCardVoucherP
         <div className="space-y-6">
           {/* 상단 테마 카드 */}
           <div
-            className={`relative overflow-hidden rounded-3xl bg-gradient-to-br ${design.gradientClass} p-6 sm:p-8 text-[#fff8f5] shadow-2xl border ${design.borderClass} space-y-6`}
+            className={`relative overflow-hidden rounded-3xl bg-gradient-to-br ${design.gradientClass} p-6 sm:p-8 shadow-2xl border ${design.borderClass} space-y-6`}
           >
-            <div className="absolute inset-2.5 rounded-2xl border border-[#e9c176]/25 pointer-events-none" />
+            <GiftCardArtwork motif={design.motif} isLightSurface={design.isLightSurface} />
             <div className="relative z-10 flex justify-between items-start gap-2">
-              <div>
-                <span className={`font-serif-luxury text-xl tracking-wider uppercase font-semibold ${design.accentTextClass}`}>
-                  K-headspa &amp; wellness
+              <div className="min-w-0">
+                <span className={`text-[10px] font-bold uppercase tracking-[0.16em] block ${design.accentTextClass}`}>
+                  {lang === 'ko' ? design.badgeKo : design.badgeEn}
                 </span>
-                <p className="text-[11px] uppercase tracking-[0.16em] text-stone-300 mt-0.5">
-                  {design.headlineEn}
+                <h2 className={`font-serif-luxury text-2xl sm:text-3xl font-semibold mt-0.5 ${design.headlineTextClass}`}>
+                  {lang === 'ko' ? design.headlineKo : design.headlineEn}
+                </h2>
+                <p className={`text-xs italic mt-0.5 ${design.mutedTextClass}`}>
+                  {lang === 'ko' ? design.subtitleKo : design.subtitleEn}
                 </p>
               </div>
               <span
-                className={`px-3 py-1 rounded-full text-[11px] font-bold border ${
+                className={`px-3 py-1 rounded-full text-[11px] font-bold border shrink-0 ${
                   card.status === 'ACTIVE'
-                    ? 'bg-emerald-500/20 text-emerald-200 border-emerald-400/40'
+                    ? design.isLightSurface
+                      ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                      : 'bg-emerald-500/20 text-emerald-200 border-emerald-400/40'
                     : card.status === 'EXHAUSTED'
                       ? 'bg-stone-500/20 text-stone-300 border-stone-400/40'
                       : 'bg-rose-500/20 text-rose-200 border-rose-400/40'
                 }`}
               >
-                {card.status}
+                {formatCardStatus(card.status, lang)}
               </span>
             </div>
 
             <div className="relative z-10">
-              <span className="text-[11px] uppercase tracking-[0.14em] text-stone-300/85 block">
-                {lang === 'ko' ? '현재 사용 가능 잔액' : 'Available Balance'}
-              </span>
-              <div className="flex items-baseline gap-3 mt-1">
-                <span className="font-serif-luxury text-5xl font-semibold text-white tracking-tight">
-                  ${card.currentBalance.toFixed(2)}
+              <div className="flex items-baseline gap-3">
+                <span className={`font-serif-luxury text-5xl font-semibold tracking-tight ${design.headlineTextClass}`}>
+                  ${formatUsd(card.currentBalance)}
                 </span>
-                <span className="text-xs text-stone-300">
-                  / ${card.initialBalance.toFixed(2)} {lang === 'ko' ? '원금' : 'initial'}
-                </span>
+                {card.currentBalance !== card.initialBalance && (
+                  <span className={`text-xs ${design.mutedTextClass}`}>
+                    / ${formatUsd(card.initialBalance)}
+                  </span>
+                )}
               </div>
             </div>
 
-            <div className="relative z-10 grid grid-cols-2 gap-3 text-xs border-t border-[#ffdea5]/20 pt-4 text-stone-200">
+            <div
+              className={`relative z-10 grid grid-cols-2 gap-3 text-xs border-t pt-4 ${
+                design.isLightSurface ? 'border-[#8c6229]/20' : 'border-[#ffdea5]/20'
+              }`}
+            >
               <div>
-                <span className="text-[10px] uppercase text-stone-400 block">
-                  {lang === 'ko' ? '받는 분 / 보내는 분' : 'Recipient / From'}
+                <span className={`text-[10px] uppercase block ${design.mutedTextClass}`}>
+                  {lang === 'ko' ? '받는 분 / 보내는 분' : 'For / From'}
                 </span>
-                <span className="font-medium">
+                <span className={`font-medium ${design.headlineTextClass}`}>
                   {card.recipientMaskedName}
-                  {card.senderMaskedName ? ` · From ${card.senderMaskedName}` : ''}
+                  {card.senderMaskedName
+                    ? lang === 'ko'
+                      ? ` · 보낸 분 ${card.senderMaskedName}`
+                      : ` · From ${card.senderMaskedName}`
+                    : ''}
+                </span>
+                <span className={`text-[9px] uppercase tracking-[0.18em] font-semibold mt-1 block ${design.accentTextClass}`}>
+                  K-headspa &amp; wellness
                 </span>
               </div>
               <div className="text-right">
-                <span className="text-[10px] uppercase text-stone-400 flex items-center justify-end gap-1">
-                  <Calendar className="w-3 h-3 text-[#e9c176]" />
+                <span className={`text-[10px] uppercase flex items-center justify-end gap-1 ${design.mutedTextClass}`}>
+                  <Calendar className={`w-3 h-3 ${design.accentTextClass}`} />
                   {lang === 'ko' ? '유효기간' : 'Validity'}
                 </span>
-                <span className="font-mono font-semibold text-[#ffdea5]">
+                <span className={`font-mono font-semibold ${design.isLightSurface ? design.headlineTextClass : design.accentTextClass}`}>
                   {lang === 'ko' ? '무제한 (만료 없음)' : 'No Expiration'}
                 </span>
               </div>
             </div>
           </div>
 
+          {/* 땡스기빙 $200+ 특전 배너 */}
+          {card.initialBalance >= 200 && (
+            <div className="p-4 rounded-2xl bg-[#fff8f5] border border-[#e5c9a8] flex items-center gap-3 text-xs text-[#061910]">
+              <Sparkles className="w-4 h-4 text-[#775a19] shrink-0" />
+              <div>
+                <span className="font-bold text-[#775a19]">
+                  {lang === 'ko'
+                    ? '땡스기빙 스페셜 특전 포함 (Korean Aroma Glow Facial Add-On)'
+                    : 'Thanksgiving Special Privilege Included'}
+                </span>
+                <p className="text-[11px] text-[#424844] mt-0.5">
+                  {lang === 'ko'
+                    ? '$200 이상 기프트 카드 혜택으로 무료 Korean Aroma Glow Facial Add-On이 포함되어 있습니다. 매장 방문 결제 시 바코드와 함께 제시해 주세요.'
+                    : 'Includes a complimentary Korean Aroma Glow Facial Add-On ($200+ card privilege). Present this pass at checkout to redeem.'}
+                </p>
+              </div>
+            </div>
+          )}
+
           {/* 스캔용 고대비 바코드 & QR 패드 */}
           <div className="bg-white rounded-3xl p-6 border border-[#ece0d8] luxury-card-shadow space-y-5">
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <div>
                 <span className="text-[10px] font-bold uppercase tracking-[0.16em] text-[#775a19] block">
-                  In-Store Checkout Pass
+                  {lang === 'ko' ? '매장 결제용 디지털 패스' : 'In-Store Checkout Pass'}
                 </span>
                 <h3 className="font-serif-luxury text-xl font-medium text-[#061910]">
                   {lang === 'ko'
@@ -303,23 +346,34 @@ export default function GiftCardVoucher({ code, lang, onBack }: GiftCardVoucherP
               )}
             </div>
 
-            <a
-              href={BOOKING_URL}
-              target="_blank"
-              rel="noopener noreferrer"
+            <BookNowTrigger
+              lang={lang}
               className="w-full py-4 rounded-full bg-[#1b2e24] hover:bg-[#061910] text-white font-bold text-sm flex items-center justify-center gap-2 transition shadow-md print:hidden"
             >
-              <span>Book a service</span>
+              <span>{lang === 'ko' ? '온라인 시술 예약' : 'Book a Service'}</span>
               <ExternalLink className="w-4 h-4 text-[#ffdea5]" />
-            </a>
+            </BookNowTrigger>
 
             {/* 사용 안내 */}
             <div className="bg-[#fef1e9] rounded-2xl p-4 border border-[#ece0d8] text-xs text-[#424844] space-y-1.5 leading-relaxed">
-              <strong className="text-[#061910] block">How to use it:</strong>
+              <strong className="text-[#061910] block">
+                {lang === 'ko' ? '사용 방법 안내:' : 'How to use it:'}
+              </strong>
               <p>
-                Present this barcode or 16-character redemption code at check-in across{' '}
-                <strong>Manhattan</strong>, <strong>Norwood</strong>, and <strong>Fort Lee</strong>.
-                Balances may be redeemed across multiple visits with no expiration date.
+                {lang === 'ko' ? (
+                  <>
+                    <strong>Manhattan</strong>, <strong>Norwood</strong>, <strong>Fort Lee</strong>{' '}
+                    전 지점 체크인 시 위 바코드 또는 16자리 코드를 제시해 주세요. 잔액은 유효기간
+                    제한 없이 여러 번 나누어 사용할 수 있습니다.
+                  </>
+                ) : (
+                  <>
+                    Present this barcode or 16-character redemption code at check-in across{' '}
+                    <strong>Manhattan</strong>, <strong>Norwood</strong>, and{' '}
+                    <strong>Fort Lee</strong>. Balances may be redeemed across multiple visits with
+                    no expiration date.
+                  </>
+                )}
               </p>
             </div>
           </div>
@@ -331,7 +385,9 @@ export default function GiftCardVoucher({ code, lang, onBack }: GiftCardVoucherP
                 <History className="w-3.5 h-3.5 text-[#775a19]" />
                 <span>{lang === 'ko' ? '사용 및 충전 이력' : 'Transaction History'}</span>
               </h4>
-              <span className="text-[11px] text-[#737874]">{transactions.length} records</span>
+              <span className="text-[11px] text-[#737874]">
+                {formatRecordCount(transactions.length, lang)}
+              </span>
             </div>
 
             <div className="space-y-2">
@@ -360,9 +416,11 @@ export default function GiftCardVoucher({ code, lang, onBack }: GiftCardVoucherP
                         )}
                       </div>
                       <div>
-                        <p className="font-semibold text-[#061910]">{tx.summary}</p>
+                        <p className="font-semibold text-[#061910]">
+                          {localizeTxSummary(tx.summary, tx.transactionType, lang)}
+                        </p>
                         <p className="text-[10px] text-[#737874] mt-0.5">
-                          {new Date(tx.createdAt).toLocaleString()}
+                          {formatTxTimestamp(tx.createdAt, lang)}
                           {tx.location && ` · ${tx.location}`}
                         </p>
                       </div>
@@ -375,11 +433,11 @@ export default function GiftCardVoucher({ code, lang, onBack }: GiftCardVoucherP
                         }`}
                       >
                         {tx.amount < 0
-                          ? `-$${Math.abs(tx.amount).toFixed(2)}`
-                          : `+$${tx.amount.toFixed(2)}`}
+                          ? `-$${formatUsd(Math.abs(tx.amount))}`
+                          : `+$${formatUsd(tx.amount)}`}
                       </span>
                       <span className="block text-[10px] text-[#737874]">
-                        Bal: ${tx.balanceAfter.toFixed(2)}
+                        {lang === 'ko' ? '잔액:' : 'Bal:'} ${formatUsd(tx.balanceAfter)}
                       </span>
                     </div>
                   </div>

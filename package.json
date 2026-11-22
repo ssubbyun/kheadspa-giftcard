@@ -19,12 +19,17 @@
     "qa:verify-fix": "node .agents/skills/kheadspa-code-fixer/scripts/verify-fix-safety.mjs",
     "stitch:projects": "node scripts/stitch-mcp.mjs list-projects",
     "stitch:generate": "node scripts/generate_stitch_ui.mjs",
-    "stitch:download": "node scripts/download_stitch_html.mjs"
+    "stitch:download": "node scripts/download_stitch_html.mjs",
+    "dev:main": "pnpm --dir main-site run dev",
+    "build:main": "pnpm --dir main-site run build",
+    "deploy:main:staging": "pnpm --dir main-site run deploy:staging",
+    "deploy:main:prod": "pnpm --dir main-site run deploy:prod"
   },
   "dependencies": {
     "@stripe/react-stripe-js": "^7.1.0",
     "@stripe/stripe-js": "^10.3.0",
     "canvas-confetti": "^1.9.4",
+    "firebase": "^13.4.0",
     "firebase-admin": "^14.5.1",
     "jsqr": "^1.4.0",
     "lucide-react": "^1.73.0",

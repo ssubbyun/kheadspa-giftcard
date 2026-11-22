@@ -1,0 +1,179 @@
+export type BranchId = 'manhattan' | 'fort-lee' | 'norwood';
+
+export type BookingStatus =
+  | 'HOLD'
+  | 'CONFIRMED'
+  | 'COMPLETED'
+  | 'CANCELED'
+  | 'NO_SHOW';
+
+export type BookingPaymentMethod =
+  | 'stripe'
+  | 'card_on_file'
+  | 'giftcard'
+  | 'demo'
+  | 'onsite';
+
+export type BookingPaymentStatus =
+  | 'card_on_file'
+  | 'demo_card_on_file'
+  | 'paid'
+  | 'onsite';
+
+export type BookingAuthProvider = 'google' | 'apple' | 'email_otp';
+
+export interface BookingNotificationPrefs {
+  appointmentReminder: 'both' | 'email' | 'text' | 'none';
+  appointmentReminderEmail?: boolean;
+  appointmentReminderText?: boolean;
+  promotionalEmail: 'email' | 'none';
+  termsAcceptedAtIso?: string;
+}
+
+export interface BookingPromoSnapshot {
+  id: string;
+  labelEn: string;
+  labelKo: string;
+  percent: number;
+  endsAtDateKey: string;
+  discountCents: number;
+}
+
+export interface BusinessHoursWindow {
+  openMin: number; // minutes from 00:00 America/New_York (e.g. 600 = 10:00)
+  closeMin: number; // e.g. 1080 = 18:00
+}
+
+export interface BranchConfig {
+  id: BranchId;
+  slug: BranchId;
+  nameEn: string;
+  nameKo: string;
+  address: string;
+  timezone: 'America/New_York';
+  roomCount: number;
+  hoursLabelEn: string;
+  hoursLabelKo: string;
+  // 0 = Sunday, 1 = Monday ... 6 = Saturday
+  weeklyHours: Record<number, BusinessHoursWindow | null>;
+}
+
+export interface RoomConfig {
+  id: string;
+  branchId: BranchId;
+  name: string;
+  sortOrder: number;
+  isActive: boolean;
+}
+
+export interface BookingServiceItem {
+  id: string;
+  branchIds: BranchId[];
+  category: string;
+  nameEn: string;
+  nameKo: string;
+  descriptionEn?: string;
+  descriptionKo?: string;
+  perfectForEn?: string;
+  perfectForKo?: string;
+  noteEn?: string;
+  noteKo?: string;
+  durationMin: number;
+  bufferMin: number;
+  isAddon: boolean;
+  isForTwo?: boolean;
+  addonIds?: string[];
+  addonPriceCentsOverride?: Record<string, Partial<Record<BranchId, number>>>;
+  priceUnconfirmedBranches?: BranchId[];
+  // Price per branch in cents (since Manhattan vs NJ pricing differs)
+  priceCentsByBranch: Partial<Record<BranchId, number>>;
+  processSteps?: string[];
+}
+
+export interface BookingItemSnapshot {
+  serviceId: string;
+  nameEn: string;
+  nameKo: string;
+  durationMin: number;
+  originalPriceCents?: number;
+  priceCents: number;
+  isAddon: boolean;
+}
+
+export interface IntakeAnswerRecord {
+  formVersion: string;
+  answers: Record<string, string | string[] | boolean>;
+  consentElectronic: boolean;
+  signatureDataUrl: string;
+  signedAtIso: string;
+  signedIp?: string;
+}
+
+export interface BookingRecord {
+  id: string;
+  bookingCode: string; // e.g., KHS-BK-XXXXXX
+  env: 'production' | 'staging' | 'development';
+  branchId: BranchId;
+  roomId: string;
+  roomName: string;
+  dateKey: string; // YYYY-MM-DD in America/New_York
+  startMin: number; // minutes from 00:00 America/New_York
+  durationMin: number; // total treatment duration
+  bufferMin: number; // turnaround buffer (default 15)
+  occupiedEndMin: number; // startMin + durationMin + bufferMin
+  status: BookingStatus;
+  customerName: string;
+  customerEmail: string;
+  customerPhone: string;
+  emailVerified: boolean;
+  authProvider?: BookingAuthProvider;
+  authUid?: string;
+  notificationPrefs?: BookingNotificationPrefs;
+  items: BookingItemSnapshot[];
+  blowoutAddonOption?: 'none' | 'short-medium' | 'long';
+  blowoutPriceCents: number;
+  originalSubtotalCents?: number;
+  discountCents?: number;
+  promoApplied?: BookingPromoSnapshot | null;
+  subtotalCents: number;
+  giftCardCode?: string;
+  giftCardAppliedCents: number;
+  totalChargedCents: number;
+  paymentMethod: BookingPaymentMethod;
+  paymentStatus?: BookingPaymentStatus;
+  stripePaymentIntentId?: string;
+  stripeSetupIntentId?: string;
+  stripeCustomerId?: string;
+  stripePaymentMethodId?: string;
+  policyAcceptedAtIso: string;
+  policyVersion: string;
+  intake: IntakeAnswerRecord;
+  idempotencyKey: string;
+  notes?: string;
+  createdAt: string;
+  updatedAt: string;
+  canceledAt?: string;
+  cancelReason?: string;
+  refundedCents?: number;
+}
+
+export interface RoomBlockRecord {
+  id: string;
+  env: 'production' | 'staging' | 'development';
+  branchId: BranchId;
+  roomId: string;
+  dateKey: string;
+  startMin: number;
+  endMin: number;
+  reason: string;
+  createdBy: string;
+  createdAt: string;
+}
+
+export interface AvailabilitySlot {
+  startMin: number;
+  label: string; // e.g., "1:45 PM"
+  period: 'morning' | 'afternoon' | 'evening';
+  available: boolean;
+  availableRoomsCount: number;
+}

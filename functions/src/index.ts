@@ -21,18 +21,49 @@ import {
   getAppEnv,
   getErrorMessage,
   getGiftCardCodePrefix,
+  isAllowedLocation,
   isValidDollarCents,
   isValidEmail,
+  localizeTxSummary,
+  maskName,
   normalizeGiftCardCode,
   normalizeUsPhone,
   validateCodeEnvironmentMatch,
   validateResendContacts,
 } from '../../src/lib/barcode';
 import { dispatchGiftCardNotifications } from '../../src/lib/notifications';
+import {
+  handleAdminBookings,
+  handleCancelBookingCustomer,
+  handleConfirmBooking,
+  handleCreateBookingPaymentIntent,
+  handleEmailOtp,
+  handleGetAvailability,
+  handleLookupBooking,
+} from '../../src/lib/booking-handlers';
 import { GiftCardDesignId } from '../../src/types/gift-card';
 
-const ALLOWED_LOCATIONS = ['Manhattan', 'Norwood', 'Fort Lee'] as const;
-type AllowedLocation = (typeof ALLOWED_LOCATIONS)[number];
+const PIN_WINDOW_MS = 5 * 60 * 1000;
+const MAX_PIN_FAILURES = 5;
+const fnPinFailuresByIp = new Map<string, { count: number; resetAt: number }>();
+
+const ALLOWED_ADMIN_EMAILS = ['kheadspawellness@gmail.com'];
+function isAllowedAdminEmail(email?: string | null): boolean {
+  if (!email || typeof email !== 'string') return false;
+  const custom = (process.env.ADMIN_ALLOWED_EMAILS || '').trim();
+  const allowed = custom
+    ? Array.from(
+        new Set([
+          ...ALLOWED_ADMIN_EMAILS,
+          ...custom
+            .split(',')
+            .map((e) => e.trim().toLowerCase())
+            .filter(Boolean),
+        ])
+      )
+    : ALLOWED_ADMIN_EMAILS;
+  return allowed.includes(email.trim().toLowerCase());
+}
 
 interface ApiBody {
   faceValue?: unknown;
@@ -55,14 +86,6 @@ interface ApiBody {
   staffNote?: string;
 }
 
-function maskName(name?: string): string {
-  if (!name) return 'Guest';
-  const trimmed = name.trim();
-  if (trimmed.length <= 1) return trimmed;
-  if (trimmed.length === 2) return `${trimmed[0]}*`;
-  return `${trimmed[0]}${'*'.repeat(Math.min(trimmed.length - 2, 3))}${trimmed[trimmed.length - 1]}`;
-}
-
 function getHeaderString(val: string | string[] | undefined): string {
   if (Array.isArray(val)) return val[0] || '';
   return val || '';
@@ -70,13 +93,44 @@ function getHeaderString(val: string | string[] | undefined): string {
 
 function verifyStaffPin(headers: Record<string, string | string[] | undefined>): {
   authorized: boolean;
+  status?: 401 | 429;
+  retryAfterSec?: number;
   error?: string;
 } {
   const configuredPin = process.env.STAFF_PORTAL_PIN;
   if (!configuredPin || configuredPin.trim().length < 4) {
     return {
       authorized: false,
+      status: 401,
       error: '서버에 직원용 보안 PIN(STAFF_PORTAL_PIN)이 설정되어 있지 않습니다.',
+    };
+  }
+
+  const fwd = getHeaderString(headers['x-forwarded-for']);
+  const realIp = getHeaderString(headers['x-real-ip']);
+  const clientIp = (fwd.split(',')[0] || realIp || 'local').trim() || 'local';
+  const now = Date.now();
+  const entry = fnPinFailuresByIp.get(clientIp);
+  if (entry && now < entry.resetAt && entry.count >= MAX_PIN_FAILURES) {
+    const retryAfterSec = Math.max(1, Math.ceil((entry.resetAt - now) / 1000));
+    return {
+      authorized: false,
+      status: 429,
+      retryAfterSec,
+      error: `PIN 입력 시도가 너무 많습니다. ${retryAfterSec}초 후 다시 시도해 주세요.`,
+    };
+  }
+  if (entry && now >= entry.resetAt) {
+    fnPinFailuresByIp.delete(clientIp);
+  }
+
+  const adminEmail = getHeaderString(headers['x-admin-email']);
+  if (adminEmail && !isAllowedAdminEmail(adminEmail)) {
+    return {
+      authorized: false,
+      status: 401,
+      error:
+        '관리자 접근 권한이 없는 이메일 계정입니다. 허용된 계정(kheadspawellness@gmail.com)만 접속할 수 있습니다.',
     };
   }
 
@@ -87,6 +141,7 @@ function verifyStaffPin(headers: Record<string, string | string[] | undefined>):
   if (!headerPin) {
     return {
       authorized: false,
+      status: 401,
       error: '직원 인증 PIN이 필요합니다. 매장 관리자 인증 후 다시 시도해 주세요.',
     };
   }
@@ -98,12 +153,20 @@ function verifyStaffPin(headers: Record<string, string | string[] | undefined>):
     expectedBuf.length !== providedBuf.length ||
     !crypto.timingSafeEqual(expectedBuf, providedBuf)
   ) {
+    const cur = fnPinFailuresByIp.get(clientIp);
+    if (!cur || now >= cur.resetAt) {
+      fnPinFailuresByIp.set(clientIp, { count: 1, resetAt: now + PIN_WINDOW_MS });
+    } else {
+      cur.count += 1;
+    }
     return {
       authorized: false,
+      status: 401,
       error: '직원 인증 PIN 번호가 올바르지 않습니다.',
     };
   }
 
+  fnPinFailuresByIp.delete(clientIp);
   return { authorized: true };
 }
 
@@ -214,6 +277,27 @@ export const api = onRequest({ region: 'us-central1', invoker: 'public' }, async
 
   // 3. GET /api/gift-cards/check
   if (route === '/api/gift-cards/check' && method === 'GET') {
+    const queryPos = req.query?.pos;
+    const isPosLookup =
+      (Array.isArray(queryPos) ? queryPos[0] : queryPos) === '1' ||
+      Boolean(getHeaderString(req.headers['x-staff-pin']));
+
+    if (isPosLookup) {
+      const auth = verifyStaffPin(req.headers);
+      if (!auth.authorized) {
+        if (auth.retryAfterSec) {
+          res.set('Retry-After', String(auth.retryAfterSec));
+        }
+        res.status(auth.status || 401).json({
+          error: auth.error || '직원 인증에 실패했습니다.',
+        });
+        return;
+      }
+    }
+
+    const queryLang = req.query?.lang;
+    const lang = (Array.isArray(queryLang) ? queryLang[0] : queryLang) === 'ko' ? 'ko' : 'en';
+
     const queryCode = req.query?.code;
     const rawCode = Array.isArray(queryCode)
       ? String(queryCode[0] || '')
@@ -267,10 +351,7 @@ export const api = onRequest({ region: 'us-central1', invoker: 'public' }, async
         balanceBefore: tx.balanceBefore,
         balanceAfter: tx.balanceAfter,
         location: tx.location,
-        summary:
-          tx.transactionType === 'INITIAL_PURCHASE'
-            ? 'Gift Card Issued / 기프트 카드 충전 발급'
-            : tx.staffNote || 'Spa Service Redemption / 매장 시술 차감',
+        summary: localizeTxSummary(tx.staffNote || '', tx.transactionType, lang),
         createdAt: tx.createdAt,
       }));
 
@@ -397,7 +478,10 @@ export const api = onRequest({ region: 'us-central1', invoker: 'public' }, async
     try {
       const auth = verifyStaffPin(req.headers);
       if (!auth.authorized) {
-        res.status(401).json({
+        if (auth.retryAfterSec) {
+          res.set('Retry-After', String(auth.retryAfterSec));
+        }
+        res.status(auth.status || 401).json({
           error: auth.error || '직원 인증에 실패했습니다.',
         });
         return;
@@ -411,6 +495,13 @@ export const api = onRequest({ region: 'us-central1', invoker: 'public' }, async
         return;
       }
 
+      if (!isAllowedLocation(location)) {
+        res.status(400).json({
+          error: '유효하지 않은 매장 지점입니다. (허용 지점: Manhattan, Norwood, Fort Lee)',
+        });
+        return;
+      }
+
       const amount = Number(redeemAmount);
       if (!isValidDollarCents(amount, 0.01, 10000)) {
         res.status(400).json({
@@ -419,16 +510,12 @@ export const api = onRequest({ region: 'us-central1', invoker: 'public' }, async
         return;
       }
 
-      const validLocation: AllowedLocation =
-        location && ALLOWED_LOCATIONS.includes(location as AllowedLocation)
-          ? (location as AllowedLocation)
-          : 'Manhattan';
       const sanitizedStaffName = (staffName || '').trim() || 'Authorized Staff';
 
       const result = await redeemGiftCardAsync({
         code,
         redeemAmount: amount,
-        location: validLocation,
+        location,
         staffName: sanitizedStaffName,
         staffNote,
       });
@@ -451,7 +538,7 @@ export const api = onRequest({ region: 'us-central1', invoker: 'public' }, async
               currentBalance: result.card.currentBalance,
               status: result.card.status,
               designId: result.card.designId || 'signature-gold',
-              recipientName: result.card.recipientName,
+              recipientMaskedName: maskName(result.card.recipientName),
               expiresAt: null,
             }
           : undefined,
@@ -471,7 +558,10 @@ export const api = onRequest({ region: 'us-central1', invoker: 'public' }, async
     try {
       const auth = verifyStaffPin(req.headers);
       if (!auth.authorized) {
-        res.status(401).json({
+        if (auth.retryAfterSec) {
+          res.set('Retry-After', String(auth.retryAfterSec));
+        }
+        res.status(auth.status || 401).json({
           error: auth.error || '직원 인증에 실패했습니다.',
         });
         return;
@@ -524,6 +614,81 @@ export const api = onRequest({ region: 'us-central1', invoker: 'public' }, async
         error: getErrorMessage(error, '바우처 재발송 중 오류가 발생했습니다.'),
       });
     }
+    return;
+  }
+
+  // 7. Booking System Endpoints (/api/bookings/**)
+  if (route === '/api/bookings/availability' && method === 'GET') {
+    const result = await handleGetAvailability({
+      branchId: typeof req.query.branchId === 'string' ? req.query.branchId : null,
+      date: typeof req.query.date === 'string' ? req.query.date : null,
+      durationMin: typeof req.query.durationMin === 'string' ? req.query.durationMin : null,
+    });
+    res.status(result.status).json(result.body);
+    return;
+  }
+
+  if (route === '/api/bookings/email-otp' && method === 'POST') {
+    const body = parseJsonBody(req.body) as Record<string, unknown>;
+    const result = await handleEmailOtp(body as { action?: string; email?: string; code?: string });
+    res.status(result.status).json(result.body);
+    return;
+  }
+
+  if (route === '/api/bookings/create-payment-intent' && method === 'POST') {
+    const body = parseJsonBody(req.body) as Record<string, unknown>;
+    const result = await handleCreateBookingPaymentIntent(body);
+    res.status(result.status).json(result.body);
+    return;
+  }
+
+  if (route === '/api/bookings/confirm' && method === 'POST') {
+    const body = parseJsonBody(req.body) as Record<string, unknown>;
+    const fwd = getHeaderString(req.headers['x-forwarded-for']);
+    const clientIp = (fwd.split(',')[0] || getHeaderString(req.headers['x-real-ip']) || 'local').trim();
+    const result = await handleConfirmBooking(body, clientIp);
+    res.status(result.status).json(result.body);
+    return;
+  }
+
+  if (route === '/api/bookings/lookup' && method === 'GET') {
+    const result = await handleLookupBooking({
+      code: typeof req.query.code === 'string' ? req.query.code : null,
+      email: typeof req.query.email === 'string' ? req.query.email : null,
+    });
+    res.status(result.status).json(result.body);
+    return;
+  }
+
+  if (route === '/api/bookings/cancel' && method === 'POST') {
+    const body = parseJsonBody(req.body) as Record<string, unknown>;
+    const result = await handleCancelBookingCustomer(
+      body as { code?: string; email?: string; reason?: string }
+    );
+    res.status(result.status).json(result.body);
+    return;
+  }
+
+  if (route === '/api/bookings/admin') {
+    const auth = verifyStaffPin(req.headers);
+    if (!auth.authorized) {
+      if (auth.retryAfterSec) {
+        res.set('Retry-After', String(auth.retryAfterSec));
+      }
+      res.status(auth.status || 401).json({
+        error: auth.error || '직원 인증에 실패했습니다.',
+      });
+      return;
+    }
+
+    const body = (parseJsonBody(req.body) || {}) as Record<string, unknown>;
+    const result = await handleAdminBookings({
+      method: method as 'GET' | 'POST' | 'PATCH' | 'DELETE',
+      dateKey: typeof req.query.date === 'string' ? req.query.date : null,
+      branchId: typeof req.query.branchId === 'string' ? req.query.branchId : null,
+      body,
+    });
+    res.status(result.status).json(result.body);
     return;
   }
 

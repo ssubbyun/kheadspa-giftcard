@@ -13,6 +13,7 @@ import {
   isFutureScheduledDate,
   updateGiftCardDeliveryAsync,
 } from './storage';
+import { getAbsoluteBookingUrl } from './booking-config';
 
 export { getTodayEstDateString, isFutureScheduledDate };
 
@@ -32,9 +33,7 @@ export interface NotificationDispatchSummary {
 }
 
 function getBookingUrl(): string {
-  return (
-    process.env.NEXT_PUBLIC_BOOKING_URL || 'https://kheadspawellness.glossgenius.com'
-  ).replace(/\/+$/, '');
+  return getAbsoluteBookingUrl(getAppBaseUrl()).replace(/\/+$/, '');
 }
 
 function escapeHtml(text: string): string {
@@ -51,6 +50,15 @@ function hasResendKey(): string | null {
     return null;
   }
   return key;
+}
+
+export function isTwilioConfigured(): boolean {
+  return Boolean(getTwilioCredentials());
+}
+
+export function getTwilioFromNumber(): string | null {
+  const creds = getTwilioCredentials();
+  return creds ? creds.fromNumber : null;
 }
 
 function getTwilioCredentials(): {
@@ -95,11 +103,14 @@ function buildRecipientEmailHtml(card: GiftCard): string {
 <body style="margin:0;padding:24px 12px;background-color:#FBF9F5;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#1A1816;">
   <div style="max-width:560px;margin:0 auto;background:#FFFFFF;border:1px solid #EBE7DF;border-radius:18px;overflow:hidden;box-shadow:0 12px 30px rgba(26,24,22,0.06);">
     <div style="background:${design.emailBgGradient};padding:28px 24px;text-align:center;color:${design.emailTextColor};">
-      <div style="font-size:11px;letter-spacing:2px;text-transform:uppercase;color:${design.emailAccentColor};font-weight:700;margin-bottom:8px;">
-        K-headspa &amp; wellness
-      </div>
-      <div style="font-family:Georgia,serif;font-size:28px;font-weight:600;line-height:1.25;">
+      <div style="font-family:Georgia,serif;font-size:30px;font-weight:600;line-height:1.25;">
         ${escapeHtml(design.headlineEn)}
+      </div>
+      <div style="font-size:13px;font-style:italic;opacity:0.9;margin-top:6px;">
+        ${escapeHtml(design.subtitleEn)}
+      </div>
+      <div style="font-size:10px;letter-spacing:2px;text-transform:uppercase;color:${design.emailAccentColor};font-weight:700;margin-top:14px;">
+        K-headspa &amp; wellness
       </div>
     </div>
 
@@ -110,7 +121,7 @@ function buildRecipientEmailHtml(card: GiftCard): string {
 
       <table role="presentation" style="width:100%;border-collapse:collapse;margin-bottom:22px;font-size:14px;">
         <tr>
-          <td style="padding:10px 0;border-bottom:1px solid #F0ECE4;color:#6E675F;width:140px;">Gift card value</td>
+          <td style="padding:10px 0;border-bottom:1px solid #F0ECE4;color:#6E675F;width:140px;">Value</td>
           <td style="padding:10px 0;border-bottom:1px solid #F0ECE4;font-weight:700;font-size:16px;color:#1A1816;">$${card.initialBalance.toFixed(2)}</td>
         </tr>
         <tr>
@@ -240,7 +251,7 @@ async function sendResendEmail(params: {
   }
 }
 
-async function sendTwilioSms(params: {
+export async function sendTwilioSms(params: {
   to?: string;
   body: string;
 }): Promise<ChannelDispatchResult> {
@@ -275,13 +286,34 @@ async function sendTwilioSms(params: {
     );
 
     if (!res.ok) {
-      const errText = await res.text();
-      return { sent: false, error: `Twilio API ${res.status}: ${errText}` };
+      const rawText = await res.text().catch(() => '');
+      let parsedMessage = rawText;
+      let errorCode: number | undefined;
+      try {
+        const json = JSON.parse(rawText);
+        if (json && typeof json.message === 'string') {
+          parsedMessage = json.message;
+          errorCode = json.code;
+        }
+      } catch {
+        // use rawText
+      }
+      const safeError = errorCode
+        ? `Twilio API error ${errorCode}: ${parsedMessage}`
+        : `Twilio API ${res.status}: ${parsedMessage}`;
+      console.warn(`[Twilio SMS] Non-fatal dispatch warning (${res.status}): ${safeError}`);
+      return { sent: false, error: safeError };
     }
 
-    return { sent: true };
+    const resData = (await res.json().catch(() => ({}))) as {
+      sid?: string;
+      status?: string;
+    };
+    return { sent: true, reason: resData.sid || resData.status || 'sent' };
   } catch (err: unknown) {
-    return { sent: false, error: getErrorMessage(err, 'Twilio request failed') };
+    const errorMsg = getErrorMessage(err, 'Twilio request failed');
+    console.warn('[Twilio SMS] Non-fatal request error:', errorMsg);
+    return { sent: false, error: errorMsg };
   }
 }
 

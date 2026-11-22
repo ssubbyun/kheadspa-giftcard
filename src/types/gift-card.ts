@@ -1,9 +1,22 @@
 export type GiftCardDesignId =
+  | 'thanksgiving'
+  | 'christmas'
+  | 'new-year'
+  | 'valentines-day'
+  | 'mothers-day'
+  | 'fathers-day'
+  | 'with-love'
+  | 'thinking-of-you'
+  | 'with-appreciation'
+  | 'happy-birthday-blush'
+  | 'happy-birthday-gold'
+  | 'congratulations'
+  | 'get-well-soon'
   | 'signature-gold'
+  // Legacy aliases preserved for already-issued cards
   | 'holiday-emerald'
   | 'happy-birthday'
   | 'thank-you'
-  | 'congratulations'
   | 'parents-day'
   | 'wellness-retreat'
   | 'for-you-rose';

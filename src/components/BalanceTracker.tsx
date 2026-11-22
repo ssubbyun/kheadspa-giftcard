@@ -12,10 +12,16 @@ import {
   ExternalLink,
   QrCode,
 } from 'lucide-react';
-import { getErrorMessage, normalizeGiftCardCode } from '@/lib/barcode';
-
-const BOOKING_URL =
-  process.env.NEXT_PUBLIC_BOOKING_URL || 'https://kheadspawellness.glossgenius.com';
+import {
+  formatCardStatus,
+  formatRecordCount,
+  formatTxTimestamp,
+  formatUsd,
+  getErrorMessage,
+  localizeTxSummary,
+  normalizeGiftCardCode,
+} from '@/lib/barcode';
+import BookNowTrigger from './BookNowTrigger';
 
 interface BalanceTrackerProps {
   lang: 'ko' | 'en';
@@ -58,7 +64,7 @@ export default function BalanceTracker({
   const [loading, setLoading] = useState(false);
   const [card, setCard] = useState<SafeGiftCard | null>(null);
   const [transactions, setTransactions] = useState<SafeTransaction[]>([]);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ ko: string; en: string } | string | null>(null);
 
   const handleLookup = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
@@ -70,17 +76,35 @@ export default function BalanceTracker({
     setError(null);
 
     try {
-      const res = await fetch(`/api/gift-cards/check?code=${encodeURIComponent(normalized)}`);
+      const res = await fetch(
+        `/api/gift-cards/check?code=${encodeURIComponent(normalized)}&lang=${lang}`
+      );
       const data = await res.json();
 
       if (!res.ok) {
-        throw new Error(data.error || 'Gift card lookup failed.');
+        if (res.status === 404) {
+          setError({
+            ko: data.error || '일치하는 기프트 카드를 찾을 수 없습니다. 16자리 번호를 다시 확인해 주세요.',
+            en: 'No matching gift card found. Please check your 16-digit code and try again.',
+          });
+        } else {
+          setError({
+            ko: data.error || '기프트 카드 조회에 실패했습니다.',
+            en: 'Unable to load gift card information. Please try again.',
+          });
+        }
+        setCard(null);
+        setTransactions([]);
+        return;
       }
 
       setCard(data.card);
       setTransactions(data.transactions || []);
     } catch (err: unknown) {
-      setError(getErrorMessage(err, 'Unable to load gift card information.'));
+      setError({
+        ko: getErrorMessage(err, '기프트 카드 정보를 불러올 수 없습니다.'),
+        en: 'Unable to load gift card information.',
+      });
       setCard(null);
       setTransactions([]);
     } finally {
@@ -95,7 +119,7 @@ export default function BalanceTracker({
         <span className="inline-flex px-3 py-1 rounded-full bg-[#ffdea5] text-[#261900] text-[10px] uppercase tracking-[0.14em] font-bold">
           {lang === 'ko' ? '실시간 잔액 추적' : 'Real-time Balance Tracking'}
         </span>
-        <h2 className="font-serif-luxury text-3xl sm:text-4xl font-normal text-[#061910]">
+        <h2 className="font-serif-luxury text-2xl sm:text-4xl font-normal text-[#061910] text-balance leading-tight">
           {lang === 'ko' ? '기프트 카드 잔액 및 사용 내역 조회' : 'Check Gift Card Balance'}
         </h2>
         <p className="text-xs sm:text-sm text-[#424844] max-w-md mx-auto leading-relaxed">
@@ -134,7 +158,7 @@ export default function BalanceTracker({
         {error && (
           <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center gap-2">
             <AlertCircle className="w-4 h-4 shrink-0 text-rose-600" />
-            <span>{error}</span>
+            <span>{typeof error === 'string' ? error : error[lang]}</span>
           </div>
         )}
 
@@ -146,14 +170,14 @@ export default function BalanceTracker({
               <div className="absolute inset-2 rounded-xl border border-[#ffdea5]/15 pointer-events-none" />
               <div className="relative z-10">
                 <span className="text-[10px] uppercase tracking-[0.14em] text-[#ffdea5] font-bold block mb-1">
-                  {lang === 'ko' ? '현재 사용 가능 잔액 (Available Balance)' : 'Available Balance'}
+                  {lang === 'ko' ? '현재 사용 가능 잔액' : 'Available Balance'}
                 </span>
                 <span className="font-serif-luxury text-4xl sm:text-5xl font-medium tracking-tight text-white">
-                  ${card.currentBalance.toFixed(2)}
+                  ${formatUsd(card.currentBalance)}
                 </span>
                 <div className="flex items-center gap-3 mt-1.5 text-xs text-[#d1e8d9]/85">
                   <span>
-                    {lang === 'ko' ? '최초 충전액:' : 'Initial Value:'} ${card.initialBalance.toFixed(2)}
+                    {lang === 'ko' ? '최초 충전액:' : 'Initial Value:'} ${formatUsd(card.initialBalance)}
                   </span>
                   <span>·</span>
                   <span>
@@ -172,7 +196,7 @@ export default function BalanceTracker({
                         : 'bg-rose-500/20 text-rose-200 border-rose-400/40'
                   }`}
                 >
-                  {card.status}
+                  {formatCardStatus(card.status, lang)}
                 </span>
 
                 <div className="text-[11px] text-[#d1e8d9]/80 flex items-center gap-1 font-mono">
@@ -214,15 +238,13 @@ export default function BalanceTracker({
                   <QrCode className="w-3.5 h-3.5" />
                   <span>{lang === 'ko' ? '전체 바코드 바우처 열기' : 'Open Full Voucher'}</span>
                 </button>
-                <a
-                  href={BOOKING_URL}
-                  target="_blank"
-                  rel="noopener noreferrer"
+                <BookNowTrigger
+                  lang={lang}
                   className="py-3 px-4 rounded-xl bg-[#1b2e24] hover:bg-[#061910] text-white text-xs font-bold flex items-center justify-center gap-1.5 transition"
                 >
-                  <span>Book a service</span>
+                  <span>{lang === 'ko' ? '온라인 시술 예약' : 'Book a Service'}</span>
                   <ExternalLink className="w-3.5 h-3.5 text-[#ffdea5]" />
-                </a>
+                </BookNowTrigger>
               </div>
             </div>
 
@@ -233,7 +255,9 @@ export default function BalanceTracker({
                   <History className="w-3.5 h-3.5 text-[#775a19]" />
                   <span>{lang === 'ko' ? '카드 사용 및 충전 이력' : 'Transaction History'}</span>
                 </h4>
-                <span className="text-[11px] text-[#737874]">{transactions.length} records</span>
+                <span className="text-[11px] text-[#737874]">
+                  {formatRecordCount(transactions.length, lang)}
+                </span>
               </div>
 
               <div className="space-y-2">
@@ -262,9 +286,11 @@ export default function BalanceTracker({
                           )}
                         </div>
                         <div>
-                          <p className="font-semibold text-[#061910]">{tx.summary}</p>
+                          <p className="font-semibold text-[#061910]">
+                            {localizeTxSummary(tx.summary, tx.transactionType, lang)}
+                          </p>
                           <p className="text-[10px] text-[#737874] mt-0.5">
-                            {new Date(tx.createdAt).toLocaleString()}
+                            {formatTxTimestamp(tx.createdAt, lang)}
                             {tx.location && ` · ${tx.location}`}
                           </p>
                         </div>
@@ -277,11 +303,11 @@ export default function BalanceTracker({
                           }`}
                         >
                           {tx.amount < 0
-                            ? `-$${Math.abs(tx.amount).toFixed(2)}`
-                            : `+$${tx.amount.toFixed(2)}`}
+                            ? `-$${formatUsd(Math.abs(tx.amount))}`
+                            : `+$${formatUsd(tx.amount)}`}
                         </span>
                         <span className="block text-[10px] text-[#737874]">
-                          Bal: ${tx.balanceAfter.toFixed(2)}
+                          {lang === 'ko' ? '잔액:' : 'Bal:'} ${formatUsd(tx.balanceAfter)}
                         </span>
                       </div>
                     </div>

@@ -14,7 +14,10 @@ import {
   ChevronUp,
 } from 'lucide-react';
 import BarcodeScannerModal from './BarcodeScannerModal';
+import AdminRoomCalendar from './booking/AdminRoomCalendar';
 import { getErrorMessage, normalizeGiftCardCode } from '@/lib/barcode';
+import { isAllowedAdminEmail, isInternalBookingEnabled } from '@/lib/booking-config';
+import { signInWithGoogleForBooking } from '@/lib/firebase-client';
 
 interface StaffTerminalProps {
   lang: 'ko' | 'en';
@@ -37,6 +40,7 @@ export default function StaffTerminal({ lang, appEnv = 'production' }: StaffTerm
     appEnv === 'production'
       ? 'KSPA-XXXX-XXXX-XXXX (or scan with barcode reader)'
       : 'TEST-XXXX-XXXX-XXXX (staging/dev test card)';
+  const [staffMode, setStaffMode] = useState<'pos' | 'bookings'>('pos');
   const [staffPin, setStaffPin] = useState('');
   const [location, setLocation] = useState<'Manhattan' | 'Norwood' | 'Fort Lee'>('Manhattan');
   const [staffName, setStaffName] = useState('');
@@ -54,12 +58,57 @@ export default function StaffTerminal({ lang, appEnv = 'production' }: StaffTerm
 
   const [isSearching, setIsSearching] = useState(false);
   const [isRedeeming, setIsRedeeming] = useState(false);
+  const [isGoogleLoggingIn, setIsGoogleLoggingIn] = useState(false);
+  const [managerEmail, setManagerEmail] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+
+  const handleGoogleAdminLogin = async () => {
+    setIsGoogleLoggingIn(true);
+    setError(null);
+    setSuccessMsg(null);
+    try {
+      const res = await signInWithGoogleForBooking();
+      if (!res || !res.email) {
+        throw new Error(
+          lang === 'ko'
+            ? 'Google 로그인 계정 정보를 불러올 수 없습니다.'
+            : 'Failed to retrieve Google account info.'
+        );
+      }
+      if (!isAllowedAdminEmail(res.email)) {
+        throw new Error(
+          lang === 'ko'
+            ? `관리자 접근 권한이 없는 계정(${res.email})입니다. 허용된 공식 관리자 계정(kheadspawellness@gmail.com)으로 로그인해 주세요.`
+            : `Unauthorized account (${res.email}). Please sign in with the authorized manager account: kheadspawellness@gmail.com.`
+        );
+      }
+      setManagerEmail(res.email);
+      setStaffName(res.displayName || 'Authorized Manager');
+      setSuccessMsg(
+        lang === 'ko'
+          ? `공식 관리자 계정(${res.email}) 인증이 완료되었습니다.`
+          : `Verified authorized manager account (${res.email}).`
+      );
+    } catch (err: unknown) {
+      setError(getErrorMessage(err, 'Manager sign-in failed'));
+    } finally {
+      setIsGoogleLoggingIn(false);
+    }
+  };
 
   const lookupCode = async (rawCode: string) => {
     const normalized = normalizeGiftCardCode(rawCode);
     if (!normalized) return;
+
+    if (!staffPin.trim()) {
+      setError(
+        lang === 'ko'
+          ? '직원 보안 PIN을 먼저 입력해 주세요.'
+          : 'Please enter Staff PIN before looking up cards in POS.'
+      );
+      return;
+    }
 
     setCode(normalized);
     setIsSearching(true);
@@ -67,7 +116,15 @@ export default function StaffTerminal({ lang, appEnv = 'production' }: StaffTerm
     setSuccessMsg(null);
 
     try {
-      const res = await fetch(`/api/gift-cards/check?code=${encodeURIComponent(normalized)}`);
+      const res = await fetch(
+        `/api/gift-cards/check?code=${encodeURIComponent(normalized)}&pos=1&lang=${lang}`,
+        {
+          headers: {
+            'x-staff-pin': staffPin.trim(),
+            ...(managerEmail ? { 'x-admin-email': managerEmail } : {}),
+          },
+        }
+      );
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Card not found.');
       setCard(data.card);
@@ -119,6 +176,7 @@ export default function StaffTerminal({ lang, appEnv = 'production' }: StaffTerm
         headers: {
           'Content-Type': 'application/json',
           'x-staff-pin': staffPin.trim(),
+          ...(managerEmail ? { 'x-admin-email': managerEmail } : {}),
         },
         body: JSON.stringify({
           code: card.code,
@@ -164,6 +222,7 @@ export default function StaffTerminal({ lang, appEnv = 'production' }: StaffTerm
         headers: {
           'Content-Type': 'application/json',
           'x-staff-pin': staffPin.trim(),
+          ...(managerEmail ? { 'x-admin-email': managerEmail } : {}),
         },
         body: JSON.stringify({
           code: card.code,
@@ -197,8 +256,107 @@ export default function StaffTerminal({ lang, appEnv = 'production' }: StaffTerm
     }
   };
 
+  const internalBookingEnabled = isInternalBookingEnabled();
+  const activeStaffMode = internalBookingEnabled ? staffMode : 'pos';
+
   return (
-    <div className="max-w-xl mx-auto space-y-6 animate-in fade-in duration-300">
+    <div className={`${activeStaffMode === 'bookings' ? 'max-w-6xl' : 'max-w-xl'} mx-auto space-y-6 animate-in fade-in duration-300`}>
+      {internalBookingEnabled && (
+        <div className="flex items-center justify-center gap-2 bg-[#fef1e9] p-1.5 rounded-full border border-[#ece0d8] w-fit mx-auto">
+          <button
+            type="button"
+            onClick={() => setStaffMode('pos')}
+            className={`px-4 py-1.5 rounded-full text-xs font-semibold transition cursor-pointer ${
+              activeStaffMode === 'pos' ? 'bg-[#061910] text-white shadow-sm' : 'text-[#424844]'
+            }`}
+          >
+            {lang === 'ko' ? '기프트 카드 POS' : 'Gift Card POS'}
+          </button>
+          <button
+            type="button"
+            onClick={() => setStaffMode('bookings')}
+            className={`px-4 py-1.5 rounded-full text-xs font-semibold transition cursor-pointer ${
+              activeStaffMode === 'bookings' ? 'bg-[#061910] text-white shadow-sm' : 'text-[#424844]'
+            }`}
+          >
+            {lang === 'ko' ? '방별 예약 캘린더 (5개 방)' : 'Room Bookings (5 Rooms)'}
+          </button>
+        </div>
+      )}
+
+      {internalBookingEnabled && activeStaffMode === 'bookings' && (
+        <div className="bg-white p-6 sm:p-8 rounded-3xl border border-[#ece0d8] luxury-card-shadow space-y-6 text-xs">
+          {/* Authorized Manager Banner & Quick Google Verification */}
+          <div className="p-4 rounded-2xl bg-[#1b2e24]/5 border border-[#1b2e24]/15 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+            <div className="flex items-center gap-2.5">
+              <ShieldCheck className="w-4 h-4 text-[#775a19] shrink-0" />
+              <div>
+                <span className="text-[#5c6560]">
+                  {lang === 'ko' ? '관리자 공식 계정:' : 'Authorized Manager:'}{' '}
+                </span>
+                <strong className="font-mono text-[#061910]">kheadspawellness@gmail.com</strong>
+                {managerEmail && (
+                  <span className="ml-2 inline-flex items-center px-2 py-0.5 rounded-full text-[10px] bg-emerald-100 text-emerald-800 font-semibold">
+                    ✓ {lang === 'ko' ? '인증됨' : 'Verified'}
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <button
+              type="button"
+              disabled={isGoogleLoggingIn}
+              onClick={handleGoogleAdminLogin}
+              className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#d6c9bf] bg-white hover:bg-[#fef1e9] text-[#061910] text-[11px] font-semibold transition cursor-pointer disabled:opacity-50"
+            >
+              {isGoogleLoggingIn ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <ShieldCheck className="w-3.5 h-3.5 text-[#775a19]" />
+              )}
+              <span>
+                {managerEmail
+                  ? lang === 'ko'
+                    ? 'Google 계정 확인됨'
+                    : 'Manager Verified'
+                  : lang === 'ko'
+                    ? 'Google 계정 확인 (kheadspawellness@gmail.com)'
+                    : 'Verify Manager via Google'}
+              </span>
+            </button>
+          </div>
+
+          <div>
+            <label className="block text-[#061910] font-bold mb-1.5 flex items-center gap-1.5">
+              <KeyRound className="w-3.5 h-3.5 text-[#775a19]" />
+              <span>{lang === 'ko' ? '매장 직원 보안 PIN (필수 인증)' : 'Staff Security PIN (Required)'}</span>
+            </label>
+            <input
+              type="password"
+              placeholder={lang === 'ko' ? '직원 전용 보안 PIN 입력' : 'Enter Staff PIN'}
+              value={staffPin}
+              onChange={(e) => setStaffPin(e.target.value)}
+              className="w-full max-w-sm px-3.5 py-2.5 rounded-xl border border-[#c2c8c2] bg-[#fef1e9] font-mono text-[#061910] focus:outline-none focus:ring-2 focus:ring-[#c5a059]"
+            />
+          </div>
+          {staffPin.trim().length >= 4 ? (
+            <AdminRoomCalendar
+              staffPin={staffPin.trim()}
+              lang={lang}
+              managerEmail={managerEmail}
+            />
+          ) : (
+            <p className="text-center text-xs text-[#775a19] py-8">
+              {lang === 'ko'
+                ? '방별 예약 캘린더를 조회하려면 위 직원 보안 PIN을 입력해 주세요.'
+                : 'Enter Staff Security PIN above to access the 5-Room Booking Calendar.'}
+            </p>
+          )}
+        </div>
+      )}
+
+      {activeStaffMode === 'pos' && (
+      <>
       {/* 매장 카운터 헤더 배너 */}
       <div className="p-6 rounded-3xl bg-gradient-to-br from-[#1b2e24] to-[#061910] text-[#fff8f5] shadow-xl flex items-center justify-between border border-[#c5a059]/30">
         <div>
@@ -222,6 +380,46 @@ export default function StaffTerminal({ lang, appEnv = 'production' }: StaffTerm
       </div>
 
       <div className="bg-white p-6 sm:p-8 rounded-3xl border border-[#ece0d8] luxury-card-shadow space-y-6 text-xs">
+        {/* Authorized Manager Banner & Quick Google Verification */}
+        <div className="p-4 rounded-2xl bg-[#1b2e24]/5 border border-[#1b2e24]/15 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+          <div className="flex items-center gap-2.5">
+            <ShieldCheck className="w-4 h-4 text-[#775a19] shrink-0" />
+            <div>
+              <span className="text-[#5c6560]">
+                {lang === 'ko' ? '관리자 공식 계정:' : 'Authorized Manager:'}{' '}
+              </span>
+              <strong className="font-mono text-[#061910]">kheadspawellness@gmail.com</strong>
+              {managerEmail && (
+                <span className="ml-2 inline-flex items-center px-2 py-0.5 rounded-full text-[10px] bg-emerald-100 text-emerald-800 font-semibold">
+                  ✓ {lang === 'ko' ? '인증됨' : 'Verified'}
+                </span>
+              )}
+            </div>
+          </div>
+
+          <button
+            type="button"
+            disabled={isGoogleLoggingIn}
+            onClick={handleGoogleAdminLogin}
+            className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#d6c9bf] bg-white hover:bg-[#fef1e9] text-[#061910] text-[11px] font-semibold transition cursor-pointer disabled:opacity-50"
+          >
+            {isGoogleLoggingIn ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <ShieldCheck className="w-3.5 h-3.5 text-[#775a19]" />
+            )}
+            <span>
+              {managerEmail
+                ? lang === 'ko'
+                  ? 'Google 계정 확인됨'
+                  : 'Manager Verified'
+                : lang === 'ko'
+                  ? 'Google 계정 확인 (kheadspawellness@gmail.com)'
+                  : 'Verify Manager via Google'}
+            </span>
+          </button>
+        </div>
+
         {/* 직원 보안 PIN 및 지점/직원 설정 */}
         <div className="space-y-3.5 pb-5 border-b border-[#ece0d8]">
           <div>
@@ -465,6 +663,8 @@ export default function StaffTerminal({ lang, appEnv = 'production' }: StaffTerm
           }}
           onClose={() => setShowScanner(false)}
         />
+      )}
+      </>
       )}
     </div>
   );

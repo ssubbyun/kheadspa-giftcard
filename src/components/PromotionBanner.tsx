@@ -44,16 +44,18 @@ export default function PromotionBanner({ onScrollToBuy, lang }: PromotionBanner
         <div className="flex items-center gap-2.5 flex-wrap justify-center md:justify-start">
           <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-semibold tracking-[0.14em] uppercase bg-[#ffdea5]/15 text-[#ffdea5] border border-[#e9c176]/35">
             <Sparkles className="w-3 h-3 text-[#e9c176] animate-spin" style={{ animationDuration: '6s' }} />
-            {lang === 'ko' ? '11월 특별 프로모션' : 'SEASONAL PRIVILEGE'}
+            {lang === 'ko' ? '추수감사절 스페셜' : 'THANKSGIVING SPECIAL'}
           </span>
           <p className="font-medium text-[#fef1e9]">
             <strong className="text-[#ffdea5] font-semibold">
-              {lang === 'ko' ? '기프트 카드 20% 특별 할인' : '20% OFF Holiday Gift Cards'}
-            </strong>
-            <span className="text-[#d1e8d9]/80 ml-2">
               {lang === 'ko'
-                ? '($200 액면가 구매 시 $160 결제 · 유효기간 무제한)'
-                : '($200 Value for $160 · Never Expires)'}
+                ? 'Thanksgiving Special · 20% OFF + Free Korean Aroma Glow Facial ($200+) · Through Nov 30'
+                : 'Thanksgiving Special · 20% OFF + Free Korean Aroma Glow Facial ($200+) · Through Nov 30'}
+            </strong>
+            <span className="text-[#d1e8d9]/80 ml-2 hidden lg:inline">
+              {lang === 'ko'
+                ? '(전 금액 20% 특별 할인 · $200 이상 무료 페이셜 증정 · 유효기간 무제한)'
+                : '(All amounts 20% off · Free Korean Aroma Glow Facial with $200+ · Never Expires)'}
             </span>
           </p>
         </div>

@@ -60,3 +60,5 @@ secrets/*.json
 !secrets/*.example
 scripts/stitch_gen_res.json
 
+.pickle-hub/
+.agents/plugins/pickle-work-hub/

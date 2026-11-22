@@ -1,13 +1,15 @@
 'use client';
 
 import React from 'react';
-import { Sparkles, Calendar, CheckCircle2, Shield, QrCode, Building2 } from 'lucide-react';
+import { Calendar, CheckCircle2, QrCode, Building2 } from 'lucide-react';
 import { GiftCardDesignId } from '@/types/gift-card';
 import { getCardDesign } from '@/lib/card-designs';
+import { formatUsd } from '@/lib/barcode';
+import GiftCardArtwork from './GiftCardArtwork';
 
 interface GiftCardHeroProps {
   amount: number;
-  discountRate: number;
+  discountRate?: number;
   recipientName: string;
   designId?: GiftCardDesignId;
   lang: 'ko' | 'en';
@@ -16,15 +18,15 @@ interface GiftCardHeroProps {
 
 export default function GiftCardHero({
   amount,
-  discountRate,
   recipientName,
   designId,
   lang,
   appEnv = 'production',
 }: GiftCardHeroProps) {
-  const chargeAmount = Math.round(amount * (1 - discountRate / 100) * 100) / 100;
   const design = getCardDesign(designId);
   const passPrefix = appEnv === 'production' ? 'KSPA' : 'TEST';
+  const headline = lang === 'ko' ? design.headlineKo : design.headlineEn;
+  const subtitle = lang === 'ko' ? design.subtitleKo : design.subtitleEn;
 
   return (
     <div className="space-y-6">
@@ -39,95 +41,62 @@ export default function GiftCardHero({
         </span>
       </div>
 
-      {/* 3D Tactile Luxury Gift Card Canvas with Stitch Double Foil Rim */}
+      {/* 3D Tactile Luxury Gift Card Canvas */}
       <div className="relative group">
         {/* Ambient Halo Backglow */}
         <div className="absolute -inset-2 bg-gradient-to-tr from-[#c5a059]/30 via-[#1b2e24]/15 to-[#e9c176]/30 rounded-3xl blur-xl opacity-65 group-hover:opacity-95 transition-opacity duration-500 pointer-events-none" />
 
         <div
-          className={`relative overflow-hidden rounded-2xl bg-gradient-to-br ${design.gradientClass} p-6 sm:p-8 text-[#fff8f5] border ${design.borderClass} aspect-[1.58/1] flex flex-col justify-between luxury-gold-glow transition-all duration-300`}
+          className={`relative overflow-hidden rounded-2xl bg-gradient-to-br ${design.gradientClass} p-6 sm:p-8 border ${design.borderClass} aspect-[1.58/1] flex flex-col justify-between luxury-gold-glow transition-all duration-300`}
         >
-          {/* Double Hairline Foil Border */}
-          <div className="absolute inset-2.5 rounded-xl border border-[#e9c176]/30 pointer-events-none" />
-          <div className="absolute inset-3.5 rounded-lg border border-[#ffdea5]/15 pointer-events-none" />
+          <GiftCardArtwork motif={design.motif} isLightSurface={design.isLightSurface} />
 
-          {/* Subtle Botanical Watermark SVG */}
-          <svg
-            aria-hidden="true"
-            className="absolute -right-10 -bottom-10 w-56 h-56 text-white/[0.05] pointer-events-none"
-            fill="currentColor"
-            viewBox="0 0 200 200"
-          >
-            <path d="M100 0 C120 40 160 80 200 100 C160 120 120 160 100 200 C80 160 40 120 0 100 C40 80 80 40 100 0 Z" />
-            <circle cx="100" cy="100" fill="none" r="38" stroke="currentColor" strokeWidth="2" />
-          </svg>
-
-          {/* 상단 브랜드 & 테마 배지 */}
-          <div className="relative z-10 flex justify-between items-start gap-2">
-            <div>
-              <div className="flex items-center gap-2">
-                <span
-                  className={`font-serif-luxury text-lg sm:text-2xl tracking-wider ${design.accentTextClass} font-semibold uppercase leading-none`}
-                >
-                  K-headspa &amp; wellness
-                </span>
-              </div>
-              <p className="text-[10px] sm:text-[11px] text-stone-200/85 tracking-[0.16em] uppercase mt-1 font-medium">
-                {design.headlineEn}
+          {/* 상단: 강조된 메시지 & 가치(Value) 금액 */}
+          <div className="relative z-10 flex justify-between items-start gap-3">
+            <div className="min-w-0 flex-1">
+              <span className={`text-[10px] font-bold uppercase tracking-[0.16em] ${design.accentTextClass} block`}>
+                {lang === 'ko' ? design.badgeKo : design.badgeEn}
+              </span>
+              <h3
+                className={`font-serif-luxury text-2xl sm:text-3xl font-semibold leading-tight mt-1 ${design.headlineTextClass}`}
+              >
+                {headline}
+              </h3>
+              <p className={`text-xs sm:text-sm italic mt-1 ${design.mutedTextClass}`}>
+                {subtitle}
               </p>
             </div>
-            <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-black/35 backdrop-blur-md border border-[#ffdea5]/25 text-[10px] font-semibold tracking-wider uppercase text-[#ffdea5] shrink-0">
-              <Shield className="w-3 h-3 text-[#e9c176]" />
-              <span>{lang === 'ko' ? design.badgeKo : design.badgeEn}</span>
+            <div className="text-right shrink-0">
+              <span className={`font-serif-luxury text-3xl sm:text-4xl font-semibold tracking-tight ${design.headlineTextClass}`}>
+                ${formatUsd(amount)}
+              </span>
             </div>
           </div>
 
-          {/* 중앙 충전 액면가 & 프로모션 태그 */}
-          <div className="relative z-10 my-auto py-2">
-            <div className="flex items-center gap-2 mb-1">
-              <span className="text-[10px] uppercase tracking-[0.16em] text-stone-300/85 font-semibold">
-                {lang === 'ko' ? '카드 충전 액면가 (Stored Value)' : 'Stored Card Value'}
+          {/* 하단: 받는 분 / 작은 K-headspa & wellness 브랜드 / 유효기간 */}
+          <div
+            className={`relative z-10 flex justify-between items-end text-xs border-t pt-3 ${
+              design.isLightSurface ? 'border-[#8c6229]/20' : 'border-[#ffdea5]/20'
+            }`}
+          >
+            <div className="min-w-0">
+              <span className={`text-[9px] uppercase tracking-[0.16em] block ${design.mutedTextClass}`}>
+                {lang === 'ko' ? '받는 분' : 'For'}
               </span>
-              {discountRate > 0 && (
-                <span className="inline-flex items-center gap-1 text-[10px] font-bold text-[#061910] bg-[#ffdea5] px-2.5 py-0.5 rounded-full shadow-sm">
-                  <Sparkles className="w-2.5 h-2.5" />
-                  {discountRate}% {lang === 'ko' ? '특별 할인' : 'OFF'}
-                </span>
-              )}
-            </div>
-            <div className="flex items-baseline gap-3 flex-wrap">
-              <span className="font-serif-luxury text-4xl sm:text-5xl font-medium tracking-tight text-white">
-                ${amount.toFixed(2)}
-              </span>
-              {discountRate > 0 && (
-                <span className="text-xs text-stone-200/90">
-                  ({lang === 'ko' ? '실제 결제액:' : 'You Pay:'}{' '}
-                  <strong className="text-[#ffdea5] font-bold font-mono">
-                    ${chargeAmount.toFixed(2)}
-                  </strong>
-                  )
-                </span>
-              )}
-            </div>
-          </div>
-
-          {/* 하단 수신자 & 무제한 유효기간 명시 */}
-          <div className="relative z-10 flex justify-between items-end text-xs text-stone-200/85 border-t border-[#ffdea5]/20 pt-3">
-            <div>
-              <span className="text-[9px] uppercase tracking-[0.16em] text-stone-300/75 block">
-                {lang === 'ko' ? '받는 분 (Recipient)' : 'Honored Recipient'}
-              </span>
-              <span className="text-white font-semibold truncate max-w-[190px] block mt-0.5">
+              <span className={`font-semibold truncate max-w-[160px] block mt-0.5 ${design.headlineTextClass}`}>
                 {recipientName || (lang === 'ko' ? '소중한 분께' : 'Valued Guest')}
               </span>
+              <span className={`text-[9px] uppercase tracking-[0.18em] font-semibold mt-1 block ${design.accentTextClass}`}>
+                K-headspa &amp; wellness
+              </span>
             </div>
 
-            <div className="text-right">
-              <span className="text-[9px] uppercase tracking-[0.16em] text-stone-300/75 flex items-center justify-end gap-1">
-                <Calendar className="w-2.5 h-2.5 text-[#e9c176]" />
+            <div className="text-right shrink-0">
+              <span className={`text-[9px] uppercase tracking-[0.16em] flex items-center justify-end gap-1 ${design.mutedTextClass}`}>
+                <Calendar className={`w-2.5 h-2.5 ${design.accentTextClass}`} />
                 {lang === 'ko' ? '유효기간' : 'Validity'}
               </span>
-              <span className="font-mono text-[10px] text-[#ffdea5] mt-0.5 block">
+              <span className={`font-mono text-[10px] font-semibold mt-0.5 block ${design.isLightSurface ? design.headlineTextClass : design.accentTextClass}`}>
                 {lang === 'ko' ? '무제한 (만료 없음)' : 'No Expiration'}
               </span>
             </div>
@@ -146,7 +115,7 @@ export default function GiftCardHero({
               {lang === 'ko' ? '1D 바코드 · QR 모바일 바우처 포함' : 'Scannable Barcode & QR Voucher'}
             </p>
             <p className="text-[11px] text-[#424844]">
-              {lang === 'ko' ? '결제 완료 즉시 이메일과 SMS로 발급' : 'Delivered instantly via Email & SMS'}
+              {lang === 'ko' ? '결제 완료 즉시 이메일로 디지털 바우처 발급' : 'Delivered instantly via Email'}
             </p>
           </div>
         </div>

@@ -14,6 +14,7 @@ import {
 import {
   generateCode128DataUrl,
   getGiftCardCodePrefix,
+  isAllowedLocation,
   isTestEnvironment,
   isValidDollarCents,
   normalizeGiftCardCode,
@@ -26,8 +27,8 @@ export const ACTIVE_PROMOTION: Promotion = {
   id: 'promo-nov-2026-20off',
   titleKo: '11월 한정 홀리데이 20% 특별 할인',
   titleEn: 'Limited Time: 20% Off Holiday Gift Cards',
-  descriptionKo: '$200 액면가 구매 시 20% 할인된 $160만 결제됩니다. (11월 30일 마감)',
-  descriptionEn: 'Receive a $200 stored value for only $160. Valid through Nov 30.',
+  descriptionKo: '모든 액면가 20% 할인 (예: $200 구매 시 $160 결제 · 11월 30일 마감)',
+  descriptionEn: '20% off all gift card values (e.g., $200 value for $160). Valid through Nov 30.',
   discountType: 'PERCENTAGE',
   discountValue: 20, // 20%
   startAt: '2026-11-01T00:00:00-05:00',
@@ -364,6 +365,13 @@ export async function redeemGiftCardAsync(params: {
     return {
       success: false,
       message: envCheck.reason || '현재 서버 환경과 일치하지 않는 기프트 카드입니다.',
+    };
+  }
+
+  if (!isAllowedLocation(params.location)) {
+    return {
+      success: false,
+      message: '유효하지 않은 매장 지점입니다. (허용 지점: Manhattan, Norwood, Fort Lee)',
     };
   }
 

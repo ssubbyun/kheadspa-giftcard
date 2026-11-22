@@ -114,6 +114,117 @@
 
 ---
 
+## PITFALL-013: 루트 프로젝트 내 분리된 하위 프로젝트(`main-site/`)의 `tsconfig.json` 및 ESLint 격리 누락
+- **증상**: 분리 구축된 하위 Next.js 프로젝트(`main-site/`) 자체 빌드는 성공하지만, 루트 `pnpm build:firebase` 또는 `pnpm lint` 실행 시 루트의 `tsconfig.json` / `eslint.config.mjs`가 `main-site/**/*.tsx`까지 검사하여 `@/*` 경로 alias 오류(`TS2307`)나 ESLint 경고가 발생하며 빌드가 실패함.
+- **근본 원인**: 루트 `tsconfig.json`의 `"include": ["**/*.ts", "**/*.tsx", ...]`가 하위 디렉터리를 재귀적으로 포함하며, `"exclude"`에 `"functions"`만 제외되어 있음.
+- **절대 금지**: 루트 워크스페이스 아래에 독립 `package.json`을 가진 하위 프로젝트를 생성할 때 루트 `tsconfig.json` `"exclude"`와 `eslint.config.mjs` `globalIgnores` 등록을 누락하거나 `pnpm install`을 `--ignore-workspace` 없이 실행 금지.
+- **올바른 패턴**: 독립 하위 프로젝트 생성 시 `tsconfig.json` `"exclude"` 및 `eslint.config.mjs` `globalIgnores`에 해당 디렉터리를 추가하고, 의존성 설치는 `pnpm --dir <dir> install --ignore-workspace`로 격리.
+- **회귀 테스트 ID**: `QA-23`, `pnpm build:firebase`
+
+---
+
+## PITFALL-014: 정적 복제 메인 사이트(`main-site/`)의 지점별 실제 메뉴 불일치, Sticky 투명 배경 겹침, 헤더 앵커 가림 및 분할 레이아웃 404 누락
+- **증상**:
+  1. 포트리(Fort Lee) 선택 시 실제 매장에 없는 `Wet Head Spa` 6개와 `Calm & Comfort Facial`이 `"Ask for price"`로 노출됨.
+  2. `.cs-price-region-switcher`의 기본 배경이 투명(`background: 0 0`)이고 `data-stuck="true"` 토글이 없어 스크롤 시 아래 카드 텍스트와 겹침.
+  3. `#services`·`#contact` 앵커 이동 시 고정 유틸리티 바 + 헤더 합산 높이(`130px+`)가 기본 `scroll-padding-top: 94px`보다 커서 섹션 제목을 가림.
+  4. `(redirect)`와 `(site)` 이중 루트 레이아웃 구조 때문에 Next.js 정적 내보내기 `out/404.html`이 브랜드 404가 아닌 기본 흰색 화면으로 생성됨.
+- **근본 원인**:
+  - 원본 정적 추출 데이터에 지점 미운영/가격문의 더미가 포함되었고, 정적 CSS가 의존하는 `data-stuck`·동적 헤더 높이를 React 컴포넌트가 갱신하지 않았으며, 다중 루트 레이아웃에서는 루트 `not-found.tsx`가 동작하지 않음.
+- **올바른 패턴**:
+  - 지점 메뉴는 실제 운영·가격 확정 시술(`fort-lee` = 11개)만 유지하고, 2인 시술 시간은 90분 동시 시술과 GlossGenius 180분 표기 기준을 병기.
+  - `.cs-price-region-switcher` 기본 배경은 불투명 `var(--md-sys-color-surface)`, 고정 시 `data-stuck="true"`로 글래스 표면 전환, `SiteHeader`가 `ResizeObserver`로 `--k-sys-layout-header-sticky-offset`을 갱신하며 앵커 `scroll-margin-top`을 확보.
+  - 단일 루트 `src/app/layout.tsx` + `src/app/not-found.tsx`로 `out/404.html`을 브랜드 404 페이지로 내보내고, 모든 SNS(`Instagram`, `TikTok @kheadspawellness.ny`, `YouTube @kheadspawellness`)를 헤더·모바일 드로어·푸터·JSON-LD에 노출.
+- **회귀 테스트 ID**: `QA-29`
+
+---
+
+## PITFALL-015: `ResizeObserver` 측정 높이를 관찰 대상의 CSS 크기 토큰으로 재귀 대입 금지 (무한 팽창 루프) & 홈/지점/기프트카드 메뉴 일치
+- **증상**:
+  1. `SiteHeader`가 `ResizeObserver`로 `.cs-utility-bar`의 외곽 높이(`min-height + 1px border`)를 측정해 `.cs-utility-bar-inner`의 `min-height: var(--k-sys-layout-utility-bar-height)`가 읽는 동일 CSS 변수에 되돌려 써서 바 높이가 초당 25px씩 무한 증가함.
+  2. 홈페이지(`extracted-data.json`), 지점 서브페이지, 예약(GlossGenius), 기프트 카드(`page.tsx` / `GiftCardForm.tsx`) 간 시술 목록·명칭이 불일치함 (`Ask for price` 미운영 시술 및 `Scalp Detox Express` 등 목업 시술명).
+- **근본 원인**: `ResizeObserver` 출력 변수와 피측정 요소 자신의 CSS 크기 입력 변수를 분리하지 않은 피드백 루프 및 데이터 정제 누락.
+- **절대 금지**:
+  - `ResizeObserver`로 측정한 요소 높이를 해당 요소(또는 직계 자식)의 `height` / `min-height` / `padding`이 참조하는 CSS 변수에 쓰기 금지.
+  - 홈페이지·지점 페이지·기프트 카드 UI 간 존재하지 않는 시술명/더미 가격(`Ask for price`, `Scalp Detox Express`, `15-Step Waterfall Sanctuary`) 사용 금지.
+- **올바른 패턴**:
+  - 측정값은 오프셋 전용 별도 변수(`--k-measured-utility-height`, `--k-measured-chrome-offset`)에만 기록해 `top`·`scroll-padding-top`·`scroll-margin-top`에서만 소비하고, 유틸리티 바 자체 `min-height`는 정적 디자인 토큰(`--k-sys-layout-utility-bar-height`)만 유지.
+  - 홈페이지·지점·GlossGenius 메뉴 수 일치 (`Manhattan 17`, `Norwood 16`, `Fort Lee 11`) 및 기프트 카드 시술명·프리셋도 실제 메뉴와 통일.
+- **회귀 테스트 ID**: `QA-30`
+
+---
+
+## PITFALL-016: 스테이징 테스트(`pk_test_`/`sk_test_`) 환경의 데모 차단, 모바일 헤더 `shrink-0` 오버플로, POS 지점 화이트리스트 폴백
+- **증상**:
+  1. `Header.tsx` 양쪽 자식(`shrink-0`)에 `min-w-0`/`truncate`/브레이크포인트 숨김이 없어 `390~1024px`에서 가로 오버플로 발생.
+  2. `isDemoCheckoutAllowed()`가 `sk_test_`/`pk_test_` 테스트 키까지 차단해 스테이징 데모 시뮬레이션이 비활성화됨.
+  3. `/api/gift-cards/redeem`이 허용되지 않은 지점(`"Atlantis"`)을 400으로 거부하지 않고 `'Manhattan'`으로 조용히 폴백함.
+- **올바른 패턴**:
+  - 헤더 로고는 `min-w-0 flex-1` + `truncate`, 서브카피·보조 링크는 `xl:flex`, `<header>`에는 `overflow-x-clip` 적용.
+  - 데모 체크아웃은 `production` 환경 또는 실결제 라이브 키(`sk_live_` / `pk_live_`)일 때만 차단하고, 스테이징 테스트 키(`sk_test_` / `pk_test_`) + `ALLOW_DEMO_CHECKOUT=true`에서는 Stripe 테스트·데모 양쪽 모두 허용.
+  - 허용 지점(`Manhattan`, `Norwood`, `Fort Lee`) 외 값은 양쪽 백엔드(`src/app/api/**` & `functions/src/index.ts`)에서 400 거부하고 직원 PIN에는 IP별 실패 횟수 제한(429)을 적용.
+- **회귀 테스트 ID**: `QA-31`, `QA-32`
+
+---
+
+## PITFALL-017: 커스텀 금액 상한 초과 시 히어로 프리뷰 잔존값, 거래 일시 로케일/요약 혼용 및 POS 차감 응답 마스킹 불일치
+- **증상**:
+  1. `GiftCardForm`에서 범위 밖 커스텀 금액(`2500`) 타이핑 시 `amount` 상태가 직전 유효 prefix(`250`)에 머물러 히어로 카드에 `$250.00`이 표시되는 반면 주문 요약에는 `$2,500.00`이 표시됨.
+  2. `BalanceTracker`와 `GiftCardVoucher`가 `toLocaleString()`을 로케일 없이 호출하고 `'1 records'` 복수형 고정 문자열을 쓰며, `localizeTxSummary`가 `'매장 시술 차감'`을 영문 모드로 치환하지 못해 EN 화면에 한국어가 혼용됨.
+  3. `/api/gift-cards/redeem` 응답이 `recipientMaskedName` 대신 원본 `recipientName`을 반환해 Staff POS 조회(`Q***r`)와 차감 후 표시가 불일치함.
+- **절대 금지**:
+  - 커스텀 금액이 허용 범위 밖일 때 이전 유효 부분값을 `amount`에 남기거나 UI에서 `toLocaleString()`을 로케일 인자 없이 호출 금지.
+  - `/api/gift-cards/redeem`(`src/app/api/gift-cards/redeem/route.ts` & `functions/src/index.ts`)에서 원본 `recipientName` 직접 노출 금지.
+- **올바른 패턴**:
+  - 범위 밖 커스텀 금액 입력 시 즉시 `setAmount(0)` + 인라인 오류 안내 및 버튼 비활성화로 히어로/요약/버튼 일관성 유지.
+  - `src/lib/barcode.ts`의 `localizeTxSummary`, `formatTxTimestamp(iso, lang)`, `formatRecordCount(count, lang)`, `maskName`으로 전 UI·API 표기 통일 및 이메일 전용 발송 안내 정합 유지.
+- **회귀 테스트 ID**: `QA-33`
+
+---
+
+## PITFALL-018: 모바일(iOS Chrome) Google OAuth 리다이렉트 시 Step 1 초기화 및 팝업-폴백 페이지 오류
+- **증상**: 모바일(iOS Chrome)에서 Step 3 Google 로그인 후 복귀 시 `1. Service` 맨 처음 화면으로 리셋되고, 2차 시도 시 `Can't open this page` 오류가 발생함.
+- **근본 원인**:
+  1. `signInWithRedirect` 호출 전 선택한 지점/시술/날짜/시간/step/입력값을 `sessionStorage`에 저장·복원하지 않아 리다이렉트 복귀 시 상태가 초기화됨.
+  2. 모바일/iOS 브라우저에서도 `signInWithPopup`을 먼저 호출한 뒤 비동기 `catch`에서 `signInWithRedirect`를 호출하고 `auth.currentUser`를 재사용하지 않아 iOS WKWebView에서 사용자 제스처 상실 및 내비게이션 충돌이 발생함.
+  3. `getRedirectResult`만 단독 호출하고 `onAuthStateChanged` 구독이 누락되어 리다이렉트 복귀 직후 로그인 상태가 즉시 반영되지 않는 경우가 있음.
+- **절대 금지**:
+  - 모바일/iOS 브라우저에서 `signInWithPopup` → 비동기 `signInWithRedirect` 폴백 패턴 사용 금지.
+  - `signInWithRedirect` 호출 전 예약 상태 `sessionStorage` 저장 및 `auth.currentUser` 재사용 생략 금지.
+- **올바른 패턴**:
+  - `src/lib/firebase-client.ts`: `auth.currentUser` 우선 재사용, 모바일/iOS 브라우저는 즉시 `signInWithRedirect` 호출, `subscribeBookingAuthState(onAuthStateChanged)` 제공.
+  - `src/components/booking/BookingClient.tsx`: 로그인 시작 직전 `sessionStorage`(`kheadspa_booking_redirect_state_v1`)에 예약 상태 저장 후 `getRedirectResult` 및 `onAuthStateChanged` 비동기 콜백에서 복원 (`PITFALL-011` 준수).
+- **회귀 테스트 ID**: `QA-37`
+
+---
+
+## PITFALL-019: 모바일 숫자 키패드(`inputMode="numeric"`) 생년월일 입력란 슬래시(`/`) 자동 포맷 누락
+- **증상**: Step 4 사전 설문 1번(`q1_dob`, *What’s your date of birth?*) 입력란이 `inputMode="numeric"`을 사용해 모바일에서 숫자 키패드(`/` 키 없음)를 띄우면서, `/` 자동 포맷 없이 원시 문자열만 저장하고 `isValidIntakeDateInput()`가 8자리 숫자(`05121992`)를 거부해 사용자가 생년월일을 입력할 수 없음.
+- **근본 원인**: `IntakeFormStep.tsx`의 `q.type === 'date'` `<input>`이 `onChange={(e) => onChangeAnswer(q.id, e.target.value)}`로 원시 입력만 전달하고, `intake-schema.ts`에 자동 슬래시 포맷터 및 8자리 숫자/실제 달력 일수 검증이 없었음.
+- **절대 금지**:
+  - `inputMode="numeric"` 날짜 입력란에 자동 포맷터 없이 raw `e.target.value` 연결 금지.
+  - 2자리/4자리 직후 trailing `/`를 무조건 붙여 Backspace 삭제를 막거나 `<input maxLength={10}>`을 설정해 `"05 / 12 / 1992"` 붙여넣기를 잘라내는 패턴 금지.
+- **올바른 패턴**:
+  - `src/lib/intake-schema.ts`: `formatIntakeDateInput()`으로 숫자만 입력 시 `MM/DD/YYYY` 자동 포맷(2/4자리에서 trailing `/` 미부여로 Backspace 자연 삭제, 데스크톱 `5/`·`05/3/` 및 ISO/공백 포함 붙여넣기 지원) 및 `isValidIntakeDateInput()`에서 `MM/DD/YYYY`·8자리 숫자·`YYYY-MM-DD`와 실제 윤년/월말 일수 검증.
+  - `src/components/booking/IntakeFormStep.tsx`: `formatIntakeDateInput(e.target.value)` 적용 및 `autoComplete="bday"` 설정 (`maxLength={10}` 미사용).
+- **회귀 테스트 ID**: `QA-38`, `QA-39`
+
+---
+
+## PITFALL-020: Twilio SMS 연동 시 Git 시크릿 노출 위험 및 A2P 10DLC 심사 중 응답 예외 방어 누락
+- **증상**: Twilio 발신 정보(Account SID, Auth Token)가 Git 추적 파일에 노출되거나, A2P 10DLC 등록 진행 중(Started) 상태에서 통신사/API 거부(예: error 30034) 발생 시 기프트 카드 발급 또는 예약 확정 트랜잭션 전체가 롤백/중단됨.
+- **근본 원인**: 시크릿을 `.env.example` 등 Git 추적 파일에 직접 작성하거나, SMS 발송 비동기 호출을 비차단(non-fatal) 격리하지 않고 상위 비즈니스 트랜잭션과 동기 결합함.
+- **절대 금지**:
+  - Git 추적 파일(`.env.example`, `.env.staging.example`, `AGENTS.md` 등)에 Twilio Auth Token 등 실 시크릿 기록 금지.
+  - SMS 발송 결과를 결제/예약 성공의 필수 차단 조건으로 동기 결합 금지.
+- **올바른 패턴**:
+  - 시크릿은 비추적 `.env.staging`, `.env.production`에만 보관하고 `prepare-firebase-deploy.mjs`를 통해 `functions/.env`로 안전하게 주입 배포.
+  - `sendTwilioSms` 및 `sendBookingConfirmationSms`는 `Promise.allSettled` 및 비차단 `try/catch`로 래핑하여 A2P 심사 중 오류나 통신사 장애 시에도 트랜잭션을 정상 완료하고 안전한 경고 로그를 남김.
+  - 배포 범위 엄수: 스테이징은 Gift + Booking 모두 연동, 운영은 Gift에만 연동(운영 Booking은 GlossGenius 유지).
+- **회귀 테스트 ID**: `QA-48`
+
+---
+
 ## 신규 버그 사후 기록 템플릿 (Postmortem Template)
 새로운 버그를 해결할 때마다 아래 형식으로 이 파일에 추가하고 대응하는 회귀 테스트를 `run-qa-suite.mjs`에 등록하세요:
 

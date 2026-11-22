@@ -1,26 +1,40 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getGiftCardByCodeAsync } from '@/lib/storage';
+import { verifyStaffAuth } from '@/lib/auth';
 import {
   generateCode128DataUrl,
   getErrorMessage,
+  localizeTxSummary,
+  maskName,
   normalizeGiftCardCode,
   validateCodeEnvironmentMatch,
 } from '@/lib/barcode';
 
 const NO_STORE_HEADERS = { 'Cache-Control': 'no-store, no-cache, must-revalidate' };
 
-// 이름 마스킹 헬퍼 (예: "김민서" -> "김*서", "Sarah Kim" -> "Sa***m")
-function maskName(name?: string): string {
-  if (!name) return 'Guest';
-  const trimmed = name.trim();
-  if (trimmed.length <= 1) return trimmed;
-  if (trimmed.length === 2) return `${trimmed[0]}*`;
-  return `${trimmed[0]}${'*'.repeat(Math.min(trimmed.length - 2, 3))}${trimmed[trimmed.length - 1]}`;
-}
-
 export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url);
   const rawCode = searchParams.get('code');
+  const lang = searchParams.get('lang') === 'ko' ? 'ko' : 'en';
+  const isPosLookup =
+    searchParams.get('pos') === '1' || Boolean(req.headers.get('x-staff-pin'));
+
+  if (isPosLookup) {
+    const auth = verifyStaffAuth(req);
+    if (!auth.authorized) {
+      return NextResponse.json(
+        { error: auth.error || '직원 인증에 실패했습니다.' },
+        {
+          status: auth.status || 401,
+          headers: {
+            ...NO_STORE_HEADERS,
+            ...(auth.retryAfterSec ? { 'Retry-After': String(auth.retryAfterSec) } : {}),
+          },
+        }
+      );
+    }
+  }
+
   const code = normalizeGiftCardCode(rawCode || '');
 
   if (!code) {
@@ -73,10 +87,7 @@ export async function GET(req: NextRequest) {
       balanceBefore: tx.balanceBefore,
       balanceAfter: tx.balanceAfter,
       location: tx.location,
-      summary:
-        tx.transactionType === 'INITIAL_PURCHASE'
-          ? 'Gift Card Issued / 기프트 카드 충전 발급'
-          : tx.staffNote || 'Spa Service Redemption / 매장 시술 차감',
+      summary: localizeTxSummary(tx.staffNote || '', tx.transactionType, lang),
       createdAt: tx.createdAt,
     }));
 

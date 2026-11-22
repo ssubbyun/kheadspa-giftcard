@@ -2,14 +2,12 @@
 
 import React from 'react';
 import { Leaf, MapPin, ShieldCheck } from 'lucide-react';
+import BookNowTrigger from './BookNowTrigger';
 
 interface FooterProps {
   lang: 'ko' | 'en';
   onOpenStaff?: () => void;
 }
-
-const BOOKING_URL =
-  process.env.NEXT_PUBLIC_BOOKING_URL || 'https://kheadspawellness.glossgenius.com';
 
 export default function Footer({ lang, onOpenStaff }: FooterProps) {
   return (
@@ -54,21 +52,21 @@ export default function Footer({ lang, onOpenStaff }: FooterProps) {
                 <MapPin className="w-3.5 h-3.5 text-[#775a19] shrink-0 mt-0.5" />
                 <div>
                   <strong className="text-[#061910] block">Manhattan Flagship</strong>
-                  <span className="text-[#424844]">820 Washington St, New York, NY</span>
+                  <span className="text-[#424844]">Suite 16 &amp; 25, 94 Gansevoort Street, New York, NY 10014</span>
                 </div>
               </div>
               <div className="flex items-start gap-2">
                 <MapPin className="w-3.5 h-3.5 text-[#775a19] shrink-0 mt-0.5" />
                 <div>
                   <strong className="text-[#061910] block">Norwood Studio</strong>
-                  <span className="text-[#424844]">450 Livingston St, Norwood, NJ</span>
+                  <span className="text-[#424844]">521 Livingston Street #14, Norwood, NJ 07648</span>
                 </div>
               </div>
               <div className="flex items-start gap-2">
                 <MapPin className="w-3.5 h-3.5 text-[#775a19] shrink-0 mt-0.5" />
                 <div>
                   <strong className="text-[#061910] block">Fort Lee Studio</strong>
-                  <span className="text-[#424844]">204 Tom Hunter Rd, Fort Lee, NJ</span>
+                  <span className="text-[#424844]">2175 Lemoine Avenue #103, Fort Lee, NJ 07024</span>
                 </div>
               </div>
             </div>
@@ -81,18 +79,16 @@ export default function Footer({ lang, onOpenStaff }: FooterProps) {
             </span>
             <p className="text-xs text-[#424844] leading-relaxed">
               {lang === 'ko'
-                ? '모든 디지털 기프트 카드는 이메일과 SMS 바코드 바우처로 발급되며, 3개 지점 어디서나 분할 사용하실 수 있습니다.'
+                ? '모든 디지털 기프트 카드는 이메일 바코드·QR 바우처로 발급되며, 3개 지점 어디서나 분할 사용하실 수 있습니다.'
                 : 'Digital passes include a 1D checkout barcode and QR code for instant in-store scanning across multiple visits.'}
             </p>
             <div className="flex flex-wrap items-center gap-3 pt-1">
-              <a
-                href={BOOKING_URL}
-                target="_blank"
-                rel="noopener noreferrer"
+              <BookNowTrigger
+                lang={lang}
                 className="inline-flex items-center px-4 py-2 rounded-full bg-[#1b2e24] hover:bg-[#061910] text-white text-xs font-semibold transition shadow-sm"
               >
                 {lang === 'ko' ? '온라인 시술 예약' : 'Book Online'}
-              </a>
+              </BookNowTrigger>
               <button
                 type="button"
                 onClick={onOpenStaff}
@@ -111,6 +107,13 @@ export default function Footer({ lang, onOpenStaff }: FooterProps) {
               : 'All digital gift cards never expire and are redeemable at all locations.'}
           </span>
           <div className="flex items-center gap-3">
+            <a
+              href="https://kheadspawellness.com"
+              className="hover:text-[#061910] underline underline-offset-2 transition"
+            >
+              kheadspawellness.com
+            </a>
+            <span>·</span>
             <code>gift.kheadspawellness.com</code>
             <span>·</span>
             <span>Powered by Stripe</span>

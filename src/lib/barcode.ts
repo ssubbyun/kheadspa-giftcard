@@ -294,3 +294,94 @@ export function validateResendContacts(
 export function getErrorMessage(err: unknown, fallback: string): string {
   return err instanceof Error && err.message ? err.message : fallback;
 }
+
+export const ALLOWED_LOCATIONS = ['Manhattan', 'Norwood', 'Fort Lee'] as const;
+export type AllowedLocation = (typeof ALLOWED_LOCATIONS)[number];
+
+export function isAllowedLocation(loc: unknown): loc is AllowedLocation {
+  return typeof loc === 'string' && (ALLOWED_LOCATIONS as readonly string[]).includes(loc);
+}
+
+/**
+ * USD 금액을 천단위 구분(,)과 함께 포맷합니다 (예: 1600.8 -> "1,600.80").
+ */
+export function formatUsd(amount: number, decimals = 2): string {
+  const num = Number.isFinite(amount) ? amount : 0;
+  return num.toLocaleString('en-US', {
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals,
+  });
+}
+
+/**
+ * 이름 중간 글자를 마스킹합니다 (예: "김민서" -> "김*서", "QA Tester" -> "Q***r").
+ */
+export function maskName(name?: string): string {
+  if (!name) return 'Guest';
+  const trimmed = name.trim();
+  if (trimmed.length <= 1) return trimmed;
+  if (trimmed.length === 2) return `${trimmed[0]}*`;
+  return `${trimmed[0]}${'*'.repeat(Math.min(trimmed.length - 2, 3))}${trimmed[trimmed.length - 1]}`;
+}
+
+/**
+ * 거래 일시를 현재 선택 언어의 로케일에 맞게 포맷합니다.
+ */
+export function formatTxTimestamp(iso: string, lang: 'ko' | 'en'): string {
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return iso || '';
+  return dt.toLocaleString(lang === 'ko' ? 'ko-KR' : 'en-US', {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+/**
+ * 거래 이력 건수를 언어 및 단·복수 규칙에 맞게 포맷합니다.
+ */
+export function formatRecordCount(count: number, lang: 'ko' | 'en'): string {
+  if (lang === 'ko') return `총 ${count}건`;
+  return `${count} ${count === 1 ? 'record' : 'records'}`;
+}
+
+/**
+ * 기프트 카드 상태 라벨을 언어에 맞게 변환합니다.
+ */
+export function formatCardStatus(status: string, lang: 'ko' | 'en'): string {
+  if (lang === 'en') return status;
+  if (status === 'ACTIVE') return '사용 가능';
+  if (status === 'EXHAUSTED') return '전액 소진';
+  if (status === 'CANCELLED') return '취소됨';
+  if (status === 'EXPIRED') return '만료됨';
+  return status;
+}
+
+/**
+ * 트랜잭션 요약 문구를 현재 선택 언어(ko/en)로 정규화합니다.
+ */
+export function localizeTxSummary(
+  summary: string,
+  transactionType: string,
+  lang: 'ko' | 'en'
+): string {
+  const raw = (summary || '').trim();
+  if (transactionType === 'INITIAL_PURCHASE') {
+    if (!raw || raw.includes('Gift Card Issued') || /11월 20% 프로모션|기프트 카드/.test(raw)) {
+      return lang === 'ko' ? '기프트 카드 충전 발급' : 'Gift Card Issued';
+    }
+    return raw;
+  }
+  if (
+    !raw ||
+    raw === '현장 시술 차감' ||
+    raw === '매장 시술 차감' ||
+    raw === 'Spa Service Redemption' ||
+    raw === 'Spa Service Redemption / 매장 시술 차감'
+  ) {
+    return lang === 'ko' ? '매장 시술 차감' : 'Spa Service Redemption';
+  }
+  return raw;
+}

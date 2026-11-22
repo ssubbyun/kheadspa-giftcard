@@ -16,7 +16,13 @@ export async function POST(req: NextRequest) {
     if (!auth.authorized) {
       return NextResponse.json(
         { error: auth.error || '직원 인증에 실패했습니다.' },
-        { status: 401, headers: NO_STORE_HEADERS }
+        {
+          status: auth.status || 401,
+          headers: {
+            ...NO_STORE_HEADERS,
+            ...(auth.retryAfterSec ? { 'Retry-After': String(auth.retryAfterSec) } : {}),
+          },
+        }
       );
     }
 

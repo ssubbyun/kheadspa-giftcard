@@ -33,9 +33,13 @@ function main() {
     targetEnv.NEXT_PUBLIC_APP_ENV = 'production';
     targetEnv.ALLOW_DEMO_CHECKOUT = 'false';
     targetEnv.NEXT_PUBLIC_DEMO_CHECKOUT = 'false';
+    targetEnv.NEXT_PUBLIC_INTERNAL_BOOKING_ENABLED =
+      targetEnv.NEXT_PUBLIC_INTERNAL_BOOKING_ENABLED ?? 'false';
   } else {
     targetEnv.APP_ENV = 'staging';
     targetEnv.NEXT_PUBLIC_APP_ENV = 'staging';
+    targetEnv.NEXT_PUBLIC_INTERNAL_BOOKING_ENABLED =
+      targetEnv.NEXT_PUBLIC_INTERNAL_BOOKING_ENABLED ?? 'true';
   }
 
   console.log(`\n[build-for-target] Building Next.js 16 & Firebase bundle for "${target}" using ${path.basename(sourcePath)}...`);

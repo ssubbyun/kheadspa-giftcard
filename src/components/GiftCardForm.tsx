@@ -28,26 +28,34 @@ import {
 } from '@stripe/react-stripe-js';
 import confetti from 'canvas-confetti';
 import { GiftCard, GiftCardDesignId } from '@/types/gift-card';
-import { CARD_DESIGNS, getCardDesign } from '@/lib/card-designs';
-import { getErrorMessage } from '@/lib/barcode';
+import { CardDesign, getCardDesign, getOrderedVisibleCardDesigns } from '@/lib/card-designs';
+import { getNyTodayDateKey } from '@/lib/booking-catalog';
+import { formatUsd, getErrorMessage, isValidEmail } from '@/lib/barcode';
 
 const emptySubscribe = () => () => {};
+function getTodayKeySnapshot(): string {
+  return typeof window !== 'undefined' ? getNyTodayDateKey() : '2026-01-01';
+}
+
+import BookNowTrigger from './BookNowTrigger';
 
 const publishableKey = process.env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY || '';
 const isValidPublishableKey =
   (publishableKey.startsWith('pk_test_') || publishableKey.startsWith('pk_live_')) &&
   !publishableKey.includes('placeholder') &&
   !publishableKey.includes('sample');
+const isLivePublishableKey =
+  publishableKey.startsWith('pk_live_') &&
+  !publishableKey.includes('placeholder') &&
+  !publishableKey.includes('sample');
 
 const stripePromise = isValidPublishableKey ? loadStripe(publishableKey) : null;
-const BOOKING_URL =
-  process.env.NEXT_PUBLIC_BOOKING_URL || 'https://kheadspawellness.glossgenius.com';
 
 const AMOUNT_PRESETS: Array<{ value: number; tagEn: string; tagKo: string; popular?: boolean }> = [
-  { value: 100, tagEn: 'Scalp Detox Express', tagKo: '스캘프 디톡스 케어' },
-  { value: 150, tagEn: 'Herbal Steam Ritual', tagKo: '허벌 스팀 리추얼' },
-  { value: 200, tagEn: 'Signature Sanctuary', tagKo: '시그니처 헤드스파', popular: true },
-  { value: 500, tagEn: 'VIP & Dual Retreat', tagKo: 'VIP · 커플 패키지' },
+  { value: 100, tagEn: 'Any Treatment Credit', tagKo: '전 지점 시술 금액권' },
+  { value: 150, tagEn: 'The Reset · Stillness', tagKo: '리셋 · 드라이 헤드스파' },
+  { value: 200, tagEn: 'The Unwind Head Spa', tagKo: '편안한 휴식 · 헤드스파', popular: true },
+  { value: 500, tagEn: 'Luxury Head Spa for Two', tagKo: '2인 럭셔리 헤드스파' },
 ];
 
 const MESSAGE_INSPIRATIONS: Array<{ labelEn: string; labelKo: string; textEn: string; textKo: string }> = [
@@ -92,6 +100,16 @@ function getTomorrowEstDate(): string {
   return dt.toISOString().slice(0, 10);
 }
 
+interface DeliveryChannelInfo {
+  email?: { sent?: boolean };
+  sms?: { sent?: boolean };
+}
+
+interface IssuedCheckoutResult {
+  giftCard: GiftCard;
+  delivery?: DeliveryChannelInfo | null;
+}
+
 interface CheckoutStepProps {
   paymentIntentId: string;
   finalChargeAmount: number;
@@ -107,14 +125,14 @@ interface CheckoutStepProps {
   message: string;
   scheduledDeliveryDate: string;
   lang: 'ko' | 'en';
-  onSuccess: (card: GiftCard) => void;
+  onSuccess: (result: IssuedCheckoutResult) => void;
   onCancel: () => void;
 }
 
 async function issueGiftCardFromCheckout(
   props: Omit<CheckoutStepProps, 'finalChargeAmount' | 'lang' | 'onSuccess' | 'onCancel'>,
   resolvedPaymentIntentId: string
-): Promise<GiftCard> {
+): Promise<IssuedCheckoutResult> {
   const issueRes = await fetch('/api/gift-cards/issue', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -139,7 +157,10 @@ async function issueGiftCardFromCheckout(
     throw new Error(issueData.error || 'Gift card issuance verification failed.');
   }
 
-  return issueData.giftCard as GiftCard;
+  return {
+    giftCard: issueData.giftCard as GiftCard,
+    delivery: (issueData.delivery as DeliveryChannelInfo | null | undefined) ?? null,
+  };
 }
 
 // Stripe Elements 내부 결제 승인 및 발급 서브 컴포넌트
@@ -225,7 +246,18 @@ function StripeCheckoutStep({
   return (
     <form onSubmit={handleConfirmPayment} className="space-y-4 pt-4 border-t border-[#ece0d8]">
       <div className="p-4 rounded-2xl border border-[#ece0d8] bg-[#fff8f5]">
-        <PaymentElement />
+        <PaymentElement
+          options={{
+            defaultValues: {
+              billingDetails: {
+                name: buyerName || undefined,
+                email: buyerEmail || undefined,
+                phone: buyerPhone || undefined,
+                address: { country: 'US' },
+              },
+            },
+          }}
+        />
       </div>
 
       {errorMsg && (
@@ -259,7 +291,7 @@ function StripeCheckoutStep({
             <>
               <Lock className="w-4 h-4 text-[#ffdea5]" />
               <span>
-                ${finalChargeAmount.toFixed(2)}{' '}
+                ${formatUsd(finalChargeAmount)}{' '}
                 {lang === 'ko' ? '결제 승인 및 카드 발급' : 'Confirm & Issue Card'}
               </span>
             </>
@@ -355,7 +387,7 @@ function DemoCheckoutStep({
 
         <p className="text-[11px] text-[#424844] leading-relaxed">
           {lang === 'ko'
-            ? '실제 Stripe 키 없이 결제 승인 → HMAC 서버 검증 → 실물 바코드/QR 발급 및 잔액 등록 과정을 테스트합니다.'
+            ? '실제 카드 청구 없이 결제 승인 → HMAC 서버 검증 → 실물 바코드/QR 발급 및 잔액 등록 과정을 테스트합니다.'
             : 'Simulates Stripe approval, triggers server HMAC verification, and issues a live scannable barcode & QR gift card.'}
         </p>
 
@@ -424,7 +456,7 @@ function DemoCheckoutStep({
             <>
               <FlaskConical className="w-4 h-4 text-[#ffdea5]" />
               <span>
-                ${finalChargeAmount.toFixed(2)}{' '}
+                ${formatUsd(finalChargeAmount)}{' '}
                 {lang === 'ko' ? '데모 결제 승인 및 카드 발급' : 'Confirm Demo Payment & Issue'}
               </span>
             </>
@@ -462,8 +494,8 @@ export default function GiftCardForm({
   const [scheduledDate, setScheduledDate] = useState('');
   const tomorrowEst = useSyncExternalStore(emptySubscribe, getTomorrowEstDate, () => '');
 
-  // 데모 결제 시뮬레이션 모드 스위치 상태 (실제 Stripe 키가 없을 때만 허용)
-  const canUseDemoMode = !isValidPublishableKey && Boolean(demoCheckoutAvailable);
+  // 데모 결제 시뮬레이션 모드 스위치 (스테이징 전용: production/pk_live_에서는 항상 비활성)
+  const canUseDemoMode = !isLivePublishableKey && Boolean(demoCheckoutAvailable);
   const [demoModeEnabled, setDemoModeEnabled] = useState<boolean>(true);
   const [isDemoIntent, setIsDemoIntent] = useState<boolean>(false);
 
@@ -472,16 +504,26 @@ export default function GiftCardForm({
   const [paymentIntentId, setPaymentIntentId] = useState<string | null>(null);
   const [authorizedCharge, setAuthorizedCharge] = useState<number | null>(null);
   const [isCreatingIntent, setIsCreatingIntent] = useState(false);
-  const [formError, setFormError] = useState<string | null>(null);
+  const [formError, setFormError] = useState<{ ko: string; en: string } | string | null>(null);
 
   // 발급 완료 모달 상태
   const [issuedCard, setIssuedCard] = useState<GiftCard | null>(null);
+  const [issuedDelivery, setIssuedDelivery] = useState<DeliveryChannelInfo | null>(null);
   const [copied, setCopied] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
 
-  const currentFaceValue = isCustom ? Number(customAmount) || 0 : amount;
+  const rawCustomNumber = Number(customAmount) || 0;
+  const isCustomValid = rawCustomNumber >= 20 && rawCustomNumber <= 2000;
+  const currentFaceValue = isCustom ? (isCustomValid ? rawCustomNumber : 0) : amount;
   const discountAmount = Math.round(currentFaceValue * (discountRate / 100) * 100) / 100;
   const finalChargeAmount = Math.round((currentFaceValue - discountAmount) * 100) / 100;
+  const todayDateKey = useSyncExternalStore(
+    emptySubscribe,
+    getTodayKeySnapshot,
+    () => '2026-01-01'
+  );
+  const { seasonal: seasonalDesigns, general: generalDesigns } =
+    getOrderedVisibleCardDesigns(todayDateKey);
   const currentDesign = getCardDesign(designId);
 
   const handleCheckoutCancel = () => {
@@ -491,8 +533,9 @@ export default function GiftCardForm({
     setIsDemoIntent(false);
   };
 
-  const handleCheckoutSuccess = (card: GiftCard) => {
-    setIssuedCard(card);
+  const handleCheckoutSuccess = (result: IssuedCheckoutResult) => {
+    setIssuedCard(result.giftCard);
+    setIssuedDelivery(result.delivery ?? null);
     handleCheckoutCancel();
     confetti({
       particleCount: 100,
@@ -522,6 +565,8 @@ export default function GiftCardForm({
 
   const handleSelectPreset = (val: number) => {
     setIsCustom(false);
+    setCustomAmount('');
+    setFormError(null);
     setAmount(val);
     setClientSecret(null);
     setAuthorizedCharge(null);
@@ -529,13 +574,20 @@ export default function GiftCardForm({
   };
 
   const handleCustomChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const val = e.target.value.replace(/[^0-9]/g, '');
+    const val = e.target.value.replace(/[^0-9]/g, '').slice(0, 6);
     setCustomAmount(val);
     setIsCustom(true);
     const numeric = Number(val);
-    if (numeric >= 20 && numeric <= 2000) {
-      setAmount(numeric);
-    }
+    const valid = val !== '' && numeric >= 20 && numeric <= 2000;
+    setAmount(valid ? numeric : 0);
+    setFormError(
+      val !== '' && !valid
+        ? {
+            ko: '금액은 $20 ~ $2,000 사이로 입력해 주세요.',
+            en: 'Please choose an amount between $20 and $2,000.',
+          }
+        : null
+    );
     setClientSecret(null);
     setAuthorizedCharge(null);
     setIsDemoIntent(false);
@@ -547,38 +599,34 @@ export default function GiftCardForm({
     setFormError(null);
 
     if (currentFaceValue < 20 || currentFaceValue > 2000) {
-      setFormError(
-        lang === 'ko'
-          ? '금액은 $20 ~ $2,000 사이로 입력해 주세요.'
-          : 'Please choose an amount between $20 and $2,000.'
-      );
+      setFormError({
+        ko: '금액은 $20 ~ $2,000 사이로 입력해 주세요.',
+        en: 'Please choose an amount between $20 and $2,000.',
+      });
       return;
     }
 
-    if (!buyerName.trim() || !buyerEmail.trim()) {
-      setFormError(
-        lang === 'ko'
-          ? '구매자 성함과 이메일을 입력해 주세요.'
-          : 'Please enter your name and email address.'
-      );
+    if (!buyerName.trim() || !isValidEmail(buyerEmail)) {
+      setFormError({
+        ko: '구매자 성함과 유효한 이메일 주소를 입력해 주세요.',
+        en: 'Please enter your name and a valid email address.',
+      });
       return;
     }
 
-    if (recipientType === 'gift' && (!recipientName.trim() || !recipientEmail.trim())) {
-      setFormError(
-        lang === 'ko'
-          ? '받는 분 성함과 이메일을 입력해 주세요.'
-          : 'Please enter the recipient name and email address.'
-      );
+    if (recipientType === 'gift' && (!recipientName.trim() || !isValidEmail(recipientEmail))) {
+      setFormError({
+        ko: '받는 분 성함과 유효한 이메일 주소를 입력해 주세요.',
+        en: 'Please enter the recipient name and a valid email address.',
+      });
       return;
     }
 
     if (deliveryMode === 'scheduled' && !scheduledDate) {
-      setFormError(
-        lang === 'ko'
-          ? '예약 발송 날짜를 선택해 주세요.'
-          : 'Please select a scheduled delivery date.'
-      );
+      setFormError({
+        ko: '예약 발송 날짜를 선택해 주세요.',
+        en: 'Please select a scheduled delivery date.',
+      });
       return;
     }
 
@@ -587,12 +635,14 @@ export default function GiftCardForm({
     if (!stripePromise && !useDemo) {
       setFormError(
         canUseDemoMode
-          ? lang === 'ko'
-            ? '유효한 Stripe 공개키(NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: pk_test_ 또는 pk_live_)가 설정되지 않았습니다. 테스트하려면 아래 데모 시뮬레이션 스위치를 켜 주세요.'
-            : 'Stripe Publishable Key (pk_test_ or pk_live_) is not configured yet. Enable the Demo Simulation switch below to test.'
-          : lang === 'ko'
-            ? '온라인 카드 결제 준비 중입니다 (Stripe Live Key 연결 대기 중).'
-            : 'Online card checkout will open once live Stripe keys are connected.'
+          ? {
+              ko: '유효한 Stripe 공개키(NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: pk_test_ 또는 pk_live_)가 설정되지 않았습니다. 테스트하려면 아래 데모 시뮬레이션 스위치를 켜 주세요.',
+              en: 'Stripe Publishable Key (pk_test_ or pk_live_) is not configured yet. Enable the Demo Simulation switch below to test.',
+            }
+          : {
+              ko: '온라인 카드 결제 준비 중입니다 (Stripe Live Key 연결 대기 중).',
+              en: 'Online card checkout will open once live Stripe keys are connected.',
+            }
       );
       return;
     }
@@ -673,9 +723,31 @@ export default function GiftCardForm({
             </div>
             {discountRate > 0 && (
               <span className="text-[11px] font-bold uppercase tracking-[0.12em] text-[#775a19]">
-                {discountRate}% {lang === 'ko' ? '할인 자동 적용' : 'Holiday Savings Applied'}
+                {discountRate}% {lang === 'ko' ? '할인 + $200 이상 무료 Add-On' : 'Holiday Savings + Free Add-On ($200+)'}
               </span>
             )}
+          </div>
+
+          {/* Thanksgiving Special Promotion Callout */}
+          <div className="p-3.5 rounded-2xl bg-[#fff8f5] border border-[#e5c9a8] flex items-center justify-between gap-3 text-xs">
+            <div className="flex items-center gap-2 text-[#775a19]">
+              <Sparkles className="w-4 h-4 text-[#e9c176] shrink-0" />
+              <div>
+                <span className="font-bold">
+                  {lang === 'ko'
+                    ? 'Thanksgiving Special (11월 30일까지 · Through Nov 30)'
+                    : 'Thanksgiving Special · Through Nov 30'}
+                </span>
+                <p className="text-[11px] text-[#424844] mt-0.5">
+                  {lang === 'ko'
+                    ? '전 금액 20% 특별 할인 + $200 이상 구매 시 Korean Aroma Glow Facial Add-On 무료 증정'
+                    : '20% OFF All Amounts + Free Korean Aroma Glow Facial Add-On ($200+)'}
+                </p>
+              </div>
+            </div>
+            <span className="px-2.5 py-1 rounded-full bg-[#ffdea5] text-[#261900] text-[10px] font-bold uppercase tracking-wider shrink-0 hidden sm:inline-block">
+              20% OFF + Gift
+            </span>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -731,7 +803,14 @@ export default function GiftCardForm({
                   </div>
 
                   <div className="pt-2 border-t border-[#c2c8c2]/40 flex items-center justify-between text-[11px] text-[#424844]">
-                    <span>{lang === 'ko' ? preset.tagKo : preset.tagEn}</span>
+                    <span>
+                      {lang === 'ko' ? preset.tagKo : preset.tagEn}
+                      {val >= 200 && (
+                        <span className="ml-1 text-[#775a19] font-bold">
+                          {lang === 'ko' ? '· 무료 페이셜 증정' : '· + Free Facial'}
+                        </span>
+                      )}
+                    </span>
                     {isSelected && <Check className="w-3.5 h-3.5 text-[#775a19] shrink-0" />}
                   </div>
                 </button>
@@ -748,8 +827,8 @@ export default function GiftCardForm({
               {isCustom && currentFaceValue >= 20 && (
                 <span className="text-[11px] font-semibold text-[#775a19]">
                   {discountRate > 0
-                    ? `$${currentFaceValue} → $${finalChargeAmount.toFixed(2)}`
-                    : `$${currentFaceValue.toFixed(2)}`}
+                    ? `$${formatUsd(currentFaceValue, 0)} → $${formatUsd(finalChargeAmount)}`
+                    : `$${formatUsd(currentFaceValue)}`}
                 </span>
               )}
             </div>
@@ -788,41 +867,103 @@ export default function GiftCardForm({
             </span>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-            {CARD_DESIGNS.map((design) => {
-              const selected = design.id === designId;
-              return (
-                <button
-                  key={design.id}
-                  type="button"
-                  disabled={Boolean(clientSecret)}
-                  onClick={() => setDesignId(design.id)}
-                  className={`group relative rounded-2xl p-2.5 text-left transition-all cursor-pointer disabled:opacity-60 ${
-                    selected
-                      ? 'bg-[#f8ece4] ring-2 ring-[#775a19] shadow-sm'
-                      : 'bg-[#fef1e9]/75 hover:bg-[#f8ece4] border border-[#ece0d8]'
-                  }`}
-                >
-                  <div
-                    className={`relative h-12 rounded-xl bg-gradient-to-br ${design.gradientClass} p-2 flex flex-col justify-between mb-2 border ${design.borderClass} overflow-hidden`}
-                  >
-                    <div className="absolute inset-1 rounded-lg border border-white/15 pointer-events-none" />
-                    <span className={`relative z-10 text-[8px] uppercase tracking-[0.16em] font-semibold ${design.accentTextClass}`}>
-                      K-headspa
-                    </span>
-                    <span className="relative z-10 text-[10px] font-serif-luxury text-white truncate">
-                      {design.headlineEn}
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between gap-1">
-                    <span className="text-[11px] font-semibold text-[#061910] truncate">
-                      {lang === 'ko' ? design.labelKo : design.labelEn}
-                    </span>
-                    {selected && <Check className="w-3 h-3 text-[#775a19] shrink-0" />}
-                  </div>
-                </button>
-              );
-            })}
+          <div className="space-y-4">
+            {seasonalDesigns.length > 0 && (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-bold uppercase tracking-[0.12em] text-[#775a19]">
+                    {lang === 'ko' ? '시즌 스페셜 에디션' : 'Season Edition'}
+                  </span>
+                  <span className="text-[10px] text-[#737874]">
+                    {lang === 'ko' ? '다가오는 절기 (+60일)' : 'Upcoming Seasons (+60 days)'}
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                  {seasonalDesigns.map((design: CardDesign) => {
+                    const selected = design.id === designId;
+                    return (
+                      <button
+                        key={design.id}
+                        type="button"
+                        disabled={Boolean(clientSecret)}
+                        onClick={() => setDesignId(design.id)}
+                        className={`group relative rounded-2xl p-2.5 text-left transition-all cursor-pointer disabled:opacity-60 ${
+                          selected
+                            ? 'bg-[#f8ece4] ring-2 ring-[#775a19] shadow-sm'
+                            : 'bg-[#fef1e9]/75 hover:bg-[#f8ece4] border border-[#ece0d8]'
+                        }`}
+                      >
+                        <div
+                          className={`relative h-14 rounded-xl bg-gradient-to-br ${design.gradientClass} p-2 flex flex-col justify-between mb-2 border ${design.borderClass} overflow-hidden`}
+                        >
+                          <div className="absolute inset-1 rounded-lg border border-white/15 pointer-events-none" />
+                          <span className={`relative z-10 text-[11px] font-serif-luxury font-semibold truncate ${design.headlineTextClass}`}>
+                            {lang === 'ko' ? design.headlineKo : design.headlineEn}
+                          </span>
+                          <span className={`relative z-10 text-[7px] uppercase tracking-[0.16em] font-semibold ${design.accentTextClass}`}>
+                            K-headspa &amp; wellness
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="text-[11px] font-semibold text-[#061910] leading-snug break-words">
+                            {lang === 'ko' ? design.labelKo : design.labelEn}
+                          </span>
+                          {selected && <Check className="w-3 h-3 text-[#775a19] shrink-0" />}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-bold uppercase tracking-[0.12em] text-[#424844]">
+                  {lang === 'ko' ? '일반 기프트 카드' : 'Everyday Warm Wishes'}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                {generalDesigns.map((design: CardDesign) => {
+                  const selected = design.id === designId;
+                  return (
+                    <button
+                      key={design.id}
+                      type="button"
+                      disabled={Boolean(clientSecret)}
+                      onClick={() => setDesignId(design.id)}
+                      className={`group relative rounded-2xl p-2.5 text-left transition-all cursor-pointer disabled:opacity-60 ${
+                        selected
+                          ? 'bg-[#f8ece4] ring-2 ring-[#775a19] shadow-sm'
+                          : 'bg-[#fef1e9]/75 hover:bg-[#f8ece4] border border-[#ece0d8]'
+                      }`}
+                    >
+                      <div
+                        className={`relative h-14 rounded-xl bg-gradient-to-br ${design.gradientClass} p-2 flex flex-col justify-between mb-2 border ${design.borderClass} overflow-hidden`}
+                      >
+                        <div
+                          className={`absolute inset-1 rounded-lg border pointer-events-none ${
+                            design.isLightSurface ? 'border-[#8c6229]/20' : 'border-white/15'
+                          }`}
+                        />
+                        <span className={`relative z-10 text-[11px] font-serif-luxury font-semibold truncate ${design.headlineTextClass}`}>
+                          {lang === 'ko' ? design.headlineKo : design.headlineEn}
+                        </span>
+                        <span className={`relative z-10 text-[7px] uppercase tracking-[0.16em] font-semibold ${design.accentTextClass}`}>
+                          K-headspa &amp; wellness
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-[11px] font-semibold text-[#061910] leading-snug break-words">
+                          {lang === 'ko' ? design.labelKo : design.labelEn}
+                        </span>
+                        {selected && <Check className="w-3 h-3 text-[#775a19] shrink-0" />}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
           </div>
         </div>
 
@@ -877,7 +1018,7 @@ export default function GiftCardForm({
             <div className="space-y-3 text-xs">
               <div className="p-4 sm:p-5 bg-[#fef1e9] rounded-2xl border border-[#ece0d8] space-y-3">
                 <span className="text-[11px] font-bold uppercase tracking-[0.12em] text-[#775a19] block">
-                  {lang === 'ko' ? '받는 분 정보 (이메일 & 문자 동시 발송)' : 'Recipient Details (Email & SMS Delivery)'}
+                  {lang === 'ko' ? '받는 분 정보 (이메일 바우처 발송)' : 'Recipient Details (Email Voucher Delivery)'}
                 </span>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
@@ -914,8 +1055,8 @@ export default function GiftCardForm({
                     <Smartphone className="w-3.5 h-3.5 text-[#775a19]" />
                     <span>
                       {lang === 'ko'
-                        ? '받는 분 휴대폰 번호 (SMS 바코드 링크 발송용, 선택)'
-                        : 'Recipient Mobile Phone (For SMS barcode delivery, optional)'}
+                        ? '받는 분 연락처 (선택 입력)'
+                        : 'Recipient Phone Number (Optional)'}
                     </span>
                   </label>
                   <input
@@ -1001,8 +1142,8 @@ export default function GiftCardForm({
                   <Smartphone className="w-3.5 h-3.5 text-[#775a19]" />
                   <span>
                     {lang === 'ko'
-                      ? '휴대폰 번호 (SMS 바코드 링크 수령용, 선택)'
-                      : 'Mobile Phone (Optional, for SMS voucher)'}
+                      ? '휴대폰 번호 (선택 입력)'
+                      : 'Mobile Phone (Optional)'}
                   </span>
                 </label>
                 <input
@@ -1083,7 +1224,7 @@ export default function GiftCardForm({
                 {lang === 'ko' ? '결제 즉시 발송' : 'Send Immediately'}
               </span>
               <span className="text-[11px] text-[#424844] block mt-0.5">
-                {lang === 'ko' ? '결제 확인 직후 이메일과 문자로 전달' : 'Dispatched right after Stripe confirmation'}
+                {lang === 'ko' ? '결제 확인 직후 이메일로 즉시 전달' : 'Emailed right after payment confirmation'}
               </span>
             </button>
 
@@ -1124,8 +1265,8 @@ export default function GiftCardForm({
               />
               <p className="text-[11px] text-[#775a19]">
                 {lang === 'ko'
-                  ? '예약일 오전 8:00 AM EST에 이메일과 문자로 자동 발송됩니다.'
-                  : 'Delivered at 8:00 AM EST on the scheduled date.'}
+                  ? '예약일 오전 8:00 AM EST에 이메일로 자동 발송됩니다.'
+                  : 'Delivered via Email at 8:00 AM EST on the scheduled date.'}
               </p>
             </div>
           )}
@@ -1146,7 +1287,7 @@ export default function GiftCardForm({
           <div className="space-y-2 text-xs">
             <div className="flex justify-between text-[#424844]">
               <span>{lang === 'ko' ? '기프트 카드 충전 액면가' : 'Card Stored Value'}</span>
-              <span className="font-semibold text-[#061910]">${currentFaceValue.toFixed(2)}</span>
+              <span className="font-semibold text-[#061910]">${formatUsd(currentFaceValue)}</span>
             </div>
 
             {discountRate > 0 && (
@@ -1154,15 +1295,31 @@ export default function GiftCardForm({
                 <span className="flex items-center gap-1">
                   <Sparkles className="w-3.5 h-3.5" />
                   {lang === 'ko'
-                    ? `11월 특별 프로모션 (${discountRate}% 할인)`
-                    : `Holiday Promo (${discountRate}% OFF)`}
+                    ? `땡스기빙 스페셜 프로모션 (${discountRate}% 할인 · 11월 30일까지)`
+                    : `Thanksgiving Special (${discountRate}% OFF · Through Nov 30)`}
                 </span>
-                <span>-${discountAmount.toFixed(2)}</span>
+                <span>-${formatUsd(discountAmount)}</span>
+              </div>
+            )}
+
+            {currentFaceValue >= 200 && (
+              <div className="flex justify-between items-center p-2 rounded-xl bg-[#fff8f5] border border-[#e5c9a8] text-[#775a19] font-semibold">
+                <span className="flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5 text-[#e9c176] shrink-0" />
+                  <span>
+                    {lang === 'ko'
+                      ? '스페셜 특전: 무료 Korean Aroma Glow Facial Add-On'
+                      : 'Special Gift: Free Korean Aroma Glow Facial ($200+)'}
+                  </span>
+                </span>
+                <span className="font-bold text-[#1b2e24]">
+                  {lang === 'ko' ? '무료 증정 ($0.00)' : 'FREE ($0.00)'}
+                </span>
               </div>
             )}
 
             <div className="flex justify-between text-[#424844]">
-              <span>{lang === 'ko' ? '이메일 & SMS 바코드 발급' : 'Email, SMS & Checkout Barcode'}</span>
+              <span>{lang === 'ko' ? '이메일 디지털 바코드 · QR 바우처 발급' : 'Email Digital Barcode & QR Pass'}</span>
               <span className="font-medium text-[#1b2e24]">
                 {lang === 'ko' ? '무료 ($0.00)' : 'Complimentary'}
               </span>
@@ -1178,12 +1335,12 @@ export default function GiftCardForm({
                 </span>
               </div>
               <span className="font-serif-luxury text-3xl sm:text-4xl font-semibold text-[#061910]">
-                ${finalChargeAmount.toFixed(2)}
+                ${formatUsd(finalChargeAmount)}
               </span>
             </div>
           </div>
 
-          {/* 데모 시뮬레이션 모드 스위치 (Stripe 키 연결 전 테스트용) */}
+          {/* 데모 시뮬레이션 모드 스위치 (스테이징 테스트용: production에서는 미노출) */}
           {canUseDemoMode && !clientSecret && (
             <div className="p-3.5 rounded-2xl bg-white border border-[#c5a059]/50 flex items-center justify-between gap-3">
               <div className="flex items-start gap-2.5">
@@ -1196,8 +1353,8 @@ export default function GiftCardForm({
                   </span>
                   <span className="text-[11px] text-[#424844] block">
                     {lang === 'ko'
-                      ? 'Stripe 키 연결 전 카드 승인 및 실물 바코드 발급을 테스트합니다.'
-                      : 'Test simulated card checkout & real barcode issuance without Stripe keys.'}
+                      ? 'ON: 카드 입력 없이 $0 즉시 발급 테스트 · OFF: Stripe 테스트 카드 결제창 사용'
+                      : 'ON: Instant $0 simulated issuance · OFF: Use Stripe Test Card checkout'}
                   </span>
                 </div>
               </div>
@@ -1227,7 +1384,7 @@ export default function GiftCardForm({
           {formError && (
             <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center gap-2">
               <AlertCircle className="w-4 h-4 shrink-0 text-rose-600" />
-              <span>{formError}</span>
+              <span>{typeof formError === 'string' ? formError : formError[lang]}</span>
             </div>
           )}
 
@@ -1237,7 +1394,7 @@ export default function GiftCardForm({
               <button
                 type="button"
                 onClick={handlePrepareCheckout}
-                disabled={isCreatingIntent || currentFaceValue < 20}
+                disabled={isCreatingIntent || currentFaceValue < 20 || currentFaceValue > 2000}
                 className={`w-full py-4 rounded-xl text-white font-semibold text-sm tracking-wide transition shadow-lg flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer ${
                   canUseDemoMode && demoModeEnabled
                     ? 'bg-[#775a19] hover:bg-[#5d4201]'
@@ -1265,7 +1422,7 @@ export default function GiftCardForm({
                       <CreditCard className="w-4 h-4 text-[#ffdea5]" />
                     )}
                     <span>
-                      ${finalChargeAmount.toFixed(2)}{' '}
+                      ${formatUsd(finalChargeAmount)}{' '}
                       {canUseDemoMode && demoModeEnabled
                         ? lang === 'ko'
                           ? '데모 결제 시뮬레이션 진행하기'
@@ -1280,8 +1437,8 @@ export default function GiftCardForm({
               <p className="text-center text-[11px] text-[#737874]">
                 {canUseDemoMode && demoModeEnabled
                   ? lang === 'ko'
-                    ? '데모 모드 활성 상태 · 실제 카드 청구가 발생하지 않으며 실제 Stripe 키 설정 시 자동 비활성화됩니다.'
-                    : 'Demo sandbox active · $0.00 real charge · Automatically disabled once Stripe keys are configured.'
+                    ? '데모 모드 활성 상태 · 실제 카드 청구가 발생하지 않으며 실운영(Live) 환경에서는 자동 비활성화됩니다.'
+                    : 'Demo sandbox active · $0.00 real charge · Automatically disabled in live production.'
                   : lang === 'ko'
                     ? '256-bit 암호화 결제 · 기프트 카드는 구매 확정 후 환불이 불가합니다.'
                     : '256-bit SSL via Stripe · Gift card sales are final and non-refundable.'}
@@ -1292,7 +1449,10 @@ export default function GiftCardForm({
           ) : (
             stripePromise &&
             paymentIntentId && (
-              <Elements stripe={stripePromise} options={{ clientSecret }}>
+              <Elements
+                stripe={stripePromise}
+                options={{ clientSecret, locale: lang === 'ko' ? 'ko' : 'en' }}
+              >
                 <StripeCheckoutStep {...buildCheckoutProps(paymentIntentId)} />
               </Elements>
             )
@@ -1320,17 +1480,25 @@ export default function GiftCardForm({
                   ? lang === 'ko'
                     ? `${issuedCard.scheduledDeliveryDate} 오전 8:00(EST)에 예약 발송됩니다.`
                     : `Scheduled for delivery on ${issuedCard.scheduledDeliveryDate} at 8:00 AM EST.`
-                  : issuedCard.deliveryStatus === 'SENT'
+                  : issuedDelivery?.email?.sent && issuedDelivery?.sms?.sent
                     ? lang === 'ko'
                       ? '이메일과 문자(SMS)로 바코드 바우처가 발송되었습니다.'
                       : 'Delivered via Email and SMS.'
-                    : issuedCard.deliveryStatus === 'PARTIAL'
+                    : issuedDelivery?.email?.sent || issuedCard.deliveryStatus === 'SENT'
                       ? lang === 'ko'
-                        ? '이메일 또는 SMS 일부 채널로 발송되었습니다.'
-                        : 'Delivered to available contact channel.'
-                      : lang === 'ko'
-                        ? '자동 발송 API 키 연결 전 상태입니다. 아래 바우처 링크를 복사해 바로 전달하세요.'
-                        : 'Auto-delivery keys not connected yet. Share the voucher link below.'}
+                        ? '이메일로 바코드 바우처가 발송되었습니다.'
+                        : 'Delivered via Email.'
+                      : issuedDelivery?.sms?.sent
+                        ? lang === 'ko'
+                          ? '문자(SMS)로 바코드 바우처가 발송되었습니다.'
+                          : 'Delivered via SMS.'
+                        : issuedCard.deliveryStatus === 'PARTIAL'
+                          ? lang === 'ko'
+                            ? '일부 연락처 채널(이메일 또는 SMS)로 발송되었습니다.'
+                            : 'Delivered to available contact channel.'
+                          : lang === 'ko'
+                            ? '자동 발송 API 키 연결 전 상태입니다. 아래 바우처 링크를 복사해 바로 전달하세요.'
+                            : 'Auto-delivery keys not connected yet. Share the voucher link below.'}
               </p>
             </div>
 
@@ -1377,15 +1545,15 @@ export default function GiftCardForm({
               <div className="grid grid-cols-2 gap-3 text-xs border-t border-[#ece0d8] pt-3">
                 <div>
                   <span className="text-[#737874] block">
-                    {lang === 'ko' ? '충전 액면가:' : 'Card Value:'}
+                    {lang === 'ko' ? '카드 액면가:' : 'Value:'}
                   </span>
-                  <strong className="text-[#061910] text-sm">${issuedCard.initialBalance.toFixed(2)}</strong>
+                  <strong className="text-[#061910] text-sm">${formatUsd(issuedCard.initialBalance)}</strong>
                 </div>
                 <div>
                   <span className="text-[#737874] block">
                     {lang === 'ko' ? '실제 결제액:' : 'Amount Paid:'}
                   </span>
-                  <strong className="text-[#775a19] text-sm">${issuedCard.paidAmount.toFixed(2)}</strong>
+                  <strong className="text-[#775a19] text-sm">${formatUsd(issuedCard.paidAmount)}</strong>
                 </div>
                 <div>
                   <span className="text-[#737874] block">{lang === 'ko' ? '받는 분:' : 'Recipient:'}</span>
@@ -1423,15 +1591,13 @@ export default function GiftCardForm({
                 </button>
               </div>
 
-              <a
-                href={BOOKING_URL}
-                target="_blank"
-                rel="noopener noreferrer"
+              <BookNowTrigger
+                lang={lang}
                 className="w-full py-3.5 px-4 rounded-xl bg-[#1b2e24] hover:bg-[#061910] text-white font-semibold text-xs flex items-center justify-center gap-1.5 transition"
               >
-                <span>Book a service</span>
+                <span>{lang === 'ko' ? '온라인 시술 예약' : 'Book a Service'}</span>
                 <ExternalLink className="w-3.5 h-3.5" />
-              </a>
+              </BookNowTrigger>
 
               <button
                 type="button"

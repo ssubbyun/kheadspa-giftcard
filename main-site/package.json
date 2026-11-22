@@ -1,0 +1,22 @@
+{
+  "name": "kheadspa-main-web",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev -p 3100",
+    "build": "next build",
+    "deploy:staging": "pnpm run build && npx firebase-tools deploy --config firebase.json --only hosting:main --project staging",
+    "deploy:prod": "pnpm run build && npx firebase-tools deploy --config firebase.json --only hosting:main --project production"
+  },
+  "dependencies": {
+    "next": "16.4.6",
+    "react": "19.3.0",
+    "react-dom": "19.3.0"
+  },
+  "devDependencies": {
+    "@types/node": "^20",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "typescript": "^5"
+  }
+}
