@@ -24,6 +24,7 @@ import {
   sendBookingConfirmationSms,
   sendBookingCancellationSms,
   sendBookingEmailOtp,
+  sendAdminBookingNotificationEmail,
   updateBookingAdmin,
   verifyBookingEmailOtp,
   verifyEmailVerifiedToken,
@@ -489,6 +490,7 @@ export async function handleConfirmBooking(
       const [emailSettled, smsSettled] = await Promise.allSettled([
         sendBookingConfirmationEmail(booking),
         sendBookingConfirmationSms(booking),
+        sendAdminBookingNotificationEmail({ event: 'created', booking, actor: 'customer' }),
       ]);
       notifications = {
         email:
@@ -563,6 +565,12 @@ export async function handleCancelBookingCustomer(payload: {
     await Promise.allSettled([
       sendBookingCancellationEmail(updated),
       sendBookingCancellationSms(updated),
+      sendAdminBookingNotificationEmail({
+        event: 'cancelled',
+        booking: updated,
+        cancelReason: payload.reason,
+        actor: 'customer',
+      }),
     ]);
     return { status: 200, body: { ok: true, booking: sanitizeBookingForCustomer(updated) } };
   } catch (err) {
@@ -655,6 +663,11 @@ export async function handleAdminBookings(params: {
           policyAcceptedAtIso: nowIso,
           notes: String(body.notes || 'Staff manual booking'),
         });
+        await sendAdminBookingNotificationEmail({
+          event: 'created',
+          booking,
+          actor: 'admin',
+        }).catch(() => {});
         return { status: 200, body: { ok: true, booking } };
       }
 
@@ -683,12 +696,49 @@ export async function handleAdminBookings(params: {
     }
 
     if (params.method === 'PATCH') {
+      const bookingId = String(body.bookingId || '');
+      const prevBooking = await getBookingById(bookingId);
       const updated = await updateBookingAdmin({
-        bookingId: String(body.bookingId || ''),
+        bookingId,
         newStatus: body.newStatus as BookingStatus | undefined,
         newRoomId: typeof body.newRoomId === 'string' ? body.newRoomId : undefined,
         newStartMin: typeof body.newStartMin === 'number' ? body.newStartMin : undefined,
       });
+
+      const statusChanged = prevBooking && prevBooking.status !== updated.status;
+      const timeChanged = prevBooking && prevBooking.startMin !== updated.startMin;
+      const roomChanged = prevBooking && prevBooking.roomId !== updated.roomId;
+
+      if (prevBooking && (statusChanged || timeChanged || roomChanged)) {
+        if (updated.status === 'CANCELED' && prevBooking.status !== 'CANCELED') {
+          await Promise.allSettled([
+            sendBookingCancellationEmail(updated),
+            sendBookingCancellationSms(updated),
+            sendAdminBookingNotificationEmail({
+              event: 'cancelled',
+              booking: updated,
+              cancelReason: 'Canceled by admin/staff via dashboard',
+              actor: 'admin',
+            }),
+          ]);
+        } else {
+          await Promise.allSettled([
+            sendAdminBookingNotificationEmail({
+              event: 'updated',
+              booking: updated,
+              previous: {
+                status: prevBooking.status,
+                roomId: prevBooking.roomId,
+                roomName: prevBooking.roomName,
+                startMin: prevBooking.startMin,
+                dateKey: prevBooking.dateKey,
+              },
+              actor: 'admin',
+            }),
+          ]);
+        }
+      }
+
       return { status: 200, body: { ok: true, booking: updated } };
     }
 

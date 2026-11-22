@@ -804,6 +804,32 @@ async function runTests() {
       const cancelRes = await mod.sendBookingCancellationEmail(sampleBooking);
       assert.strictEqual(cancelRes.sent, false);
       assert.strictEqual(cancelRes.skipped, true);
+
+      const adminRes = await mod.sendAdminBookingNotificationEmail({
+        event: 'created',
+        booking: sampleBooking,
+        actor: 'customer',
+      });
+      assert.strictEqual(adminRes.sent, false);
+      assert.strictEqual(adminRes.skipped, true);
+
+      const adminCancelRes = await mod.sendAdminBookingNotificationEmail({
+        event: 'cancelled',
+        booking: sampleBooking,
+        cancelReason: 'Customer request',
+        actor: 'customer',
+      });
+      assert.strictEqual(adminCancelRes.sent, false);
+      assert.strictEqual(adminCancelRes.skipped, true);
+
+      const adminUpdateRes = await mod.sendAdminBookingNotificationEmail({
+        event: 'updated',
+        booking: sampleBooking,
+        previous: { startMin: 540, roomId: 'fl-r2', roomName: 'Room 2' },
+        actor: 'admin',
+      });
+      assert.strictEqual(adminUpdateRes.sent, false);
+      assert.strictEqual(adminUpdateRes.skipped, true);
     } finally {
       if (prevEmailFrom === undefined) delete process.env.EMAIL_FROM;
       else process.env.EMAIL_FROM = prevEmailFrom;
@@ -1711,6 +1737,16 @@ function runStaticChecks(invariants) {
       if (!handlersSrc.includes('sendBookingCancellationEmail') ||
           !handlersSrc.includes('resend_confirmation_email')) {
         throw new Error('booking-handlers.ts must send cancellation emails and handle admin resend_confirmation_email');
+      }
+      if (!engineSrc.includes('export async function sendAdminBookingNotificationEmail')) {
+        throw new Error('booking-engine.ts must export sendAdminBookingNotificationEmail');
+      }
+      if (!handlersSrc.includes('sendAdminBookingNotificationEmail')) {
+        throw new Error('booking-handlers.ts must call sendAdminBookingNotificationEmail');
+      }
+      const configSrc = readText('src/lib/booking-config.ts');
+      if (!configSrc.includes('getAdminNotificationEmails')) {
+        throw new Error('booking-config.ts must export getAdminNotificationEmails');
       }
     }
   );

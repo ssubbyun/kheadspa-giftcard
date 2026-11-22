@@ -47,6 +47,7 @@ import {
   IntakeAnswerRecord,
   RoomBlockRecord,
 } from '@/types/booking';
+import { getAdminNotificationEmails } from './booking-config';
 
 const LOCAL_STORE_PATH = path.join(process.cwd(), 'data', 'bookings_store.json');
 
@@ -1272,6 +1273,190 @@ export async function sendBookingCancellationEmail(
   } catch (err: unknown) {
     const errorMsg = getErrorMessage(err, 'Failed to dispatch booking cancellation email');
     console.error('[Booking Email] Cancellation email exception:', errorMsg);
+    return { sent: false, error: errorMsg };
+  }
+}
+
+export interface AdminBookingNotificationParams {
+  event: 'created' | 'updated' | 'cancelled';
+  booking: BookingRecord;
+  previous?: Partial<Pick<BookingRecord, 'status' | 'roomId' | 'roomName' | 'startMin' | 'dateKey'>>;
+  cancelReason?: string;
+  actor?: 'customer' | 'admin';
+}
+
+export async function sendAdminBookingNotificationEmail(
+  params: AdminBookingNotificationParams
+): Promise<ChannelDispatchResult> {
+  const { event, booking, previous, cancelReason, actor } = params;
+  const toEmails = getAdminNotificationEmails();
+  if (!toEmails || toEmails.length === 0) {
+    return { sent: false, skipped: true, reason: 'No admin notification emails configured' };
+  }
+  const resendKey = (process.env.RESEND_API_KEY || '').trim();
+  if (!resendKey || resendKey.includes('sample') || resendKey.includes('placeholder')) {
+    return { sent: false, skipped: true, reason: 'Resend API key not configured' };
+  }
+
+  const branch = BRANCHES[booking.branchId];
+  const fromEmail = getBookingEmailFrom();
+  const subjectPrefix = isTestEnvironment() ? '[TEST] ' : '';
+  const appBaseUrl = (
+    process.env.NEXT_PUBLIC_APP_URL ||
+    (isTestEnvironment()
+      ? 'https://kheadspa-giftcard-staging.web.app'
+      : 'https://gift.kheadspawellness.com')
+  ).replace(/\/+$/, '');
+  const staffUrl = `${appBaseUrl}/staff`;
+
+  const safeCustomerName = escapeEmailHtml(booking.customerName || 'Guest');
+  const safeCustomerEmail = escapeEmailHtml(booking.customerEmail || 'N/A');
+  const safeCustomerPhone = escapeEmailHtml(booking.customerPhone || 'N/A');
+  const safeCode = escapeEmailHtml(booking.bookingCode);
+  const safeBranchName = escapeEmailHtml(branch ? branch.nameEn : booking.branchId);
+  const safeRoomName = escapeEmailHtml(booking.roomName || booking.roomId || 'Unassigned');
+
+  let eventBadgeColor = '#0f5132';
+  let eventBadgeBg = '#d1e7dd';
+  let eventTitle = 'New Booking Confirmed';
+  let subjectEvent = 'New Booking';
+
+  if (event === 'cancelled') {
+    eventBadgeColor = '#842029';
+    eventBadgeBg = '#f8d7da';
+    eventTitle = 'Booking Canceled';
+    subjectEvent = 'Booking Canceled';
+  } else if (event === 'updated') {
+    eventBadgeColor = '#055160';
+    eventBadgeBg = '#cff4fc';
+    eventTitle = 'Booking Rescheduled / Updated';
+    subjectEvent = 'Booking Updated';
+  }
+
+  const subject = `${subjectPrefix}[ADMIN ALERT] ${subjectEvent}: ${booking.customerName || 'Guest'} (${booking.bookingCode}) - ${branch ? branch.nameEn : booking.branchId}`;
+
+  const isCardOnFile =
+    booking.paymentStatus === 'card_on_file' ||
+    booking.paymentStatus === 'demo_card_on_file' ||
+    booking.paymentMethod === 'card_on_file';
+
+  const paymentText = isCardOnFile
+    ? `${formatCentsUsd(booking.subtotalCents)} (Card on File — to pay at studio)`
+    : `${formatCentsUsd(booking.totalChargedCents)} (${booking.paymentMethod || 'Paid'})`;
+
+  let changeSection = '';
+  if (event === 'updated' && previous) {
+    const changes: string[] = [];
+    if (previous.startMin !== undefined && previous.startMin !== booking.startMin) {
+      changes.push(`<li><strong>Time:</strong> ${formatMinutesLabel(previous.startMin)} → <strong>${formatMinutesLabel(booking.startMin)} (ET)</strong></li>`);
+    }
+    if (previous.roomId !== undefined && previous.roomId !== booking.roomId) {
+      changes.push(`<li><strong>Room:</strong> ${escapeEmailHtml(previous.roomName || previous.roomId || '')} → <strong>${safeRoomName}</strong></li>`);
+    }
+    if (previous.status !== undefined && previous.status !== booking.status) {
+      changes.push(`<li><strong>Status:</strong> ${previous.status} → <strong>${booking.status}</strong></li>`);
+    }
+    if (changes.length > 0) {
+      changeSection = `
+        <div style="margin:16px 0;padding:12px;background:#f8f9fa;border-left:4px solid #055160;border-radius:4px;">
+          <h4 style="margin:0 0 8px 0;color:#055160;">Changes Made</h4>
+          <ul style="margin:0;padding-left:20px;">${changes.join('')}</ul>
+        </div>`;
+    }
+  }
+
+  let cancelSection = '';
+  if (event === 'cancelled') {
+    cancelSection = `
+      <div style="margin:16px 0;padding:12px;background:#fff5f5;border-left:4px solid #842029;border-radius:4px;">
+        <h4 style="margin:0 0 8px 0;color:#842029;">Cancellation Details</h4>
+        <p style="margin:4px 0;"><strong>Canceled By:</strong> ${actor === 'admin' ? 'Staff / Admin' : 'Customer'}</p>
+        <p style="margin:4px 0;"><strong>Reason:</strong> ${escapeEmailHtml(cancelReason || 'No reason provided')}</p>
+      </div>`;
+  }
+
+  const itemLines = booking.items
+    .map((i) => {
+      const tag = i.isAddon ? '[Add-On] ' : '';
+      return `<li>${tag}${escapeEmailHtml(i.nameEn)} (${i.durationMin} min) — ${formatCentsUsd(i.priceCents)}</li>`;
+    })
+    .join('');
+
+  const html = `
+    <div style="font-family:sans-serif;padding:24px;color:#061910;max-width:620px;line-height:1.6;background:#ffffff;border:1px solid #e5e7eb;border-radius:12px;">
+      <div style="display:inline-block;padding:6px 14px;background:${eventBadgeBg};color:${eventBadgeColor};border-radius:20px;font-weight:bold;font-size:13px;margin-bottom:12px;">
+        ${eventTitle}
+      </div>
+      <h2 style="margin:0 0 16px 0;color:#061910;">K-headspa Studio Admin Notification</h2>
+      
+      <table style="width:100%;border-collapse:collapse;margin-bottom:20px;">
+        <tr style="border-bottom:1px solid #f1f5f9;">
+          <td style="padding:8px 0;font-weight:bold;color:#64748b;width:130px;">Booking Code</td>
+          <td style="padding:8px 0;font-weight:bold;color:#061910;font-size:16px;">${safeCode}</td>
+        </tr>
+        <tr style="border-bottom:1px solid #f1f5f9;">
+          <td style="padding:8px 0;font-weight:bold;color:#64748b;">Customer</td>
+          <td style="padding:8px 0;color:#061910;">${safeCustomerName} (${safeCustomerPhone} · ${safeCustomerEmail})</td>
+        </tr>
+        <tr style="border-bottom:1px solid #f1f5f9;">
+          <td style="padding:8px 0;font-weight:bold;color:#64748b;">Studio / Room</td>
+          <td style="padding:8px 0;color:#061910;">${safeBranchName} · ${safeRoomName}</td>
+        </tr>
+        <tr style="border-bottom:1px solid #f1f5f9;">
+          <td style="padding:8px 0;font-weight:bold;color:#64748b;">Date &amp; Time</td>
+          <td style="padding:8px 0;color:#061910;font-weight:bold;">${escapeEmailHtml(booking.dateKey)} at ${formatMinutesLabel(booking.startMin)} (ET) · ${booking.durationMin} min</td>
+        </tr>
+        <tr style="border-bottom:1px solid #f1f5f9;">
+          <td style="padding:8px 0;font-weight:bold;color:#64748b;">Payment / Total</td>
+          <td style="padding:8px 0;color:#061910;">${paymentText}</td>
+        </tr>
+        <tr>
+          <td style="padding:8px 0;font-weight:bold;color:#64748b;">Current Status</td>
+          <td style="padding:8px 0;color:#061910;font-weight:bold;">${booking.status}</td>
+        </tr>
+      </table>
+
+      ${changeSection}
+      ${cancelSection}
+
+      <h3 style="margin:16px 0 8px 0;font-size:15px;color:#061910;">Treatments &amp; Services</h3>
+      <ul style="margin:0 0 20px 0;padding-left:20px;">${itemLines}</ul>
+
+      <div style="margin:24px 0 12px 0;">
+        <a href="${staffUrl}" style="display:inline-block;padding:12px 22px;background:#061910;color:#ffffff;text-decoration:none;border-radius:8px;font-weight:bold;font-size:14px;">
+          Open Staff Room Calendar
+        </a>
+      </div>
+      <p style="font-size:11px;color:#94a3b8;margin:16px 0 0 0;">
+        This automated notification was delivered to studio administrators (${escapeEmailHtml(toEmails.join(', '))}).
+      </p>
+    </div>
+  `;
+
+  try {
+    const res = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${resendKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        from: fromEmail,
+        to: toEmails,
+        subject,
+        html,
+      }),
+    });
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      const errorMsg = `Resend API error (${res.status}): ${errText || res.statusText}`;
+      console.error('[Admin Booking Email] Notification failed:', errorMsg);
+      return { sent: false, error: errorMsg };
+    }
+    return { sent: true };
+  } catch (err: unknown) {
+    const errorMsg = getErrorMessage(err, 'Failed to dispatch admin booking notification email');
+    console.error('[Admin Booking Email] Notification exception:', errorMsg);
     return { sent: false, error: errorMsg };
   }
 }

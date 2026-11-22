@@ -57,6 +57,22 @@ export function isAllowedAdminEmail(email?: string | null): boolean {
   return allowed.includes(normalized);
 }
 
+export function getAdminNotificationEmails(): string[] {
+  const custom = (
+    process.env.ADMIN_NOTIFICATION_EMAILS ||
+    process.env.ADMIN_NOTIFICATION_EMAIL ||
+    ''
+  ).trim();
+  if (custom) {
+    const list = custom
+      .split(',')
+      .map((e) => e.trim().toLowerCase())
+      .filter((e) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e));
+    if (list.length > 0) return Array.from(new Set(list));
+  }
+  return getAllowedAdminEmails();
+}
+
 export function getBookingHref(branch?: StudioBranchKey): string {
   if (isInternalBookingEnabled()) {
     return branch ? `/book?branch=${branch}` : '/book';
