@@ -225,6 +225,24 @@
 
 ---
 
+## PITFALL-021: 예약 메일 발신자 환경변수 불일치(`EMAIL_FROM` vs `RESEND_FROM_EMAIL`) 및 스테이징 메일 일괄 차단
+- **증상**:
+  1. 운영에서 예약 확정 시 `sendBookingConfirmationEmail()`이 호출되었음에도 예약자에게 메일이 도착하지 않음.
+  2. 스테이징에서 예약 확정/OTP 테스트 시 Resend 키가 설정되어 있어도 메일이 전혀 발송되지 않음.
+- **근본 원인**:
+  1. `.env.*`, `functions/.env`, `prepare-firebase-deploy.mjs`, `notifications.ts`는 모두 `EMAIL_FROM`을 사용하는데 `booking-engine.ts`만 `RESEND_FROM_EMAIL`을 읽어 미검증 기본값 `onboarding@resend.dev`로 폴백되었고, Resend 403 거부 응답을 `res.ok` 검사 없이 `.catch(() => {})`로 삼킴.
+  2. `sendBookingConfirmationEmail()`과 `sendBookingEmailOtp()`가 `isTestEnvironment()`일 때 무조건 리턴하여 스테이징 메일 테스트를 차단함.
+- **절대 금지**:
+  - `onboarding@resend.dev` 폴백 또는 `EMAIL_FROM` 외의 다른 발신 환경변수 단독 참조 금지.
+  - Resend `fetch` 응답에서 `!res.ok` 검사 및 오류 로깅 생략 금지.
+- **올바른 패턴**:
+  - `getBookingEmailFrom()`으로 `process.env.EMAIL_FROM` 우선 참조(기본값 `K-headspa & wellness <noreply@kheadspawellness.com>`).
+  - 스테이징에서도 `[TEST] ` 접두어를 붙여 실제 Resend 메일 발송을 수행하되, 확정/취소/스테이징 OTP 메일 실패 시 비차단 로깅 + 상태 반환.
+  - `handleCancelBookingCustomer()`에서 취소 SMS와 함께 `sendBookingCancellationEmail()` 병행 발송 및 `handleAdminBookings`에 `resend_confirmation_email` 지원.
+- **회귀 테스트 ID**: `QA-50`, `QA-51`
+
+---
+
 ## 신규 버그 사후 기록 템플릿 (Postmortem Template)
 새로운 버그를 해결할 때마다 아래 형식으로 이 파일에 추가하고 대응하는 회귀 테스트를 `run-qa-suite.mjs`에 등록하세요:
 

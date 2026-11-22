@@ -4,6 +4,7 @@ import React, { useState } from 'react';
 import { loadStripe } from '@stripe/stripe-js';
 import {
   Elements,
+  ExpressCheckoutElement,
   PaymentElement,
   useElements,
   useStripe,
@@ -39,6 +40,38 @@ function StripeInnerForm({
   const stripe = useStripe();
   const elements = useElements();
   const [submitting, setSubmitting] = useState(false);
+
+  const handleExpressConfirm = async () => {
+    if (!stripe || !elements || disabled) return;
+    setSubmitting(true);
+    try {
+      const { error: submitError } = await elements.submit();
+      if (submitError) {
+        onError(submitError.message || 'Express checkout validation failed.');
+        return;
+      }
+      const returnUrl =
+        typeof window !== 'undefined' ? window.location.href : 'https://kheadspawellness.com/book';
+      const result = await stripe.confirmSetup({
+        elements,
+        confirmParams: {
+          return_url: returnUrl,
+        },
+        redirect: 'if_required',
+      });
+      if (result.error) {
+        onError(result.error.message || 'Payment method setup failed.');
+      } else if (result.setupIntent && (result.setupIntent.status === 'succeeded' || result.setupIntent.status === 'processing')) {
+        onSuccess(result.setupIntent.id);
+      } else {
+        onError('Payment setup was not completed. Please try again.');
+      }
+    } catch (err) {
+      onError(err instanceof Error ? err.message : 'Express checkout error');
+    } finally {
+      setSubmitting(false);
+    }
+  };
 
   const handleSaveCard = async () => {
     if (!stripe || !elements) return;
@@ -76,6 +109,33 @@ function StripeInnerForm({
 
   return (
     <div className="space-y-4">
+      {/* 1순위 Apple Pay / 2순위 Google Pay / 3순위 Amazon Pay 원클릭 월렛 상단 배치 */}
+      <div className="p-3.5 rounded-2xl border border-[#e2d7ce] bg-white">
+        <div className="text-[11px] font-medium text-stone-500 mb-2 px-0.5">
+          {lang === 'ko'
+            ? '간편 결제 수단 등록 (Apple Pay / Google Pay / Amazon Pay)'
+            : 'Express Card on File (Apple Pay / Google Pay / Amazon Pay)'}
+        </div>
+        <ExpressCheckoutElement
+          onConfirm={handleExpressConfirm}
+          options={{
+            paymentMethodOrder: ['apple_pay', 'google_pay', 'amazon_pay'],
+            wallets: {
+              applePay: 'auto',
+              googlePay: 'auto',
+            },
+          }}
+        />
+      </div>
+
+      <div className="relative flex py-0.5 items-center">
+        <div className="flex-grow border-t border-stone-200"></div>
+        <span className="flex-shrink mx-3 text-xs text-stone-400 font-medium">
+          {lang === 'ko' ? '또는 직접 카드 입력' : 'Or pay with card'}
+        </span>
+        <div className="flex-grow border-t border-stone-200"></div>
+      </div>
+
       <div className="p-4 rounded-2xl border border-[#e2d7ce] bg-white">
         <PaymentElement
           options={{
@@ -84,6 +144,11 @@ function StripeInnerForm({
               defaultCollapsed: false,
               radios: 'always',
               spacedAccordionItems: true,
+            },
+            paymentMethodOrder: ['apple_pay', 'google_pay', 'amazon_pay', 'card'],
+            wallets: {
+              applePay: 'auto',
+              googlePay: 'auto',
             },
           }}
         />

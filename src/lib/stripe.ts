@@ -108,15 +108,35 @@ export async function createStripeSetupIntent(params: {
       name: params.customerName?.trim() || undefined,
     }));
 
-  const setupIntent = await stripeClient.setupIntents.create({
-    customer: customer.id,
-    automatic_payment_methods: { enabled: true },
-    usage: 'off_session',
-    metadata: {
-      mode: 'card_on_file',
-      ...params.metadata,
-    },
-  });
+  let setupIntent;
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    setupIntent = await (stripeClient.setupIntents.create as any)({
+      customer: customer.id,
+      payment_method_types: ['card', 'amazon_pay'],
+      usage: 'off_session',
+      metadata: {
+        mode: 'card_on_file',
+        ...params.metadata,
+      },
+    });
+  } catch (err: unknown) {
+    const msg = String((err as { message?: string })?.message || err || '');
+    if (msg.includes('amazon_pay') || msg.includes('payment_method_type') || msg.includes('payment_method_types')) {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      setupIntent = await (stripeClient.setupIntents.create as any)({
+        customer: customer.id,
+        payment_method_types: ['card'],
+        usage: 'off_session',
+        metadata: {
+          mode: 'card_on_file',
+          ...params.metadata,
+        },
+      });
+    } else {
+      throw err;
+    }
+  }
 
   if (!setupIntent.client_secret) {
     throw new Error('Stripe SetupIntent client_secret 생성에 실패했습니다.');

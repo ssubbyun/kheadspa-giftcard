@@ -573,6 +573,22 @@ export async function createConfirmedBooking(params: {
   return { booking: record, deduplicated: false };
 }
 
+export async function getBookingById(bookingId: string): Promise<BookingRecord | null> {
+  const normId = bookingId.trim();
+  if (!normId) return null;
+  const env = getAppEnv();
+
+  if (isFirebaseConfigured() && db) {
+    const snap = await db.collection('bookings').doc(normId).get();
+    if (!snap.exists) return null;
+    const record = snap.data() as BookingRecord;
+    return record.env === env ? record : null;
+  }
+
+  const store = readLocalStore();
+  return store.bookings.find((b) => b.env === env && b.id === normId) || null;
+}
+
 export async function lookupBookingByCode(
   bookingCode: string,
   email: string
@@ -942,6 +958,23 @@ export function verifyEmailVerifiedToken(token: string | undefined, email: strin
   return crypto.timingSafeEqual(a, b);
 }
 
+function escapeEmailHtml(text: string): string {
+  return (text || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+export function getBookingEmailFrom(): string {
+  return (
+    (process.env.EMAIL_FROM || '').trim() ||
+    (process.env.RESEND_FROM_EMAIL || '').trim() ||
+    'K-headspa & wellness <noreply@kheadspawellness.com>'
+  );
+}
+
 export async function sendBookingEmailOtp(email: string): Promise<{
   sent: boolean;
   devPreviewCode?: string;
@@ -974,37 +1007,54 @@ export async function sendBookingEmailOtp(email: string): Promise<{
   const resendKey = (process.env.RESEND_API_KEY || '').trim();
   const hasRealResend =
     Boolean(resendKey) && !resendKey.includes('sample') && !resendKey.includes('placeholder');
+  const devPreviewCode = getAppEnv() !== 'production' ? code : undefined;
 
-  if (hasRealResend && !isTestEnvironment()) {
-    const fromEmail =
-      process.env.RESEND_FROM_EMAIL || 'K-headspa & wellness <onboarding@resend.dev>';
-    const res = await fetch('https://api.resend.com/emails', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${resendKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        from: fromEmail,
-        to: [normEmail],
-        subject: '[K-headspa & wellness] Your Booking Verification Code',
-        html: `<div style="font-family:sans-serif;padding:24px;color:#061910;">
-          <h2>Email Verification Code</h2>
-          <p>Enter the 6-digit code below to continue your appointment booking:</p>
-          <p style="font-size:32px;font-weight:bold;letter-spacing:6px;color:#061910;">${code}</p>
-          <p style="color:#666;font-size:12px;">This code expires in 10 minutes.</p>
-        </div>`,
-      }),
-    });
-    if (!res.ok) {
-      throw new Error('이메일 인증 코드 발송에 실패했습니다.');
+  if (hasRealResend) {
+    const fromEmail = getBookingEmailFrom();
+    const subjectPrefix = isTestEnvironment() ? '[TEST] ' : '';
+    try {
+      const res = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${resendKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          from: fromEmail,
+          to: [normEmail],
+          subject: `${subjectPrefix}[K-headspa & wellness] Your Booking Verification Code`,
+          html: `<div style="font-family:sans-serif;padding:24px;color:#061910;">
+            <h2>Email Verification Code</h2>
+            <p>Enter the 6-digit code below to continue your appointment booking:</p>
+            <p style="font-size:32px;font-weight:bold;letter-spacing:6px;color:#061910;">${code}</p>
+            <p style="color:#666;font-size:12px;">This code expires in 10 minutes.</p>
+          </div>`,
+        }),
+      });
+      if (!res.ok) {
+        const errText = await res.text().catch(() => '');
+        console.error('[Booking Email OTP] Resend API error:', res.status, errText);
+        if (!isTestEnvironment()) {
+          throw new Error('이메일 인증 코드 발송에 실패했습니다.');
+        }
+        return { sent: false, devPreviewCode };
+      }
+      return { sent: true, devPreviewCode };
+    } catch (err) {
+      if (!isTestEnvironment()) {
+        throw err instanceof Error ? err : new Error('이메일 인증 코드 발송에 실패했습니다.');
+      }
+      console.warn(
+        '[Booking Email OTP] Staging email dispatch failed:',
+        getErrorMessage(err, 'Unknown error')
+      );
+      return { sent: false, devPreviewCode };
     }
-    return { sent: true };
   }
 
   return {
     sent: false,
-    devPreviewCode: getAppEnv() !== 'production' ? code : undefined,
+    devPreviewCode,
   };
 }
 
@@ -1056,14 +1106,29 @@ export async function verifyBookingEmailOtp(
   return { verified: true, token: createEmailVerifiedToken(normEmail) };
 }
 
-export async function sendBookingConfirmationEmail(booking: BookingRecord): Promise<void> {
-  const resendKey = (process.env.RESEND_API_KEY || '').trim();
-  if (!resendKey || resendKey.includes('sample') || resendKey.includes('placeholder') || isTestEnvironment()) {
-    return;
+export async function sendBookingConfirmationEmail(
+  booking: BookingRecord
+): Promise<ChannelDispatchResult> {
+  const toEmail = (booking.customerEmail || '').trim();
+  if (!toEmail || !isValidEmail(toEmail)) {
+    return { sent: false, skipped: true, reason: 'Invalid or missing customer email' };
   }
+  const resendKey = (process.env.RESEND_API_KEY || '').trim();
+  if (!resendKey || resendKey.includes('sample') || resendKey.includes('placeholder')) {
+    return { sent: false, skipped: true, reason: 'Resend API key not configured' };
+  }
+
   const branch = BRANCHES[booking.branchId];
-  const fromEmail =
-    process.env.RESEND_FROM_EMAIL || 'K-headspa & wellness <onboarding@resend.dev>';
+  const fromEmail = getBookingEmailFrom();
+  const subjectPrefix = isTestEnvironment() ? '[TEST] ' : '';
+  const appBaseUrl = (
+    process.env.NEXT_PUBLIC_APP_URL ||
+    (isTestEnvironment()
+      ? 'https://kheadspa-giftcard-staging.web.app'
+      : 'https://gift.kheadspawellness.com')
+  ).replace(/\/+$/, '');
+  const manageUrl = `${appBaseUrl}/book?tab=lookup`;
+
   const itemLines = booking.items
     .map((i) => {
       const orig =
@@ -1071,40 +1136,144 @@ export async function sendBookingConfirmationEmail(booking: BookingRecord): Prom
           ? `<s>${formatCentsUsd(i.originalPriceCents)}</s> `
           : '';
       const tag = i.isAddon ? '[Add-On] ' : '';
-      return `<li>${tag}${i.nameEn} (${i.durationMin} min) — ${orig}${formatCentsUsd(i.priceCents)}</li>`;
+      return `<li>${tag}${escapeEmailHtml(i.nameEn)} (${i.durationMin} min) — ${orig}${formatCentsUsd(i.priceCents)}</li>`;
     })
     .join('');
+
   const promoLine =
     booking.promoApplied && (booking.discountCents || 0) > 0
-      ? `<li><strong>${booking.promoApplied.labelEn}:</strong> -${formatCentsUsd(booking.discountCents || 0)}</li>`
+      ? `<li><strong>${escapeEmailHtml(booking.promoApplied.labelEn)}:</strong> -${formatCentsUsd(booking.discountCents || 0)}</li>`
       : '';
 
-  await fetch('https://api.resend.com/emails', {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${resendKey}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      from: fromEmail,
-      to: [booking.customerEmail],
-      subject: `[K-headspa & wellness] Appointment Confirmed (${booking.bookingCode})`,
-      html: `<div style="font-family:sans-serif;padding:24px;color:#061910;max-width:600px;">
-        <h2>Appointment Confirmed</h2>
-        <p>Hello ${booking.customerName}, your appointment is confirmed.</p>
-        <ul>
-          <li><strong>Booking Code:</strong> ${booking.bookingCode}</li>
-          <li><strong>Studio:</strong> ${branch.nameEn} (${branch.address})</li>
-          <li><strong>Date & Time:</strong> ${booking.dateKey} at ${formatMinutesLabel(booking.startMin)} (ET)</li>
-          ${promoLine}
-          <li><strong>Total Charged:</strong> ${formatCentsUsd(booking.totalChargedCents)}</li>
-        </ul>
-        <h3>Treatments</h3>
-        <ul>${itemLines}</ul>
-        <p style="font-size:12px;color:#555;">Cancellation Policy: Please cancel or reschedule at least 24 hours before your appointment.</p>
-      </div>`,
-    }),
-  }).catch(() => {});
+  const giftLine =
+    (booking.giftCardAppliedCents || 0) > 0
+      ? `<li><strong>Gift Card Applied:</strong> -${formatCentsUsd(booking.giftCardAppliedCents || 0)}</li>`
+      : '';
+
+  const isCardOnFile =
+    booking.paymentStatus === 'card_on_file' ||
+    booking.paymentStatus === 'demo_card_on_file' ||
+    booking.paymentMethod === 'card_on_file';
+
+  const paymentLines = isCardOnFile
+    ? `<li><strong>Estimated Total (Pay at Studio):</strong> ${formatCentsUsd(booking.subtotalCents)}</li>
+          <li><strong>Charged Today:</strong> ${formatCentsUsd(booking.totalChargedCents)} (Card saved on file — paid at studio after service)</li>`
+    : `<li><strong>Total Charged:</strong> ${formatCentsUsd(booking.totalChargedCents)}</li>`;
+
+  const safeName = escapeEmailHtml(booking.customerName || 'Guest');
+  const safeCode = escapeEmailHtml(booking.bookingCode);
+  const safeBranchName = escapeEmailHtml(branch ? branch.nameEn : booking.branchId);
+  const safeBranchAddress = escapeEmailHtml(branch ? branch.address : '');
+
+  try {
+    const res = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${resendKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        from: fromEmail,
+        to: [toEmail],
+        subject: `${subjectPrefix}[K-headspa & wellness] Appointment Confirmed (${booking.bookingCode})`,
+        html: `<div style="font-family:sans-serif;padding:24px;color:#061910;max-width:600px;line-height:1.6;">
+          <h2 style="margin-top:0;">Appointment Confirmed</h2>
+          <p>Hello ${safeName}, your appointment at K-headspa &amp; wellness is confirmed.</p>
+          <ul>
+            <li><strong>Booking Code:</strong> ${safeCode}</li>
+            <li><strong>Studio:</strong> ${safeBranchName}${safeBranchAddress ? ` (${safeBranchAddress})` : ''}</li>
+            <li><strong>Date &amp; Time:</strong> ${escapeEmailHtml(booking.dateKey)} at ${formatMinutesLabel(booking.startMin)} (ET) · ${booking.durationMin} min</li>
+            ${promoLine}
+            ${giftLine}
+            ${paymentLines}
+          </ul>
+          <h3>Treatments</h3>
+          <ul>${itemLines}</ul>
+          <p style="margin:20px 0;">
+            <a href="${manageUrl}" style="display:inline-block;padding:10px 18px;background:#061910;color:#ffffff;text-decoration:none;border-radius:8px;font-weight:bold;">Manage or Cancel Appointment</a>
+          </p>
+          <p style="font-size:12px;color:#555;">Cancellation Policy: Please cancel or reschedule at least 24 hours before your appointment.</p>
+        </div>`,
+      }),
+    });
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      const errorMsg = `Resend API error (${res.status}): ${errText || res.statusText}`;
+      console.error('[Booking Email] Confirmation email failed:', errorMsg);
+      return { sent: false, error: errorMsg };
+    }
+    return { sent: true };
+  } catch (err: unknown) {
+    const errorMsg = getErrorMessage(err, 'Failed to dispatch booking confirmation email');
+    console.error('[Booking Email] Confirmation email exception:', errorMsg);
+    return { sent: false, error: errorMsg };
+  }
+}
+
+export async function sendBookingCancellationEmail(
+  booking: BookingRecord
+): Promise<ChannelDispatchResult> {
+  const toEmail = (booking.customerEmail || '').trim();
+  if (!toEmail || !isValidEmail(toEmail)) {
+    return { sent: false, skipped: true, reason: 'Invalid or missing customer email' };
+  }
+  const resendKey = (process.env.RESEND_API_KEY || '').trim();
+  if (!resendKey || resendKey.includes('sample') || resendKey.includes('placeholder')) {
+    return { sent: false, skipped: true, reason: 'Resend API key not configured' };
+  }
+
+  const branch = BRANCHES[booking.branchId];
+  const fromEmail = getBookingEmailFrom();
+  const subjectPrefix = isTestEnvironment() ? '[TEST] ' : '';
+  const appBaseUrl = (
+    process.env.NEXT_PUBLIC_APP_URL ||
+    (isTestEnvironment()
+      ? 'https://kheadspa-giftcard-staging.web.app'
+      : 'https://gift.kheadspawellness.com')
+  ).replace(/\/+$/, '');
+  const bookUrl = `${appBaseUrl}/book`;
+
+  const safeName = escapeEmailHtml(booking.customerName || 'Guest');
+  const safeCode = escapeEmailHtml(booking.bookingCode);
+  const safeBranchName = escapeEmailHtml(branch ? branch.nameEn : booking.branchId);
+
+  try {
+    const res = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${resendKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        from: fromEmail,
+        to: [toEmail],
+        subject: `${subjectPrefix}[K-headspa & wellness] Appointment Canceled (${booking.bookingCode})`,
+        html: `<div style="font-family:sans-serif;padding:24px;color:#061910;max-width:600px;line-height:1.6;">
+          <h2 style="margin-top:0;">Appointment Canceled</h2>
+          <p>Hello ${safeName}, your appointment has been canceled.</p>
+          <ul>
+            <li><strong>Booking Code:</strong> ${safeCode}</li>
+            <li><strong>Studio:</strong> ${safeBranchName}</li>
+            <li><strong>Original Date &amp; Time:</strong> ${escapeEmailHtml(booking.dateKey)} at ${formatMinutesLabel(booking.startMin)} (ET)</li>
+          </ul>
+          <p style="margin:20px 0;">
+            <a href="${bookUrl}" style="display:inline-block;padding:10px 18px;background:#061910;color:#ffffff;text-decoration:none;border-radius:8px;font-weight:bold;">Book a New Appointment</a>
+          </p>
+        </div>`,
+      }),
+    });
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      const errorMsg = `Resend API error (${res.status}): ${errText || res.statusText}`;
+      console.error('[Booking Email] Cancellation email failed:', errorMsg);
+      return { sent: false, error: errorMsg };
+    }
+    return { sent: true };
+  } catch (err: unknown) {
+    const errorMsg = getErrorMessage(err, 'Failed to dispatch booking cancellation email');
+    console.error('[Booking Email] Cancellation email exception:', errorMsg);
+    return { sent: false, error: errorMsg };
+  }
 }
 
 export async function sendBookingConfirmationSms(

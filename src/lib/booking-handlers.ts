@@ -17,7 +17,9 @@ import {
   deleteRoomBlock,
   getAdminBookingsForDate,
   getAvailabilityForDate,
+  getBookingById,
   lookupBookingByCode,
+  sendBookingCancellationEmail,
   sendBookingConfirmationEmail,
   sendBookingConfirmationSms,
   sendBookingCancellationSms,
@@ -478,11 +480,26 @@ export async function handleConfirmBooking(
       }).catch(() => {});
     }
 
+    let notifications: {
+      email: { sent: boolean; skipped?: boolean; reason?: string; error?: string };
+      sms: { sent: boolean; skipped?: boolean; reason?: string; error?: string };
+    } | null = null;
+
     if (!deduplicated) {
-      await Promise.allSettled([
+      const [emailSettled, smsSettled] = await Promise.allSettled([
         sendBookingConfirmationEmail(booking),
         sendBookingConfirmationSms(booking),
       ]);
+      notifications = {
+        email:
+          emailSettled.status === 'fulfilled'
+            ? emailSettled.value
+            : { sent: false, error: getErrorMessage(emailSettled.reason, 'Email dispatch failed') },
+        sms:
+          smsSettled.status === 'fulfilled'
+            ? smsSettled.value
+            : { sent: false, error: getErrorMessage(smsSettled.reason, 'SMS dispatch failed') },
+      };
     }
 
     return {
@@ -491,6 +508,7 @@ export async function handleConfirmBooking(
         ok: true,
         deduplicated,
         booking: sanitizeBookingForCustomer(booking),
+        ...(notifications ? { notifications } : {}),
       },
     };
   } catch (err) {
@@ -542,7 +560,10 @@ export async function handleCancelBookingCustomer(payload: {
       reason: payload.reason,
       byAdmin: false,
     });
-    sendBookingCancellationSms(updated).catch(() => {});
+    await Promise.allSettled([
+      sendBookingCancellationEmail(updated),
+      sendBookingCancellationSms(updated),
+    ]);
     return { status: 200, body: { ok: true, booking: sanitizeBookingForCustomer(updated) } };
   } catch (err) {
     return { status: 400, body: { error: getErrorMessage(err, '예약 취소 실패') } };
@@ -635,6 +656,28 @@ export async function handleAdminBookings(params: {
           notes: String(body.notes || 'Staff manual booking'),
         });
         return { status: 200, body: { ok: true, booking } };
+      }
+
+      if (body.type === 'resend_confirmation_email') {
+        const bookingId = String(body.bookingId || '').trim();
+        if (!bookingId) {
+          return { status: 400, body: { error: 'bookingId가 필요합니다.' } };
+        }
+        const booking = await getBookingById(bookingId);
+        if (!booking) {
+          return { status: 404, body: { error: '일치하는 예약을 찾을 수 없습니다.' } };
+        }
+        const emailResult = await sendBookingConfirmationEmail(booking);
+        return {
+          status: emailResult.sent ? 200 : 502,
+          body: {
+            ok: emailResult.sent,
+            bookingId: booking.id,
+            bookingCode: booking.bookingCode,
+            customerEmail: booking.customerEmail,
+            email: emailResult,
+          },
+        };
       }
       return { status: 400, body: { error: '지원하지 않는 POST type입니다.' } };
     }

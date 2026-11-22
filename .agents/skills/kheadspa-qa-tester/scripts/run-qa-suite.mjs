@@ -728,6 +728,92 @@ async function runTests() {
     }
   });
 
+  await test('QA-50', 'Booking email uses EMAIL_FROM (never onboarding@resend.dev) and handles missing Resend key non-fatally', async () => {
+    const prevEmailFrom = process.env.EMAIL_FROM;
+    const prevResendFrom = process.env.RESEND_FROM_EMAIL;
+    const prevResendKey = process.env.RESEND_API_KEY;
+    try {
+      delete process.env.EMAIL_FROM;
+      delete process.env.RESEND_FROM_EMAIL;
+      assert.strictEqual(
+        mod.getBookingEmailFrom(),
+        'K-headspa & wellness <noreply@kheadspawellness.com>'
+      );
+
+      process.env.EMAIL_FROM = 'K-headspa & wellness [TEST] <noreply@kheadspawellness.com>';
+      assert.strictEqual(
+        mod.getBookingEmailFrom(),
+        'K-headspa & wellness [TEST] <noreply@kheadspawellness.com>'
+      );
+
+      process.env.RESEND_API_KEY = '';
+      const sampleBooking = {
+        id: 'bk_test_email',
+        bookingCode: 'TEST-BK-EMAIL1',
+        env: 'staging',
+        branchId: 'fort-lee',
+        roomId: 'fl-r1',
+        roomName: 'Room 1',
+        dateKey: '2026-11-27',
+        startMin: 570,
+        durationMin: 80,
+        bufferMin: 15,
+        occupiedEndMin: 665,
+        status: 'CONFIRMED',
+        items: [
+          {
+            serviceId: 'service-deep-stillness',
+            nameEn: 'K Head Spa — The Deep Stillness',
+            nameKo: 'K 헤드스파 — 딥 스틸니스 드라이 (80분)',
+            durationMin: 80,
+            originalPriceCents: 18000,
+            priceCents: 15300,
+            isAddon: false,
+          },
+        ],
+        blowoutAddonOption: 'none',
+        blowoutPriceCents: 0,
+        originalSubtotalCents: 18000,
+        discountCents: 2700,
+        subtotalCents: 15300,
+        giftCardAppliedCents: 0,
+        totalChargedCents: 0,
+        paymentMethod: 'card_on_file',
+        paymentStatus: 'card_on_file',
+        customerName: 'Test Guest',
+        customerEmail: 'delivered@resend.dev',
+        customerPhone: '+15515550100',
+        emailVerified: true,
+        intake: {
+          formVersion: 'v2-10q',
+          answers: {},
+          consentElectronic: true,
+          signatureDataUrl: 'data:image/png;base64,TEST',
+          signedAtIso: '2026-11-22T00:00:00.000Z',
+        },
+        idempotencyKey: 'idem_test_email',
+        policyAcceptedAtIso: '2026-11-22T00:00:00.000Z',
+        createdAt: '2026-11-22T00:00:00.000Z',
+        updatedAt: '2026-11-22T00:00:00.000Z',
+      };
+
+      const confRes = await mod.sendBookingConfirmationEmail(sampleBooking);
+      assert.strictEqual(confRes.sent, false);
+      assert.strictEqual(confRes.skipped, true);
+
+      const cancelRes = await mod.sendBookingCancellationEmail(sampleBooking);
+      assert.strictEqual(cancelRes.sent, false);
+      assert.strictEqual(cancelRes.skipped, true);
+    } finally {
+      if (prevEmailFrom === undefined) delete process.env.EMAIL_FROM;
+      else process.env.EMAIL_FROM = prevEmailFrom;
+      if (prevResendFrom === undefined) delete process.env.RESEND_FROM_EMAIL;
+      else process.env.RESEND_FROM_EMAIL = prevResendFrom;
+      if (prevResendKey === undefined) delete process.env.RESEND_API_KEY;
+      else process.env.RESEND_API_KEY = prevResendKey;
+    }
+  });
+
   process.stdout.write(JSON.stringify(results));
 }
 
@@ -1596,6 +1682,35 @@ function runStaticChecks(invariants) {
           !terminalSrc.includes('signInWithGoogleForBooking') ||
           !terminalSrc.includes('isAllowedAdminEmail')) {
         throw new Error('StaffTerminal.tsx must display kheadspawellness@gmail.com and support manager Google verification');
+      }
+    }
+  );
+
+  // QA-51: Booking Email Sender Parity, Staging Dispatch, Cancellation Email & Admin Resend
+  check(
+    'QA-51',
+    'Booking emails use EMAIL_FROM, work in both staging and production, send cancellation emails, and support admin resend',
+    () => {
+      const engineSrc = readText('src/lib/booking-engine.ts');
+      const handlersSrc = readText('src/lib/booking-handlers.ts');
+
+      if (engineSrc.includes('onboarding@resend.dev')) {
+        throw new Error('booking-engine.ts must not fall back to unverified onboarding@resend.dev');
+      }
+      if (!engineSrc.includes('getBookingEmailFrom') || !engineSrc.includes('process.env.EMAIL_FROM')) {
+        throw new Error('booking-engine.ts must use getBookingEmailFrom() reading process.env.EMAIL_FROM');
+      }
+      if (!engineSrc.includes('export async function sendBookingCancellationEmail') ||
+          !engineSrc.includes('export async function getBookingById')) {
+        throw new Error('booking-engine.ts must export sendBookingCancellationEmail and getBookingById');
+      }
+      if (/if\s*\([^)]*isTestEnvironment\(\)\s*\)\s*\{\s*return/.test(engineSrc) ||
+          /hasRealResend\s*&&\s*!isTestEnvironment\(\)/.test(engineSrc)) {
+        throw new Error('booking-engine.ts must not skip booking OTP/confirmation emails in staging when RESEND_API_KEY is configured');
+      }
+      if (!handlersSrc.includes('sendBookingCancellationEmail') ||
+          !handlersSrc.includes('resend_confirmation_email')) {
+        throw new Error('booking-handlers.ts must send cancellation emails and handle admin resend_confirmation_email');
       }
     }
   );
