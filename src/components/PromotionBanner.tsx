@@ -48,12 +48,14 @@ export default function PromotionBanner({ onScrollToBuy, lang }: PromotionBanner
           </span>
           <p className="font-medium text-[#fef1e9] text-center md:text-left leading-snug min-w-0">
             <strong className="text-[#ffdea5] font-semibold block">
-              Thanksgiving Special · 20% OFF Gift Card + 15% OFF Service + Free $100 Glow Facial (Book by Nov 30)
+              {lang === 'ko'
+                ? '추수감사절 스페셜 · $160 결제하고 $330 스파 케어 혜택 (11/30까지)'
+                : 'Thanksgiving Special · Pay $160, Get $330 in Spa Care (Through Nov 30)'}
             </strong>
             <span className="block text-[11px] leading-snug text-[#d1e8d9]/85 mt-0.5">
               {lang === 'ko'
-                ? '(기프트카드 20% 할인 · 11/30 예약 시 시술 15% 할인 + $100 Glow Facial 무료 증정 · $136로 $300 스파 가치 · 유효기간 무제한)'
-                : '(Get $300 in Spa Value for $136 · All gift cards 20% off · Book by Nov 30 for 15% off service + free $100 Glow Facial · Never Expires)'}
+                ? '(기프트카드 전액 20% 할인 · 11/30까지 예약 시 시술 15% 할인 + $100 Glow Facial 무료 증정 · 유효기간 무제한)'
+                : '(All Gift Cards 20% Off · Book by Nov 30 for 15% Off Service + Free $100 Glow Facial · Never Expires)'}
             </span>
           </p>
         </div>

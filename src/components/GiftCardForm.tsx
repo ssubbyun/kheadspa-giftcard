@@ -724,7 +724,7 @@ export default function GiftCardForm({
             {discountRate > 0 && (
               <span className="text-[11px] font-bold uppercase tracking-[0.12em] text-[#775a19]">
                 {lang === 'ko'
-                  ? `${discountRate}% 기프트카드 할인 + 시술 15% 할인 + $100 페이셜 무료`
+                  ? `기프트카드 ${discountRate}% 할인 + 시술 15% 할인 + $100 페이셜 무료`
                   : `${discountRate}% OFF GIFT CARD + 15% OFF SERVICE + FREE $100 FACIAL`}
               </span>
             )}
@@ -742,8 +742,8 @@ export default function GiftCardForm({
                 </span>
                 <p className="text-[11px] text-[#424844] mt-0.5">
                   {lang === 'ko'
-                    ? '기프트카드 20% 할인 구매 + 11월 30일까지 예약 시 시술 15% 할인 & $100 Glow Facial 무료 증정 ($136로 $300 스파 가치)'
-                    : 'Buy Gift Card 20% Off + Book by Nov 30 for 15% Off Service & Free $100 Glow Facial (Get $300 Spa Value for $136)'}
+                    ? '$200 기프트카드를 $160에 구매 + 11/30까지 예약 시 시술 15% 할인 & $100 Glow Facial 무료 증정 ($330 상당 혜택)'
+                    : 'Buy a $200 Gift Card for $160 + Book by Nov 30 for 15% Off Service & Free $100 Glow Facial ($330 Total Value)'}
                 </p>
               </div>
             </div>
@@ -1280,26 +1280,32 @@ export default function GiftCardForm({
           </div>
 
           <div className="space-y-2 text-xs">
-            <div className="flex justify-between text-[#424844]">
-              <span>{lang === 'ko' ? '기프트 카드 충전 액면가' : 'Card Stored Value'}</span>
-              <span className="font-semibold text-[#061910]">${formatUsd(currentFaceValue)}</span>
+            <div className="flex items-start justify-between gap-3 text-[#424844]">
+              <span className="min-w-0">{lang === 'ko' ? '기프트 카드 충전 액면가' : 'Card Stored Value'}</span>
+              <span className="font-semibold text-[#061910] shrink-0 whitespace-nowrap tabular-nums">
+                ${formatUsd(currentFaceValue)}
+              </span>
             </div>
 
             {discountRate > 0 && (
-              <div className="flex justify-between text-[#775a19] font-semibold">
-                <span className="flex items-center gap-1">
-                  <Sparkles className="w-3.5 h-3.5" />
-                  {lang === 'ko'
-                    ? `땡스기빙 스페셜 프로모션 (${discountRate}% 할인 · 11월 30일까지)`
-                    : `Thanksgiving Special (${discountRate}% OFF · Through Nov 30)`}
+              <div className="flex items-start justify-between gap-3 text-[#775a19] font-semibold">
+                <span className="flex items-start gap-1.5 min-w-0 flex-1 leading-snug">
+                  <Sparkles className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                  <span className="min-w-0 break-words">
+                    {lang === 'ko'
+                      ? `땡스기빙 스페셜 프로모션 (${discountRate}% 할인 · 11월 30일까지)`
+                      : `Thanksgiving Special (${discountRate}% OFF · Through Nov 30)`}
+                  </span>
                 </span>
-                <span>-${formatUsd(discountAmount)}</span>
+                <span className="shrink-0 whitespace-nowrap tabular-nums">-${formatUsd(discountAmount)}</span>
               </div>
             )}
 
-            <div className="flex justify-between text-[#424844]">
-              <span>{lang === 'ko' ? '이메일 디지털 바코드 · QR 바우처 발급' : 'Email Digital Barcode & QR Pass'}</span>
-              <span className="font-medium text-[#1b2e24]">
+            <div className="flex items-start justify-between gap-3 text-[#424844]">
+              <span className="min-w-0">
+                {lang === 'ko' ? '이메일 디지털 바코드 · QR 바우처 발급' : 'Email Digital Barcode & QR Pass'}
+              </span>
+              <span className="font-medium text-[#1b2e24] shrink-0 whitespace-nowrap">
                 {lang === 'ko' ? '무료 ($0.00)' : 'Complimentary'}
               </span>
             </div>
