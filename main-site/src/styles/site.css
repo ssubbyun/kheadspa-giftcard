@@ -47,3 +47,46 @@ html{scroll-padding-top:calc(var(--k-measured-chrome-offset,var(--k-sys-layout-h
 .cs-not-found-studio-link:hover,.cs-not-found-studio-link:focus-visible{border-color:var(--md-sys-color-primary)}
 .cs-not-found-studio-link strong{font-size:var(--md-sys-typescale-title-small-font-size)}
 .cs-not-found-studio-link span{font-size:var(--md-sys-typescale-body-small-font-size);color:var(--md-sys-color-on-surface-variant)}
+
+/* Mobile top header Gift Card CTA button (<= 980px only; hidden on desktop > 980px via .cs-mobile-nav) */
+.cs-mobile-gift-card-button{display:inline-flex;align-items:center;justify-content:center;min-height:var(--k-ref-dim-44px);min-width:var(--k-ref-dim-44px);padding:0;text-decoration:none;flex:none;border-radius:var(--md-sys-shape-corner-small);transition:var(--k-sys-motion-interactive-control)}
+.cs-mobile-gift-card-pill{display:inline-flex;align-items:center;justify-content:center;min-height:34px;padding:0 14px;border:var(--k-ref-dim-1px) solid var(--md-sys-color-primary);border-radius:var(--md-sys-shape-corner-extra-small);background:var(--md-sys-color-primary);color:var(--md-sys-color-on-primary);font-family:var(--k-sys-font-family-ui);font-size:var(--md-sys-typescale-label-medium-font-size);font-weight:var(--k-ref-num-600);line-height:1;letter-spacing:0.02em;white-space:nowrap;transition:var(--k-sys-motion-interactive-control)}
+.cs-mobile-gift-card-button:hover .cs-mobile-gift-card-pill,.cs-mobile-gift-card-button:focus-visible .cs-mobile-gift-card-pill{background:var(--k-sys-color-primary-hover);border-color:var(--k-sys-color-primary-hover);color:var(--md-sys-color-on-primary)}
+.cs-mobile-gift-card-button:active{transform:var(--k-sys-state-button-press-transform)}
+
+@media (max-width:980px){
+  .cs-header{gap:var(--k-sys-space-2)}
+  .cs-header .cs-wordmark{min-width:0;max-width:100%}
+  .cs-mobile-nav{display:inline-flex;align-items:center;justify-content:flex-end;gap:var(--k-sys-space-2);flex-shrink:0}
+}
+
+@media (max-width:700px){
+  .cs-mobile-nav{display:inline-flex;align-items:center;justify-content:flex-end;gap:6px}
+  .cs-header .cs-wordmark{gap:var(--k-sys-space-2)}
+  .cs-mobile-nav-trigger{width:var(--k-ref-dim-44px);height:var(--k-ref-dim-44px);flex:none}
+}
+
+@media (max-width:430px){
+  .cs-header{padding-inline:var(--k-sys-space-4);gap:var(--k-sys-space-2)}
+  .cs-header .cs-wordmark-symbol{width:30px;height:28px}
+  .cs-header .cs-wordmark-type{font-size:0.72rem;letter-spacing:0.04em}
+  .cs-mobile-gift-card-pill{min-height:34px;padding:0 12px;font-size:0.78rem}
+}
+
+@media (max-width:375px){
+  .cs-header{padding-inline:var(--k-sys-space-3);gap:6px}
+  .cs-header .cs-wordmark{gap:6px}
+  .cs-header .cs-wordmark-symbol{width:26px;height:24px}
+  .cs-header .cs-wordmark-type{font-size:0.67rem;letter-spacing:0.02em}
+  .cs-mobile-nav{gap:4px}
+  .cs-mobile-gift-card-pill{min-height:32px;padding:0 11px;font-size:0.74rem;letter-spacing:0.01em}
+}
+
+@media (max-width:340px){
+  .cs-header{padding-inline:10px;gap:4px}
+  .cs-header .cs-wordmark{gap:5px}
+  .cs-header .cs-wordmark-symbol{width:22px;height:20px}
+  .cs-header .cs-wordmark-type{font-size:0.62rem;letter-spacing:0.01em}
+  .cs-mobile-nav{gap:2px}
+  .cs-mobile-gift-card-pill{min-height:32px;padding:0 10px;font-size:0.72rem;letter-spacing:0}
+}

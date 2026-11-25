@@ -28,6 +28,15 @@ export default function NotFoundPage() {
             KO
           </a>
         </div>
+        <div className="cs-mobile-nav">
+          <a
+            className="cs-mobile-gift-card-button"
+            href={GIFT_CARD_URL}
+            lang="en"
+          >
+            <span className="cs-mobile-gift-card-pill">Gift Card</span>
+          </a>
+        </div>
       </header>
 
       <main className="cs-not-found-main">

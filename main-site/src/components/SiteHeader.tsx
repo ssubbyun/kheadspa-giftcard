@@ -200,6 +200,14 @@ export default function SiteHeader({
         </div>
 
         <div className="cs-mobile-nav">
+          <a
+            className="cs-mobile-gift-card-button"
+            href={GIFT_CARD_URL}
+            lang="en"
+          >
+            <span className="cs-mobile-gift-card-pill">Gift Card</span>
+          </a>
+
           <button
             className="cs-mobile-nav-trigger"
             type="button"
