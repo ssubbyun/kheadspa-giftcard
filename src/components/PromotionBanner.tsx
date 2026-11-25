@@ -39,29 +39,27 @@ export default function PromotionBanner({ onScrollToBuy, lang }: PromotionBanner
 
   return (
     <div className="bg-[#1b2e24] text-[#fff8f5] border-b border-[#c5a059]/25 shadow-[0_2px_12px_rgba(6,25,16,0.12)]">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 py-2.5 flex flex-col md:flex-row items-center justify-between gap-2.5 text-xs">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 py-2 sm:py-2.5 flex flex-col md:flex-row items-center justify-between gap-2 md:gap-4 text-xs">
         {/* 프로모션 타이틀 & 샴페인 골드 배지 */}
-        <div className="flex items-center gap-2.5 flex-wrap justify-center md:justify-start">
-          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-semibold tracking-[0.14em] uppercase bg-[#ffdea5]/15 text-[#ffdea5] border border-[#e9c176]/35">
+        <div className="flex flex-col md:flex-row items-center md:items-start gap-1.5 md:gap-2.5 justify-center md:justify-start min-w-0 flex-1">
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-semibold tracking-[0.14em] uppercase bg-[#ffdea5]/15 text-[#ffdea5] border border-[#e9c176]/35 shrink-0 md:mt-0.5">
             <Sparkles className="w-3 h-3 text-[#e9c176] animate-spin" style={{ animationDuration: '6s' }} />
             {lang === 'ko' ? '추수감사절 스페셜' : 'THANKSGIVING SPECIAL'}
           </span>
-          <p className="font-medium text-[#fef1e9]">
-            <strong className="text-[#ffdea5] font-semibold">
-              {lang === 'ko'
-                ? 'Thanksgiving Special · 20% OFF + Free Korean Aroma Glow Facial ($200+) · Through Nov 30'
-                : 'Thanksgiving Special · 20% OFF + Free Korean Aroma Glow Facial ($200+) · Through Nov 30'}
+          <p className="font-medium text-[#fef1e9] text-center md:text-left leading-snug min-w-0">
+            <strong className="text-[#ffdea5] font-semibold block">
+              Thanksgiving Special · 20% OFF Gift Card + 15% OFF Service + Free $100 Glow Facial (Book by Nov 30)
             </strong>
-            <span className="text-[#d1e8d9]/80 ml-2 hidden lg:inline">
+            <span className="block text-[11px] leading-snug text-[#d1e8d9]/85 mt-0.5">
               {lang === 'ko'
-                ? '(전 금액 20% 특별 할인 · $200 이상 무료 페이셜 증정 · 유효기간 무제한)'
-                : '(All amounts 20% off · Free Korean Aroma Glow Facial with $200+ · Never Expires)'}
+                ? '(기프트카드 20% 할인 · 11/30 예약 시 시술 15% 할인 + $100 Glow Facial 무료 증정 · $136로 $300 스파 가치 · 유효기간 무제한)'
+                : '(Get $300 in Spa Value for $136 · All gift cards 20% off · Book by Nov 30 for 15% off service + free $100 Glow Facial · Never Expires)'}
             </span>
           </p>
         </div>
 
         {/* 카운트다운 타이머 & CTA 버튼 */}
-        <div className="flex items-center gap-2.5">
+        <div className="flex items-center gap-2.5 shrink-0">
           <div className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#061910]/65 border border-[#c5a059]/25 text-[#d1e8d9] text-[11px] font-mono">
             <Clock className="w-3 h-3 text-[#e9c176]" />
             <span className="text-[#b6ccbd] font-sans text-[10px] uppercase tracking-wider hidden sm:inline">

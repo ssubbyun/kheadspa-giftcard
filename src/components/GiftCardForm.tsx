@@ -723,7 +723,9 @@ export default function GiftCardForm({
             </div>
             {discountRate > 0 && (
               <span className="text-[11px] font-bold uppercase tracking-[0.12em] text-[#775a19]">
-                {discountRate}% {lang === 'ko' ? '할인 + $200 이상 무료 Add-On' : 'Holiday Savings + Free Add-On ($200+)'}
+                {lang === 'ko'
+                  ? `${discountRate}% 기프트카드 할인 + 시술 15% 할인 + $100 페이셜 무료`
+                  : `${discountRate}% OFF GIFT CARD + 15% OFF SERVICE + FREE $100 FACIAL`}
               </span>
             )}
           </div>
@@ -740,8 +742,8 @@ export default function GiftCardForm({
                 </span>
                 <p className="text-[11px] text-[#424844] mt-0.5">
                   {lang === 'ko'
-                    ? '전 금액 20% 특별 할인 + $200 이상 구매 시 Korean Aroma Glow Facial Add-On 무료 증정'
-                    : '20% OFF All Amounts + Free Korean Aroma Glow Facial Add-On ($200+)'}
+                    ? '기프트카드 20% 할인 구매 + 11월 30일까지 예약 시 시술 15% 할인 & $100 Glow Facial 무료 증정 ($136로 $300 스파 가치)'
+                    : 'Buy Gift Card 20% Off + Book by Nov 30 for 15% Off Service & Free $100 Glow Facial (Get $300 Spa Value for $136)'}
                 </p>
               </div>
             </div>
@@ -803,14 +805,7 @@ export default function GiftCardForm({
                   </div>
 
                   <div className="pt-2 border-t border-[#c2c8c2]/40 flex items-center justify-between text-[11px] text-[#424844]">
-                    <span>
-                      {lang === 'ko' ? preset.tagKo : preset.tagEn}
-                      {val >= 200 && (
-                        <span className="ml-1 text-[#775a19] font-bold">
-                          {lang === 'ko' ? '· 무료 페이셜 증정' : '· + Free Facial'}
-                        </span>
-                      )}
-                    </span>
+                    <span>{lang === 'ko' ? preset.tagKo : preset.tagEn}</span>
                     {isSelected && <Check className="w-3.5 h-3.5 text-[#775a19] shrink-0" />}
                   </div>
                 </button>
@@ -1299,22 +1294,6 @@ export default function GiftCardForm({
                     : `Thanksgiving Special (${discountRate}% OFF · Through Nov 30)`}
                 </span>
                 <span>-${formatUsd(discountAmount)}</span>
-              </div>
-            )}
-
-            {currentFaceValue >= 200 && (
-              <div className="flex justify-between items-center p-2 rounded-xl bg-[#fff8f5] border border-[#e5c9a8] text-[#775a19] font-semibold">
-                <span className="flex items-center gap-1.5">
-                  <Sparkles className="w-3.5 h-3.5 text-[#e9c176] shrink-0" />
-                  <span>
-                    {lang === 'ko'
-                      ? '스페셜 특전: 무료 Korean Aroma Glow Facial Add-On'
-                      : 'Special Gift: Free Korean Aroma Glow Facial ($200+)'}
-                  </span>
-                </span>
-                <span className="font-bold text-[#1b2e24]">
-                  {lang === 'ko' ? '무료 증정 ($0.00)' : 'FREE ($0.00)'}
-                </span>
               </div>
             )}
 
