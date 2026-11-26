@@ -1,11 +1,11 @@
 import { DeliveryStatus, GiftCard } from '@/types/gift-card';
 import { getCardDesign } from './card-designs';
 import {
-  generateCode128DataUrl,
   getErrorMessage,
   isTestEnvironment,
   normalizeUsPhone,
 } from './barcode';
+import { generateCode128PngBuffer } from './barcode-png';
 import {
   getAppBaseUrl,
   getTodayEstDateString,
@@ -17,11 +17,26 @@ import { getAbsoluteBookingUrl } from './booking-config';
 
 export { getTodayEstDateString, isFutureScheduledDate };
 
+export interface ResendEmailAttachment {
+  filename: string;
+  content: string; // base64 encoded binary
+  content_type: string;
+  content_id?: string;
+}
+
+export interface RecipientEmailPayload {
+  html: string;
+  attachments: ResendEmailAttachment[];
+}
+
 export interface ChannelDispatchResult {
   sent: boolean;
   skipped?: boolean;
   reason?: string;
   error?: string;
+  messageId?: string;
+  statusCode?: number;
+  retryable?: boolean;
 }
 
 export interface NotificationDispatchSummary {
@@ -30,6 +45,27 @@ export interface NotificationDispatchSummary {
   email: ChannelDispatchResult;
   sms: ChannelDispatchResult;
   buyerReceipt?: ChannelDispatchResult;
+}
+
+const EXTERNAL_DISPATCH_TIMEOUT_MS = 8000;
+const BARCODE_CONTENT_ID = 'giftcard-barcode';
+const QR_CONTENT_ID = 'giftcard-qr';
+
+function sanitizeDispatchError(raw: string): string {
+  return (raw || '')
+    .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, 'Bearer [REDACTED]')
+    .replace(/re_[A-Za-z0-9_-]{8,}/g, '[REDACTED_RESEND_KEY]')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 300);
+}
+
+function extractPngBase64FromDataUrl(dataUrl?: string): string | null {
+  if (!dataUrl || typeof dataUrl !== 'string') return null;
+  const prefix = 'data:image/png;base64,';
+  if (!dataUrl.startsWith(prefix)) return null;
+  const b64 = dataUrl.slice(prefix.length).trim();
+  return b64.length > 0 ? b64 : null;
 }
 
 function getBookingUrl(): string {
@@ -82,18 +118,60 @@ function getTwilioCredentials(): {
   return { accountSid, authToken, fromNumber };
 }
 
-function buildRecipientEmailHtml(card: GiftCard): string {
+export function buildRecipientEmailPayload(card: GiftCard): RecipientEmailPayload {
   const design = getCardDesign(card.designId);
   const voucherUrl = getVoucherUrl(card.code);
   const bookingUrl = getBookingUrl();
   const appUrl = getAppBaseUrl();
-  const barcodeSrc = card.barcodeDataUrl || generateCode128DataUrl(card.code);
+  const attachments: ResendEmailAttachment[] = [];
+
+  let hasBarcodeCid = false;
+  let barcodeDisplayHeight = 74;
+  try {
+    const png = generateCode128PngBuffer(card.code, { height: 68, moduleWidth: 2, paddingY: 10 });
+    attachments.push({
+      filename: 'giftcard-barcode.png',
+      content: png.base64,
+      content_type: 'image/png',
+      content_id: BARCODE_CONTENT_ID,
+    });
+    hasBarcodeCid = true;
+    barcodeDisplayHeight = Math.max(50, Math.round((440 * png.height) / png.width));
+  } catch (err) {
+    console.warn(
+      '[GiftCard Email] Failed to generate Code128 PNG, falling back to text code:',
+      getErrorMessage(err, 'Unknown barcode PNG error')
+    );
+  }
+
+  let hasQrCid = false;
+  const qrPngBase64 = extractPngBase64FromDataUrl(card.qrCodeDataUrl);
+  if (qrPngBase64) {
+    attachments.push({
+      filename: 'giftcard-qr.png',
+      content: qrPngBase64,
+      content_type: 'image/png',
+      content_id: QR_CONTENT_ID,
+    });
+    hasQrCid = true;
+  }
+
   const headline =
     card.recipientType === 'gift'
       ? `${escapeHtml(card.buyerName)} sent you a gift card`
       : 'Your K-headspa &amp; wellness Gift Card';
 
-  return `<!DOCTYPE html>
+  const barcodeBlockHtml = hasBarcodeCid
+    ? `<img src="cid:${BARCODE_CONTENT_ID}" alt="Gift card barcode ${escapeHtml(card.code)}" width="440" height="${barcodeDisplayHeight}" style="display:block;margin:0 auto;max-width:100%;height:auto;border-radius:6px;background:#FFFFFF;padding:6px;" />`
+    : '';
+
+  const qrBlockHtml = hasQrCid
+    ? `<div style="margin-top:12px;">
+          <img src="cid:${QR_CONTENT_ID}" alt="Gift card QR code" width="110" height="110" style="display:block;margin:0 auto;border-radius:8px;border:1px solid #E5E0D8;background:#FFFFFF;padding:4px;" />
+        </div>`
+    : '';
+
+  const html = `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
@@ -150,14 +228,11 @@ function buildRecipientEmailHtml(card: GiftCard): string {
         <div style="font-size:11px;text-transform:uppercase;letter-spacing:1.2px;color:#6E675F;font-weight:700;margin-bottom:10px;">
           Scan Barcode at Checkout
         </div>
-        <img src="${barcodeSrc}" alt="Gift card barcode ${escapeHtml(card.code)}" style="max-width:100%;height:auto;border-radius:6px;background:#FFFFFF;padding:6px;" />
-        ${
-          card.qrCodeDataUrl
-            ? `<div style="margin-top:12px;">
-          <img src="${card.qrCodeDataUrl}" alt="Gift card QR code" width="110" height="110" style="border-radius:8px;border:1px solid #E5E0D8;background:#FFFFFF;padding:4px;" />
-        </div>`
-            : ''
-        }
+        ${barcodeBlockHtml}
+        <div style="margin-top:10px;font-family:monospace;font-size:15px;font-weight:700;letter-spacing:1.5px;color:#1A1816;">
+          ${escapeHtml(card.code)}
+        </div>
+        ${qrBlockHtml}
       </div>
 
       <div style="margin-bottom:12px;">
@@ -182,6 +257,12 @@ function buildRecipientEmailHtml(card: GiftCard): string {
   </div>
 </body>
 </html>`;
+
+  return { html, attachments };
+}
+
+export function buildRecipientEmailHtml(card: GiftCard): string {
+  return buildRecipientEmailPayload(card).html;
 }
 
 function buildBuyerReceiptHtml(card: GiftCard, isScheduledFuture: boolean): string {
@@ -211,10 +292,11 @@ function buildBuyerReceiptHtml(card: GiftCard, isScheduledFuture: boolean): stri
 </html>`;
 }
 
-async function sendResendEmail(params: {
+export async function sendResendEmail(params: {
   to: string;
   subject: string;
   html: string;
+  attachments?: ResendEmailAttachment[];
 }): Promise<ChannelDispatchResult> {
   const apiKey = hasResendKey();
   if (!apiKey) {
@@ -225,6 +307,16 @@ async function sendResendEmail(params: {
     (process.env.EMAIL_FROM || '').trim() ||
     'K-headspa & wellness <noreply@kheadspawellness.com>';
 
+  const requestBody: Record<string, unknown> = {
+    from,
+    to: [params.to],
+    subject: params.subject,
+    html: params.html,
+  };
+  if (params.attachments && params.attachments.length > 0) {
+    requestBody.attachments = params.attachments;
+  }
+
   try {
     const res = await fetch('https://api.resend.com/emails', {
       method: 'POST',
@@ -232,22 +324,38 @@ async function sendResendEmail(params: {
         Authorization: `Bearer ${apiKey}`,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({
-        from,
-        to: [params.to],
-        subject: params.subject,
-        html: params.html,
-      }),
+      body: JSON.stringify(requestBody),
+      signal: AbortSignal.timeout(EXTERNAL_DISPATCH_TIMEOUT_MS),
     });
 
     if (!res.ok) {
-      const errText = await res.text();
-      return { sent: false, error: `Resend API ${res.status}: ${errText}` };
+      const rawErrText = await res.text().catch(() => '');
+      const safeErrText = sanitizeDispatchError(rawErrText || res.statusText || 'Unknown error');
+      const errorMsg = `Resend API ${res.status}: ${safeErrText}`;
+      console.error('[GiftCard Email] Resend API error:', res.status, safeErrText);
+      return {
+        sent: false,
+        statusCode: res.status,
+        retryable: res.status >= 500 || res.status === 429,
+        error: errorMsg,
+      };
     }
 
-    return { sent: true };
+    const resData = (await res.json().catch(() => ({}))) as { id?: string };
+    const messageId = typeof resData?.id === 'string' && resData.id.trim() ? resData.id.trim() : undefined;
+    return {
+      sent: true,
+      statusCode: res.status,
+      ...(messageId ? { messageId } : {}),
+    };
   } catch (err: unknown) {
-    return { sent: false, error: getErrorMessage(err, 'Resend request failed') };
+    const safeErr = sanitizeDispatchError(getErrorMessage(err, 'Resend request failed'));
+    console.error('[GiftCard Email] Resend request error:', safeErr);
+    return {
+      sent: false,
+      retryable: true,
+      error: safeErr,
+    };
   }
 }
 
@@ -282,6 +390,7 @@ export async function sendTwilioSms(params: {
           'Content-Type': 'application/x-www-form-urlencoded',
         },
         body: form.toString(),
+        signal: AbortSignal.timeout(EXTERNAL_DISPATCH_TIMEOUT_MS),
       }
     );
 
@@ -298,28 +407,40 @@ export async function sendTwilioSms(params: {
       } catch {
         // use rawText
       }
-      const safeError = errorCode
-        ? `Twilio API error ${errorCode}: ${parsedMessage}`
-        : `Twilio API ${res.status}: ${parsedMessage}`;
+      const safeError = sanitizeDispatchError(
+        errorCode
+          ? `Twilio API error ${errorCode}: ${parsedMessage}`
+          : `Twilio API ${res.status}: ${parsedMessage}`
+      );
       console.warn(`[Twilio SMS] Non-fatal dispatch warning (${res.status}): ${safeError}`);
-      return { sent: false, error: safeError };
+      return {
+        sent: false,
+        statusCode: res.status,
+        retryable: res.status >= 500 || res.status === 429,
+        error: safeError,
+      };
     }
 
     const resData = (await res.json().catch(() => ({}))) as {
       sid?: string;
       status?: string;
     };
-    return { sent: true, reason: resData.sid || resData.status || 'sent' };
+    return {
+      sent: true,
+      statusCode: res.status,
+      reason: resData.sid || resData.status || 'sent',
+      ...(resData.sid ? { messageId: resData.sid } : {}),
+    };
   } catch (err: unknown) {
-    const errorMsg = getErrorMessage(err, 'Twilio request failed');
+    const errorMsg = sanitizeDispatchError(getErrorMessage(err, 'Twilio request failed'));
     console.warn('[Twilio SMS] Non-fatal request error:', errorMsg);
-    return { sent: false, error: errorMsg };
+    return { sent: false, retryable: true, error: errorMsg };
   }
 }
 
 export async function dispatchGiftCardNotifications(
   card: GiftCard,
-  opts?: { forceImmediate?: boolean }
+  opts?: { forceImmediate?: boolean; emailOnlyRetry?: boolean }
 ): Promise<NotificationDispatchSummary> {
   const isFuture = !opts?.forceImmediate && isFutureScheduledDate(card.scheduledDeliveryDate);
   const recipientEmail = (card.recipientEmail || card.buyerEmail || '').trim();
@@ -339,6 +460,8 @@ export async function dispatchGiftCardNotifications(
 
     await updateGiftCardDeliveryAsync(card.code, {
       deliveryStatus: 'PENDING_SCHEDULED',
+      notificationLockUntil: null,
+      ...(buyerReceipt?.messageId ? { buyerReceiptEmailId: buyerReceipt.messageId } : {}),
     });
 
     return {
@@ -350,23 +473,27 @@ export async function dispatchGiftCardNotifications(
     };
   }
 
-  // 즉시 발송 처리 (이메일 + SMS 동시 시도)
+  // 즉시 발송 처리 (이메일 CID PNG 첨부 + SMS 동시 시도; emailOnlyRetry 시 수령인 메일만 재시도)
   const recipientSubject =
     card.recipientType === 'gift'
       ? `${card.buyerName} sent you a $${card.initialBalance.toFixed(0)} K-headspa & wellness Gift Card`
       : `Your $${card.initialBalance.toFixed(0)} K-headspa & wellness Gift Card`;
 
-  const emailPromise = recipientEmail
-    ? sendResendEmail({
-        to: recipientEmail,
-        subject: `${subjectPrefix}${recipientSubject}`,
-        html: buildRecipientEmailHtml(card),
-      })
-    : Promise.resolve<ChannelDispatchResult>({
-        sent: false,
-        skipped: true,
-        reason: 'No recipient email',
-      });
+  const recipientEmailPayload = recipientEmail ? buildRecipientEmailPayload(card) : null;
+
+  const emailPromise =
+    recipientEmail && recipientEmailPayload
+      ? sendResendEmail({
+          to: recipientEmail,
+          subject: `${subjectPrefix}${recipientSubject}`,
+          html: recipientEmailPayload.html,
+          attachments: recipientEmailPayload.attachments,
+        })
+      : Promise.resolve<ChannelDispatchResult>({
+          sent: false,
+          skipped: true,
+          reason: 'No recipient email',
+        });
 
   const voucherUrl = getVoucherUrl(card.code);
   const smsBody =
@@ -374,12 +501,19 @@ export async function dispatchGiftCardNotifications(
       ? `${subjectPrefix}[K-headspa & wellness] ${card.buyerName} sent you a $${card.initialBalance.toFixed(2)} Gift Card! Code: ${card.code}. Show barcode at checkout or book a service: ${voucherUrl}`
       : `${subjectPrefix}[K-headspa & wellness] Your $${card.initialBalance.toFixed(2)} Gift Card is ready! Code: ${card.code}. Show barcode or book a service: ${voucherUrl}`;
 
-  const smsPromise = sendTwilioSms({
-    to: recipientPhone,
-    body: smsBody,
-  });
+  const smsPromise = opts?.emailOnlyRetry
+    ? Promise.resolve<ChannelDispatchResult>({
+        sent: false,
+        skipped: true,
+        reason: 'Email-only retry mode',
+      })
+    : sendTwilioSms({
+        to: recipientPhone,
+        body: smsBody,
+      });
 
   const buyerReceiptPromise =
+    !opts?.emailOnlyRetry &&
     card.recipientType === 'gift' &&
     card.buyerEmail &&
     card.buyerEmail.toLowerCase() !== recipientEmail.toLowerCase()
@@ -416,8 +550,28 @@ export async function dispatchGiftCardNotifications(
 
   await updateGiftCardDeliveryAsync(card.code, {
     deliveryStatus,
-    ...(emailRes.sent ? { emailSentAt: nowIso } : {}),
-    ...(smsRes.sent ? { smsSentAt: nowIso } : {}),
+    notificationLockUntil: null,
+    scheduledLockUntil: null,
+    ...(!emailRes.skipped ? { lastEmailAttemptAt: nowIso } : {}),
+    ...(emailRes.sent
+      ? {
+          emailSentAt: nowIso,
+          lastEmailError: null,
+          ...(emailRes.messageId ? { lastEmailId: emailRes.messageId } : {}),
+        }
+      : emailRes.error
+        ? { lastEmailError: sanitizeDispatchError(emailRes.error) }
+        : {}),
+    ...(buyerReceipt?.messageId ? { buyerReceiptEmailId: buyerReceipt.messageId } : {}),
+    ...(smsRes.sent
+      ? {
+          smsSentAt: nowIso,
+          lastSmsError: null,
+          ...(smsRes.messageId ? { lastSmsSid: smsRes.messageId } : {}),
+        }
+      : smsRes.error
+        ? { lastSmsError: sanitizeDispatchError(smsRes.error) }
+        : {}),
   });
 
   return {

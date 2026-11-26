@@ -239,6 +239,8 @@ export async function createStripePaymentIntent(params: {
     receipt_email: params.buyerEmail,
     automatic_payment_methods: { enabled: true },
     metadata: {
+      orderType: 'gift_card',
+      appEnv: getAppEnv(),
       faceValue: params.faceValue.toString(),
       chargedAmount: params.amountInDollars.toString(),
       ...params.metadata,
@@ -339,4 +341,61 @@ export async function verifySucceededPaymentIntent(params: {
   }
 
   return intent;
+}
+
+export function getStripeWebhookSecret(): string | null {
+  const secret = (process.env.STRIPE_WEBHOOK_SECRET || '').trim();
+  if (!secret || secret.includes('sample') || secret.includes('placeholder')) {
+    return null;
+  }
+  return secret;
+}
+
+/**
+ * Stripe Webhook 원문 바디(rawBody) 서명 및 실행 환경(livemode <-> APP_ENV) 일치를 검증합니다.
+ * 시크릿/서명 헤더/원문 바디는 절대 에러 메시지나 로그에 노출하지 않습니다.
+ */
+export function verifyStripeWebhookEvent(
+  rawBody: Buffer | string,
+  signatureHeader: string
+): Stripe.Event {
+  const webhookSecret = getStripeWebhookSecret();
+  if (!webhookSecret) {
+    throw new Error('Stripe webhook secret is not configured.');
+  }
+
+  const signature = (signatureHeader || '').trim();
+  if (!signature) {
+    throw new Error('Missing stripe-signature header.');
+  }
+
+  const isEmptyBody =
+    typeof rawBody === 'string'
+      ? rawBody.length === 0
+      : !Buffer.isBuffer(rawBody) || rawBody.length === 0;
+  if (isEmptyBody) {
+    throw new Error('Empty webhook request body.');
+  }
+
+  const event = Stripe.webhooks.constructEvent(rawBody, signature, webhookSecret);
+
+  const appEnv = getAppEnv();
+  if (appEnv === 'production' && !event.livemode) {
+    throw new Error('Webhook mode mismatch: production rejects test-mode Stripe events.');
+  }
+  if (appEnv === 'staging' && event.livemode) {
+    throw new Error('Webhook mode mismatch: staging rejects live-mode Stripe events.');
+  }
+
+  if (hasRealStripeSecretKey()) {
+    const isLiveKey = hasLiveStripeSecretKey();
+    if (isLiveKey && !event.livemode) {
+      throw new Error('Webhook mode mismatch: live Stripe key rejects test-mode events.');
+    }
+    if (!isLiveKey && event.livemode) {
+      throw new Error('Webhook mode mismatch: test Stripe key rejects live-mode events.');
+    }
+  }
+
+  return event;
 }

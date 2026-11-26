@@ -6,7 +6,7 @@ import {
   Transaction,
   QueryDocumentSnapshot,
 } from 'firebase-admin/firestore';
-import { GiftCard, GiftCardTransaction } from '@/types/gift-card';
+import { GiftCard, GiftCardIssuedVia, GiftCardTransaction, PendingGiftOrder } from '@/types/gift-card';
 import { getErrorMessage, isValidDollarCents } from './barcode';
 
 // Firebase Admin 모듈러 초기화
@@ -86,6 +86,7 @@ export async function issueGiftCardInFirebase(
       paymentIntentId: card.stripePaymentIntentId,
       giftCardCode: card.code,
       giftCardId: card.id,
+      issuedVia: card.issuedVia || 'client',
       createdAt: FieldValue.serverTimestamp(),
     });
 
@@ -101,6 +102,194 @@ export async function issueGiftCardInFirebase(
   });
 
   return card;
+}
+
+const DRAFT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const ISSUED_ORDER_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const NOTIFICATION_LOCK_MS = 30 * 1000;
+const SCHEDULED_LOCK_MS = 30 * 60 * 1000;
+
+// 1-B. 사전 주문 초안(pending_gift_orders/{paymentIntentId}) 저장
+export async function savePendingGiftOrderInFirebase(
+  order: PendingGiftOrder
+): Promise<PendingGiftOrder> {
+  if (!db) {
+    throw new Error('Firebase 데이터베이스가 연결되어 있지 않습니다.');
+  }
+
+  const orderRef = db.collection('pending_gift_orders').doc(order.paymentIntentId);
+  const expireAtDate = new Date(Date.now() + DRAFT_TTL_MS);
+
+  await orderRef.set({
+    ...order,
+    expireAt: expireAtDate,
+    updatedAtServer: FieldValue.serverTimestamp(),
+  });
+
+  return { ...order, expireAt: expireAtDate };
+}
+
+// 1-C. 사전 주문 초안 조회 (문서 ID 직접 조회 — 복합 인덱스 불필요)
+export async function getPendingGiftOrderFromFirebase(
+  paymentIntentId: string
+): Promise<PendingGiftOrder | null> {
+  if (!db) {
+    throw new Error('Firebase 데이터베이스가 연결되어 있지 않습니다.');
+  }
+  const cleanId = (paymentIntentId || '').trim();
+  if (!cleanId) return null;
+
+  const snap = await db.collection('pending_gift_orders').doc(cleanId).get();
+  if (!snap.exists) return null;
+  return snap.data() as PendingGiftOrder;
+}
+
+// 1-C2. processed_payment_intents/{pi} 문서 ID 직접 조회
+export async function getProcessedPaymentIntentCodeFromFirebase(
+  paymentIntentId: string
+): Promise<string | null> {
+  if (!db) {
+    throw new Error('Firebase 데이터베이스가 연결되어 있지 않습니다.');
+  }
+  const cleanId = (paymentIntentId || '').trim();
+  if (!cleanId) return null;
+
+  const snap = await db.collection('processed_payment_intents').doc(cleanId).get();
+  if (!snap.exists) return null;
+  const data = snap.data() as { giftCardCode?: string } | undefined;
+  return data?.giftCardCode || null;
+}
+
+// 1-D. 클라이언트/Webhook 공유 원자적 멱등 발급 트랜잭션
+// processed_payment_intents/{pi}가 이미 존재하면 신규 발급 없이 기존 카드를 반환합니다.
+export async function issueGiftCardIdempotentInFirebase(
+  card: GiftCard,
+  initialTx: GiftCardTransaction
+): Promise<{ card: GiftCard; created: boolean }> {
+  if (!db) {
+    throw new Error('Firebase 데이터베이스가 연결되어 있지 않습니다.');
+  }
+
+  if (!card.stripePaymentIntentId) {
+    throw new Error('유효한 Stripe PaymentIntent ID가 누락되었습니다.');
+  }
+
+  const cardRef = db.collection('gift_cards').doc(card.code);
+  const txRef = db.collection('gift_card_transactions').doc(initialTx.id);
+  const piLockRef = db.collection('processed_payment_intents').doc(card.stripePaymentIntentId);
+  const draftRef = db.collection('pending_gift_orders').doc(card.stripePaymentIntentId);
+
+  return await db.runTransaction(async (t: Transaction) => {
+    const piDoc = await t.get(piLockRef);
+    if (piDoc.exists) {
+      const piData = piDoc.data() as { giftCardCode?: string } | undefined;
+      const existingCode = piData?.giftCardCode;
+      if (!existingCode) {
+        throw new Error('이미 처리된 결제건이나 기프트 카드 코드를 확인할 수 없습니다.');
+      }
+      const existingCardSnap = await t.get(db!.collection('gift_cards').doc(existingCode));
+      if (!existingCardSnap.exists) {
+        throw new Error('이미 처리된 결제건의 기프트 카드 문서를 찾을 수 없습니다.');
+      }
+      return { card: existingCardSnap.data() as GiftCard, created: false };
+    }
+
+    const existingCard = await t.get(cardRef);
+    if (existingCard.exists) {
+      throw new Error('동일한 기프트 카드 코드가 이미 존재합니다. 다시 시도해 주세요.');
+    }
+
+    const draftSnap = await t.get(draftRef);
+    const issuedVia: GiftCardIssuedVia = card.issuedVia || 'client';
+
+    t.set(piLockRef, {
+      paymentIntentId: card.stripePaymentIntentId,
+      giftCardCode: card.code,
+      giftCardId: card.id,
+      issuedVia,
+      createdAt: FieldValue.serverTimestamp(),
+    });
+
+    t.set(cardRef, {
+      ...card,
+      issuedVia,
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+
+    t.set(txRef, {
+      ...initialTx,
+      createdAtServer: FieldValue.serverTimestamp(),
+    });
+
+    if (draftSnap.exists) {
+      t.update(draftRef, {
+        status: 'ISSUED',
+        giftCardCode: card.code,
+        issuedVia,
+        buyerPhone: FieldValue.delete(),
+        recipientPhone: FieldValue.delete(),
+        message: FieldValue.delete(),
+        updatedAt: new Date().toISOString(),
+        expireAt: new Date(Date.now() + ISSUED_ORDER_TTL_MS),
+        updatedAtServer: FieldValue.serverTimestamp(),
+      });
+    }
+
+    return { card, created: true };
+  });
+}
+
+// 1-E. 메일 5xx 실패 후 Webhook 재시도 시 알림 중복 발송 방지 트랜잭션 선점 락
+export async function claimNotificationRetryLockInFirebase(
+  code: string,
+  maxRetries = 3
+): Promise<{ acquired: boolean; card?: GiftCard }> {
+  if (!db) {
+    throw new Error('Firebase 데이터베이스가 연결되어 있지 않습니다.');
+  }
+  const cardRef = db.collection('gift_cards').doc(code.trim().toUpperCase());
+
+  return await db.runTransaction(async (t: Transaction) => {
+    const snap = await t.get(cardRef);
+    if (!snap.exists) return { acquired: false };
+
+    const card = snap.data() as GiftCard;
+    const nowMs = Date.now();
+    const retryCount = typeof card.emailRetryCount === 'number' ? card.emailRetryCount : 0;
+    const lockUntilMs = card.notificationLockUntil
+      ? new Date(card.notificationLockUntil).getTime()
+      : 0;
+    const lockActive = Number.isFinite(lockUntilMs) && lockUntilMs > nowMs;
+
+    if (
+      card.emailSentAt ||
+      card.deliveryStatus !== 'FAILED' ||
+      retryCount >= maxRetries ||
+      lockActive
+    ) {
+      return { acquired: false, card };
+    }
+
+    const nextLockUntil = new Date(nowMs + NOTIFICATION_LOCK_MS).toISOString();
+    const nextRetryCount = retryCount + 1;
+
+    t.update(cardRef, {
+      deliveryStatus: 'DISPATCHING',
+      notificationLockUntil: nextLockUntil,
+      emailRetryCount: nextRetryCount,
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+
+    return {
+      acquired: true,
+      card: {
+        ...card,
+        deliveryStatus: 'DISPATCHING',
+        notificationLockUntil: nextLockUntil,
+        emailRetryCount: nextRetryCount,
+      },
+    };
+  });
 }
 
 // 2. 기프트 카드 조회 (무제한 유효기간 정규화 및 잔액 상태 반영)
@@ -281,27 +470,101 @@ export async function updateGiftCardMetadataInFirebase(
   return updatedSnap.exists ? (updatedSnap.data() as GiftCard) : null;
 }
 
-// 6. 예약 발송 대기 중(PENDING_SCHEDULED)이면서 발송일(maxDateEst)이 도래한 카드 목록 조회
+// 6. 예약 발송 대기 중(PENDING_SCHEDULED) 및 락 만료된 SENDING 카드 목록 조회 (단일 필드 where 2회 — 복합 인덱스 미의존)
 export async function getPendingScheduledCardsFromFirebase(
-  maxDateEst: string
+  maxDateEst: string,
+  maxRetries = 3
 ): Promise<GiftCard[]> {
   if (!db) {
     throw new Error('Firebase 데이터베이스가 연결되어 있지 않습니다.');
   }
 
-  const snap = await db
-    .collection('gift_cards')
-    .where('deliveryStatus', '==', 'PENDING_SCHEDULED')
-    .get();
+  const [pendingSnap, sendingSnap] = await Promise.all([
+    db.collection('gift_cards').where('deliveryStatus', '==', 'PENDING_SCHEDULED').get(),
+    db.collection('gift_cards').where('deliveryStatus', '==', 'SENDING').get(),
+  ]);
 
-  return snap.docs
-    .map((doc: QueryDocumentSnapshot) => doc.data() as GiftCard)
-    .filter(
-      (card) =>
-        card.status === 'ACTIVE' &&
-        Boolean(card.scheduledDeliveryDate) &&
-        (card.scheduledDeliveryDate as string) <= maxDateEst
-    );
+  const nowMs = Date.now();
+  const byCode = new Map<string, GiftCard>();
+
+  for (const doc of [...pendingSnap.docs, ...sendingSnap.docs]) {
+    const card = doc.data() as GiftCard;
+    if (!card?.code || card.status !== 'ACTIVE') continue;
+    if (!card.scheduledDeliveryDate || card.scheduledDeliveryDate > maxDateEst) continue;
+
+    const retryCount = typeof card.scheduledRetryCount === 'number' ? card.scheduledRetryCount : 0;
+    if (retryCount >= maxRetries) continue;
+
+    if (card.deliveryStatus === 'SENDING') {
+      const lockMs = card.scheduledLockUntil ? new Date(card.scheduledLockUntil).getTime() : 0;
+      if (Number.isFinite(lockMs) && lockMs > nowMs) continue;
+    }
+
+    byCode.set(card.code, card);
+  }
+
+  return Array.from(byCode.values());
+}
+
+// 6-B. 예약 발송 크론 처리 전 원자적 선점 락 (PENDING_SCHEDULED / 만료된 SENDING → SENDING)
+export async function claimScheduledDeliveryCardInFirebase(
+  code: string,
+  maxDateEst: string,
+  maxRetries = 3
+): Promise<{ acquired: boolean; card?: GiftCard; attempt?: number }> {
+  if (!db) {
+    throw new Error('Firebase 데이터베이스가 연결되어 있지 않습니다.');
+  }
+
+  const cardRef = db.collection('gift_cards').doc(code.trim().toUpperCase());
+
+  return await db.runTransaction(async (t: Transaction) => {
+    const snap = await t.get(cardRef);
+    if (!snap.exists) return { acquired: false };
+
+    const card = snap.data() as GiftCard;
+    const nowMs = Date.now();
+    const retryCount = typeof card.scheduledRetryCount === 'number' ? card.scheduledRetryCount : 0;
+
+    if (
+      card.status !== 'ACTIVE' ||
+      !card.scheduledDeliveryDate ||
+      card.scheduledDeliveryDate > maxDateEst ||
+      retryCount >= maxRetries
+    ) {
+      return { acquired: false, card };
+    }
+
+    const isPending = card.deliveryStatus === 'PENDING_SCHEDULED';
+    const lockMs = card.scheduledLockUntil ? new Date(card.scheduledLockUntil).getTime() : 0;
+    const isStaleSending =
+      card.deliveryStatus === 'SENDING' && (!Number.isFinite(lockMs) || lockMs <= nowMs);
+
+    if (!isPending && !isStaleSending) {
+      return { acquired: false, card };
+    }
+
+    const attempt = retryCount + 1;
+    const nextLockUntil = new Date(nowMs + SCHEDULED_LOCK_MS).toISOString();
+
+    t.update(cardRef, {
+      deliveryStatus: 'SENDING',
+      scheduledLockUntil: nextLockUntil,
+      scheduledRetryCount: attempt,
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+
+    return {
+      acquired: true,
+      attempt,
+      card: {
+        ...card,
+        deliveryStatus: 'SENDING',
+        scheduledLockUntil: nextLockUntil,
+        scheduledRetryCount: attempt,
+      },
+    };
+  });
 }
 
 // 7. 관리자/POS용 기프트 카드 판매 내역 전체 조회 (단일 컬렉션 읽기, 복합 인덱스 미의존)

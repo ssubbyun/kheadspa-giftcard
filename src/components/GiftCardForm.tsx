@@ -655,11 +655,16 @@ export default function GiftCardForm({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           faceValue: currentFaceValue,
+          designId,
           buyerName: buyerName.trim(),
           buyerEmail: buyerEmail.trim(),
+          buyerPhone: buyerPhone.trim(),
           recipientType,
           recipientName: recipientType === 'gift' ? recipientName.trim() : buyerName.trim(),
           recipientEmail: recipientType === 'gift' ? recipientEmail.trim() : buyerEmail.trim(),
+          recipientPhone: recipientType === 'gift' ? recipientPhone.trim() : buyerPhone.trim(),
+          message: message.trim(),
+          scheduledDeliveryDate: deliveryMode === 'scheduled' ? scheduledDate : '',
           demoMode: useDemo,
         }),
       });
@@ -1477,13 +1482,18 @@ export default function GiftCardForm({
                         ? lang === 'ko'
                           ? '문자(SMS)로 바코드 바우처가 발송되었습니다.'
                           : 'Delivered via SMS.'
-                        : issuedCard.deliveryStatus === 'PARTIAL'
+                        : issuedCard.deliveryStatus === 'DISPATCHING' ||
+                            issuedCard.deliveryStatus === 'SENDING'
                           ? lang === 'ko'
-                            ? '일부 연락처 채널(이메일 또는 SMS)로 발송되었습니다.'
-                            : 'Delivered to available contact channel.'
-                          : lang === 'ko'
-                            ? '자동 발송 API 키 연결 전 상태입니다. 아래 바우처 링크를 복사해 바로 전달하세요.'
-                            : 'Auto-delivery keys not connected yet. Share the voucher link below.'}
+                            ? '이메일로 바코드 바우처가 발송 처리 중입니다.'
+                            : 'Your barcode voucher email is being delivered.'
+                          : issuedCard.deliveryStatus === 'PARTIAL'
+                            ? lang === 'ko'
+                              ? '일부 연락처 채널(이메일 또는 SMS)로 발송되었습니다.'
+                              : 'Delivered to available contact channel.'
+                            : lang === 'ko'
+                              ? '자동 발송 API 키 연결 전 상태입니다. 아래 바우처 링크를 복사해 바로 전달하세요.'
+                              : 'Auto-delivery keys not connected yet. Share the voucher link below.'}
               </p>
             </div>
 

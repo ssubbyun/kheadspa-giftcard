@@ -1693,6 +1693,462 @@ async function runTests() {
     }
   });
 
+  await test('QA-66', 'Code128B pure-JS PNG, Resend CID inline email (zero data:image/), and lastEmailId/lastEmailError logging', async () => {
+    const png = mod.generateCode128PngBuffer('TEST-CID1-2345-ABCD');
+    assert(Buffer.isBuffer(png.buffer) && png.buffer.length > 100, 'PNG buffer must be non-empty');
+    assert.deepStrictEqual(
+      Array.from(png.buffer.subarray(0, 8)),
+      [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a],
+      'PNG magic signature mismatch'
+    );
+    assert(png.width > 400 && png.height >= 80, 'Unexpected PNG dimensions');
+
+    const card = await mod.issueGiftCard({
+      faceValue: 100,
+      paidAmount: 80,
+      designId: 'thanksgiving',
+      buyerName: 'CID Buyer',
+      buyerEmail: 'buyer.cid@example.com',
+      recipientType: 'gift',
+      recipientName: 'CID Recipient',
+      recipientEmail: 'recipient.cid@example.com',
+      message: 'Enjoy your spa day!',
+      stripePaymentIntentId: 'pi_qa66_cid_email',
+    });
+
+    const payload = mod.buildRecipientEmailPayload(card);
+    assert(!payload.html.includes('data:image/'), 'Email HTML must not contain any data:image/ URI');
+    assert(payload.html.includes('src="cid:giftcard-barcode"'), 'Email HTML must reference cid:giftcard-barcode');
+    assert(payload.html.includes('src="cid:giftcard-qr"'), 'Email HTML must reference cid:giftcard-qr');
+    assert(payload.html.includes(card.code), 'Email HTML must retain readable card code text');
+    assert(payload.html.includes('Open Barcode Voucher'), 'Email HTML must retain voucher link button');
+    assert.strictEqual(payload.attachments.length, 2, 'Should attach barcode and QR PNGs');
+    const barcodeAtt = payload.attachments.find((a) => a.content_id === 'giftcard-barcode');
+    const qrAtt = payload.attachments.find((a) => a.content_id === 'giftcard-qr');
+    assert(barcodeAtt && barcodeAtt.content_type === 'image/png' && barcodeAtt.filename === 'giftcard-barcode.png');
+    assert(qrAtt && qrAtt.content_type === 'image/png' && qrAtt.filename === 'giftcard-qr.png');
+    const qrBuf = Buffer.from(qrAtt.content, 'base64');
+    assert.deepStrictEqual(Array.from(qrBuf.subarray(0, 4)), [0x89, 0x50, 0x4e, 0x47], 'QR CID attachment must be valid PNG');
+
+    // Mock Resend API 200 -> lastEmailId recorded, then 500 -> lastEmailError recorded without leaking key
+    const origFetch = global.fetch;
+    const prevKey = process.env.RESEND_API_KEY;
+    const sentBodies = [];
+    try {
+      process.env.RESEND_API_KEY = 're_qa66_secret_should_never_leak';
+      global.fetch = async (url, init) => {
+        if (String(url).includes('api.resend.com/emails')) {
+          sentBodies.push(JSON.parse(init.body));
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ id: 're_email_qa66_001' }),
+            text: async () => '{"id":"re_email_qa66_001"}',
+          };
+        }
+        throw new Error('Unexpected fetch url: ' + url);
+      };
+
+      const dispatchOk = await mod.dispatchGiftCardNotifications(card);
+      assert.strictEqual(dispatchOk.deliveryStatus, 'SENT');
+      assert.strictEqual(dispatchOk.email.messageId, 're_email_qa66_001');
+      assert(sentBodies.length === 2, 'Gift card should send recipient email + buyer receipt');
+      const recipientReq = sentBodies.find((b) => b.to[0] === 'recipient.cid@example.com');
+      assert(recipientReq && Array.isArray(recipientReq.attachments) && recipientReq.attachments.length === 2);
+
+      const storedAfterOk = (await mod.getGiftCardByCodeAsync(card.code)).card;
+      assert.strictEqual(storedAfterOk.lastEmailId, 're_email_qa66_001');
+      assert.strictEqual(storedAfterOk.lastEmailError, null);
+      assert(Boolean(storedAfterOk.lastEmailAttemptAt));
+
+      // Now simulate Resend 503 failure with secret echoed in error body
+      global.fetch = async () => ({
+        ok: false,
+        status: 503,
+        statusText: 'Service Unavailable',
+        text: async () => 'upstream error Bearer re_qa66_secret_should_never_leak temporary outage',
+      });
+      const dispatchFail = await mod.dispatchGiftCardNotifications(card);
+      assert.strictEqual(dispatchFail.deliveryStatus, 'FAILED');
+      assert.strictEqual(dispatchFail.email.retryable, true);
+      const storedAfterFail = (await mod.getGiftCardByCodeAsync(card.code)).card;
+      assert(storedAfterFail.lastEmailError && storedAfterFail.lastEmailError.includes('503'));
+      assert(!storedAfterFail.lastEmailError.includes('re_qa66_secret_should_never_leak'), 'API key must be redacted from lastEmailError');
+    } finally {
+      global.fetch = origFetch;
+      if (prevKey === undefined) delete process.env.RESEND_API_KEY;
+      else process.env.RESEND_API_KEY = prevKey;
+    }
+  });
+
+  await test('QA-67', 'Stripe webhook rawBody signature verification, livemode cross-env guard, and pending_gift_orders validation', async () => {
+    const Stripe = require('stripe');
+    const prevWebhookSecret = process.env.STRIPE_WEBHOOK_SECRET;
+    const prevAppEnv = process.env.APP_ENV;
+    const prevPubEnv = process.env.NEXT_PUBLIC_APP_ENV;
+    const prevStripeKey = process.env.STRIPE_SECRET_KEY;
+
+    const testSecret = 'whsec_qa67_test_signing_secret_12345';
+    try {
+      process.env.STRIPE_WEBHOOK_SECRET = testSecret;
+      process.env.APP_ENV = 'staging';
+      process.env.NEXT_PUBLIC_APP_ENV = 'staging';
+      process.env.STRIPE_SECRET_KEY = 'sk_test_sample';
+
+      const makeSigned = (eventObj) => {
+        const raw = JSON.stringify(eventObj);
+        const sig = Stripe.webhooks.generateTestHeaderString({ payload: raw, secret: testSecret });
+        return { raw, sig };
+      };
+
+      // 1. Missing or forged signature -> 400
+      const noSigRes = await mod.handleStripeWebhookEvent('{}', '');
+      assert.strictEqual(noSigRes.status, 400);
+      const badSigRes = await mod.handleStripeWebhookEvent('{"id":"evt_bad"}', 't=123,v1=deadbeef');
+      assert.strictEqual(badSigRes.status, 400);
+
+      // 2. Cross-env guard: staging must reject livemode: true -> 400
+      const liveEvt = makeSigned({
+        id: 'evt_qa67_live_on_staging',
+        object: 'event',
+        type: 'payment_intent.succeeded',
+        livemode: true,
+        data: { object: { id: 'pi_qa67_live', status: 'succeeded', amount: 16000, amount_received: 16000, metadata: { orderType: 'gift_card' } } },
+      });
+      const liveOnStaging = await mod.handleStripeWebhookEvent(liveEvt.raw, liveEvt.sig);
+      assert.strictEqual(liveOnStaging.status, 400);
+
+      // 3. Non-succeeded event type -> 200 ignored
+      const otherType = makeSigned({
+        id: 'evt_qa67_other_type',
+        object: 'event',
+        type: 'payment_intent.created',
+        livemode: false,
+        data: { object: { id: 'pi_qa67_created' } },
+      });
+      const otherTypeRes = await mod.handleStripeWebhookEvent(otherType.raw, otherType.sig);
+      assert.strictEqual(otherTypeRes.status, 200);
+      assert.strictEqual(otherTypeRes.body.action, 'ignored_event_type');
+
+      // 4. Non-giftcard PI -> 200 ignored
+      const nonGift = makeSigned({
+        id: 'evt_qa67_non_gift',
+        object: 'event',
+        type: 'payment_intent.succeeded',
+        livemode: false,
+        data: { object: { id: 'pi_qa67_booking', status: 'succeeded', amount: 5000, amount_received: 5000, metadata: { orderType: 'booking' } } },
+      });
+      const nonGiftRes = await mod.handleStripeWebhookEvent(nonGift.raw, nonGift.sig);
+      assert.strictEqual(nonGiftRes.status, 200);
+      assert.strictEqual(nonGiftRes.body.action, 'ignored_non_gift_card');
+
+      // 5. Draft amount mismatch -> 400
+      await mod.recordPendingGiftOrderDraft({
+        paymentIntentId: 'pi_qa67_mismatch',
+        faceValue: 200,
+        expectedChargeAmount: 160,
+        discountRate: 20,
+        discountAmount: 40,
+        designId: 'thanksgiving',
+        buyerName: 'Draft Tester',
+        buyerEmail: 'draft@example.com',
+        recipientType: 'self',
+      });
+      const mismatchEvt = makeSigned({
+        id: 'evt_qa67_mismatch',
+        object: 'event',
+        type: 'payment_intent.succeeded',
+        livemode: false,
+        data: { object: { id: 'pi_qa67_mismatch', status: 'succeeded', amount: 100, amount_received: 100, metadata: { orderType: 'gift_card' } } },
+      });
+      const mismatchRes = await mod.handleStripeWebhookEvent(mismatchEvt.raw, mismatchEvt.sig);
+      assert.strictEqual(mismatchRes.status, 400);
+    } finally {
+      if (prevWebhookSecret === undefined) delete process.env.STRIPE_WEBHOOK_SECRET;
+      else process.env.STRIPE_WEBHOOK_SECRET = prevWebhookSecret;
+      if (prevAppEnv === undefined) delete process.env.APP_ENV;
+      else process.env.APP_ENV = prevAppEnv;
+      if (prevPubEnv === undefined) delete process.env.NEXT_PUBLIC_APP_ENV;
+      else process.env.NEXT_PUBLIC_APP_ENV = prevPubEnv;
+      if (prevStripeKey === undefined) delete process.env.STRIPE_SECRET_KEY;
+      else process.env.STRIPE_SECRET_KEY = prevStripeKey;
+    }
+  });
+
+  await test('QA-68', 'Shared idempotency across Webhook & Client issue (race winner/loser, 403 hijack block, 5xx email retry lock)', async () => {
+    const Stripe = require('stripe');
+    const origFetch = global.fetch;
+    const prevWebhookSecret = process.env.STRIPE_WEBHOOK_SECRET;
+    const prevAppEnv = process.env.APP_ENV;
+    const prevPubEnv = process.env.NEXT_PUBLIC_APP_ENV;
+    const prevResendKey = process.env.RESEND_API_KEY;
+    const testSecret = 'whsec_qa68_idempotency_secret_98765';
+
+    try {
+      process.env.STRIPE_WEBHOOK_SECRET = testSecret;
+      process.env.APP_ENV = 'staging';
+      process.env.NEXT_PUBLIC_APP_ENV = 'staging';
+      process.env.RESEND_API_KEY = 're_qa68_mock_key';
+
+      const makeSignedPi = (piId, amountCents) => {
+        const raw = JSON.stringify({
+          id: 'evt_' + piId,
+          object: 'event',
+          type: 'payment_intent.succeeded',
+          livemode: false,
+          data: {
+            object: {
+              id: piId,
+              status: 'succeeded',
+              amount: amountCents,
+              amount_received: amountCents,
+              metadata: { orderType: 'gift_card', appEnv: 'staging' },
+            },
+          },
+        });
+        const sig = Stripe.webhooks.generateTestHeaderString({ payload: raw, secret: testSecret });
+        return { raw, sig };
+      };
+
+      let emailCalls = 0;
+      global.fetch = async () => {
+        emailCalls += 1;
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ id: 're_qa68_msg_' + emailCalls }),
+          text: async () => '{}',
+        };
+      };
+
+      // Case A: Webhook wins first (browser abandoned), then Client arrives later -> same card, 200 idempotent, 1 email total
+      const piWebhookFirst = 'pi_qa68_webhook_first';
+      await mod.recordPendingGiftOrderDraft({
+        paymentIntentId: piWebhookFirst,
+        faceValue: 200,
+        expectedChargeAmount: 160,
+        discountRate: 20,
+        discountAmount: 40,
+        designId: 'thanksgiving',
+        buyerName: 'Browser Leaver',
+        buyerEmail: 'leaver@example.com',
+        recipientType: 'self',
+        message: 'Private draft message',
+      });
+
+      const signedA = makeSignedPi(piWebhookFirst, 16000);
+      const whResA = await mod.handleStripeWebhookEvent(signedA.raw, signedA.sig);
+      assert.strictEqual(whResA.status, 200);
+      assert.strictEqual(whResA.body.action, 'issued');
+      assert.strictEqual(whResA.body.issuedVia, 'webhook');
+      assert.strictEqual(emailCalls, 1);
+
+      // Draft must be transitioned to ISSUED with PII stripped
+      const draftAfterA = await mod.getPendingGiftOrderAsync(piWebhookFirst);
+      assert.strictEqual(draftAfterA.status, 'ISSUED');
+      assert.strictEqual(draftAfterA.giftCardCode, whResA.body.code);
+      assert.strictEqual(draftAfterA.message, undefined);
+
+      // Client arrives with matching buyerEmail & faceValue -> HTTP 200 idempotent, ZERO extra emails
+      const clientAfterWh = await mod.fulfillVerifiedGiftCardFromClient({
+        faceValue: 200,
+        paidAmount: 160,
+        designId: 'thanksgiving',
+        buyerName: 'Browser Leaver',
+        buyerEmail: 'leaver@example.com',
+        recipientType: 'self',
+        stripePaymentIntentId: piWebhookFirst,
+      });
+      assert.strictEqual(clientAfterWh.status, 200);
+      assert.strictEqual(clientAfterWh.body.idempotent, true);
+      assert.strictEqual(clientAfterWh.body.giftCard.code, whResA.body.code);
+      assert.strictEqual(emailCalls, 1, 'Client loser must not resend email');
+
+      // Hijack attempt with mismatched email -> HTTP 403
+      const hijackRes = await mod.fulfillVerifiedGiftCardFromClient({
+        faceValue: 200,
+        paidAmount: 160,
+        buyerName: 'Attacker',
+        buyerEmail: 'attacker@example.com',
+        recipientType: 'self',
+        stripePaymentIntentId: piWebhookFirst,
+      });
+      assert.strictEqual(hijackRes.status, 403);
+
+      // Case B: Client wins first, then Webhook arrives -> 200 already_processed, ZERO extra emails
+      const piClientFirst = 'pi_qa68_client_first';
+      await mod.recordPendingGiftOrderDraft({
+        paymentIntentId: piClientFirst,
+        faceValue: 150,
+        expectedChargeAmount: 120,
+        discountRate: 20,
+        discountAmount: 30,
+        buyerName: 'Fast Client',
+        buyerEmail: 'fast@example.com',
+        recipientType: 'self',
+      });
+      const clientResB = await mod.fulfillVerifiedGiftCardFromClient({
+        faceValue: 150,
+        paidAmount: 120,
+        buyerName: 'Fast Client',
+        buyerEmail: 'fast@example.com',
+        recipientType: 'self',
+        stripePaymentIntentId: piClientFirst,
+      });
+      assert.strictEqual(clientResB.status, 200);
+      assert.strictEqual(clientResB.body.idempotent, false);
+      assert.strictEqual(emailCalls, 2);
+
+      const signedB = makeSignedPi(piClientFirst, 12000);
+      const whResB = await mod.handleStripeWebhookEvent(signedB.raw, signedB.sig);
+      assert.strictEqual(whResB.status, 200);
+      assert.strictEqual(whResB.body.action, 'already_processed');
+      assert.strictEqual(whResB.body.code, clientResB.body.giftCard.code);
+      assert.strictEqual(emailCalls, 2, 'Webhook loser must not resend email');
+
+      // Case C: Webhook issues card, Resend fails with 503 -> HTTP 500; Stripe retries -> email-only retry succeeds -> 200
+      const piRetry = 'pi_qa68_email_retry';
+      await mod.recordPendingGiftOrderDraft({
+        paymentIntentId: piRetry,
+        faceValue: 100,
+        expectedChargeAmount: 80,
+        discountRate: 20,
+        discountAmount: 20,
+        buyerName: 'Retry Buyer',
+        buyerEmail: 'retry.buyer@example.com',
+        recipientType: 'gift',
+        recipientName: 'Retry Recip',
+        recipientEmail: 'retry.recip@example.com',
+      });
+
+      let retryAttemptCalls = 0;
+      global.fetch = async () => {
+        retryAttemptCalls += 1;
+        if (retryAttemptCalls <= 2) {
+          return { ok: false, status: 503, statusText: 'Service Unavailable', text: async () => 'temp 503' };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ id: 're_qa68_recovered_01' }),
+          text: async () => '{}',
+        };
+      };
+
+      const signedC = makeSignedPi(piRetry, 8000);
+      const whFail500 = await mod.handleStripeWebhookEvent(signedC.raw, signedC.sig);
+      assert.strictEqual(whFail500.status, 500, '5xx Resend failure should return HTTP 500 to trigger Stripe retry');
+      const codeC = whFail500.body.code;
+
+      const whRecover200 = await mod.handleStripeWebhookEvent(signedC.raw, signedC.sig);
+      assert.strictEqual(whRecover200.status, 200);
+      assert.strictEqual(whRecover200.body.action, 'notification_retried');
+      assert.strictEqual(whRecover200.body.code, codeC);
+      assert.strictEqual(retryAttemptCalls, 3, 'Retry should send recipient email only (1 call)');
+
+      const cardAfterRecover = (await mod.getGiftCardByCodeAsync(codeC)).card;
+      assert.strictEqual(cardAfterRecover.deliveryStatus, 'SENT');
+      assert.strictEqual(cardAfterRecover.lastEmailId, 're_qa68_recovered_01');
+      assert.strictEqual(cardAfterRecover.lastEmailError, null);
+
+      // Third delivery must be a no-op
+      const whNoop = await mod.handleStripeWebhookEvent(signedC.raw, signedC.sig);
+      assert.strictEqual(whNoop.status, 200);
+      assert.strictEqual(whNoop.body.action, 'already_processed');
+      assert.strictEqual(retryAttemptCalls, 3);
+    } finally {
+      global.fetch = origFetch;
+      if (prevWebhookSecret === undefined) delete process.env.STRIPE_WEBHOOK_SECRET;
+      else process.env.STRIPE_WEBHOOK_SECRET = prevWebhookSecret;
+      if (prevAppEnv === undefined) delete process.env.APP_ENV;
+      else process.env.APP_ENV = prevAppEnv;
+      if (prevPubEnv === undefined) delete process.env.NEXT_PUBLIC_APP_ENV;
+      else process.env.NEXT_PUBLIC_APP_ENV = prevPubEnv;
+      if (prevResendKey === undefined) delete process.env.RESEND_API_KEY;
+      else process.env.RESEND_API_KEY = prevResendKey;
+    }
+  });
+
+  await test('QA-69', 'scheduledGiftCardDelivery pre-send SENDING claim lock, stale lock recovery, and failure retry handling', async () => {
+    const origFetch = global.fetch;
+    const prevResendKey = process.env.RESEND_API_KEY;
+    const prevAppEnv = process.env.APP_ENV;
+    const prevPubEnv = process.env.NEXT_PUBLIC_APP_ENV;
+
+    try {
+      process.env.APP_ENV = 'staging';
+      process.env.NEXT_PUBLIC_APP_ENV = 'staging';
+      process.env.RESEND_API_KEY = 're_qa69_mock_key';
+
+      // Create a scheduled card due on 2026-12-25
+      const schedCard = await mod.issueGiftCard({
+        faceValue: 100,
+        paidAmount: 100,
+        buyerName: 'Sched Buyer',
+        buyerEmail: 'sched.buyer@example.com',
+        recipientType: 'self',
+        scheduledDeliveryDate: '2026-12-25',
+        stripePaymentIntentId: 'pi_qa69_sched_1',
+      });
+      await mod.updateGiftCardDeliveryAsync(schedCard.code, { deliveryStatus: 'PENDING_SCHEDULED' });
+
+      // 1. Pre-send lock prevents concurrent duplicate claim
+      const firstClaim = await mod.claimScheduledDeliveryCardAsync(schedCard.code, '2026-12-25');
+      assert.strictEqual(firstClaim.acquired, true);
+      assert.strictEqual(firstClaim.card.deliveryStatus, 'SENDING');
+      const secondClaim = await mod.claimScheduledDeliveryCardAsync(schedCard.code, '2026-12-25');
+      assert.strictEqual(secondClaim.acquired, false, 'Active SENDING lock must block concurrent second claim');
+
+      // 2. Stale SENDING lock recovery + retryable 503 failure requeues to PENDING_SCHEDULED
+      await mod.updateGiftCardDeliveryAsync(schedCard.code, {
+        deliveryStatus: 'SENDING',
+        scheduledLockUntil: new Date(Date.now() - 60_000).toISOString(),
+        scheduledRetryCount: 0,
+      });
+
+      let cronCalls = 0;
+      global.fetch = async () => {
+        cronCalls += 1;
+        if (cronCalls === 1) {
+          return { ok: false, status: 503, statusText: 'Service Unavailable', text: async () => 'transient 503' };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ id: 're_qa69_cron_ok' }),
+          text: async () => '{}',
+        };
+      };
+
+      const run1 = await mod.runScheduledGiftCardDelivery({ todayEst: '2026-12-25' });
+      assert.strictEqual(run1.claimed, 1);
+      assert.strictEqual(run1.requeuedForRetry, 1);
+      const afterRun1 = (await mod.getGiftCardByCodeAsync(schedCard.code)).card;
+      assert.strictEqual(afterRun1.deliveryStatus, 'PENDING_SCHEDULED');
+      assert.strictEqual(afterRun1.scheduledRetryCount, 1);
+      assert.strictEqual(afterRun1.scheduledLockUntil, null);
+
+      // 3. Second run succeeds -> SENT, third run skips completely
+      const run2 = await mod.runScheduledGiftCardDelivery({ todayEst: '2026-12-25' });
+      assert.strictEqual(run2.sent, 1);
+      const afterRun2 = (await mod.getGiftCardByCodeAsync(schedCard.code)).card;
+      assert.strictEqual(afterRun2.deliveryStatus, 'SENT');
+      assert.strictEqual(afterRun2.lastEmailId, 're_qa69_cron_ok');
+
+      const run3 = await mod.runScheduledGiftCardDelivery({ todayEst: '2026-12-25' });
+      assert.strictEqual(run3.claimed, 0);
+      assert.strictEqual(cronCalls, 2);
+    } finally {
+      global.fetch = origFetch;
+      if (prevResendKey === undefined) delete process.env.RESEND_API_KEY;
+      else process.env.RESEND_API_KEY = prevResendKey;
+      if (prevAppEnv === undefined) delete process.env.APP_ENV;
+      else process.env.APP_ENV = prevAppEnv;
+      if (prevPubEnv === undefined) delete process.env.NEXT_PUBLIC_APP_ENV;
+      else process.env.NEXT_PUBLIC_APP_ENV = prevPubEnv;
+    }
+  });
+
   process.stdout.write(JSON.stringify(results));
 }
 
@@ -2952,6 +3408,40 @@ function runStaticChecks(invariants) {
     }
   );
 
+  // QA-70: Static parity for Stripe Webhook rawBody, CID email zero data:image/, cron timeoutSeconds: 300, and draft fields
+  check(
+    'QA-70',
+    'Dual-backend Stripe Webhook rawBody parity, CID email guard, cron timeoutSeconds: 300, and draft field wiring',
+    () => {
+      const nextWebhookSrc = readText('src/app/api/webhooks/stripe/route.ts');
+      const fnSrc = readText('functions/src/index.ts');
+      const notifSrc = readText('src/lib/notifications.ts');
+      const formSrc = readText('src/components/GiftCardForm.tsx');
+      const prepSrc = readText('scripts/prepare-firebase-deploy.mjs');
+
+      if (!nextWebhookSrc.includes('req.text()') || !nextWebhookSrc.includes('handleStripeWebhookEvent') || !nextWebhookSrc.includes('no-store')) {
+        throw new Error('src/app/api/webhooks/stripe/route.ts must read raw body via req.text(), call handleStripeWebhookEvent, and set no-store');
+      }
+      if (!fnSrc.includes("'/api/webhooks/stripe'") || !fnSrc.includes('req.rawBody') || !fnSrc.includes('handleStripeWebhookEvent')) {
+        throw new Error('functions/src/index.ts must handle /api/webhooks/stripe with req.rawBody and handleStripeWebhookEvent');
+      }
+      if (!fnSrc.includes('timeoutSeconds: 300') || !fnSrc.includes('runScheduledGiftCardDelivery')) {
+        throw new Error('functions/src/index.ts scheduledGiftCardDelivery must set timeoutSeconds: 300 and call runScheduledGiftCardDelivery');
+      }
+      if (!notifSrc.includes('cid:${BARCODE_CONTENT_ID}') || !notifSrc.includes('cid:${QR_CONTENT_ID}') || !notifSrc.includes('content_id:')) {
+        throw new Error('src/lib/notifications.ts must use Resend CID attachments for barcode and QR');
+      }
+      for (const field of ['designId,', 'buyerPhone:', 'recipientPhone:', 'message:', 'scheduledDeliveryDate:']) {
+        if (!formSrc.includes(field)) {
+          throw new Error(`GiftCardForm.tsx missing draft field in create-payment-intent payload: ${field}`);
+        }
+      }
+      if (!prepSrc.includes('STRIPE_WEBHOOK_SECRET')) {
+        throw new Error('scripts/prepare-firebase-deploy.mjs must sync STRIPE_WEBHOOK_SECRET to functions/.env');
+      }
+    }
+  );
+
   return results;
 }
 
@@ -2969,9 +3459,11 @@ async function main() {
 
     const entryContent = [
       `export * from ${JSON.stringify(path.join(ROOT_DIR, 'src/lib/barcode.ts').replace(/\\/g, '/'))};`,
+      `export * from ${JSON.stringify(path.join(ROOT_DIR, 'src/lib/barcode-png.ts').replace(/\\/g, '/'))};`,
       `export * from ${JSON.stringify(path.join(ROOT_DIR, 'src/lib/card-designs.ts').replace(/\\/g, '/'))};`,
       `export * from ${JSON.stringify(path.join(ROOT_DIR, 'src/lib/storage.ts').replace(/\\/g, '/'))};`,
       `export * from ${JSON.stringify(path.join(ROOT_DIR, 'src/lib/gift-card-sales.ts').replace(/\\/g, '/'))};`,
+      `export * from ${JSON.stringify(path.join(ROOT_DIR, 'src/lib/gift-card-fulfillment.ts').replace(/\\/g, '/'))};`,
       `export * from ${JSON.stringify(path.join(ROOT_DIR, 'src/lib/notifications.ts').replace(/\\/g, '/'))};`,
       `export * from ${JSON.stringify(path.join(ROOT_DIR, 'src/lib/auth.ts').replace(/\\/g, '/'))};`,
       `export * from ${JSON.stringify(path.join(ROOT_DIR, 'src/lib/stripe.ts').replace(/\\/g, '/'))};`,

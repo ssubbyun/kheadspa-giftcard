@@ -1,10 +1,23 @@
-import { GiftCard, GiftCardDesignId, GiftCardTransaction, Promotion } from '@/types/gift-card';
+import {
+  GiftCard,
+  GiftCardDesignId,
+  GiftCardIssuedVia,
+  GiftCardTransaction,
+  PendingGiftOrder,
+  Promotion,
+} from '@/types/gift-card';
 import QRCode from 'qrcode';
 import fs from 'fs';
 import path from 'path';
 import {
   isFirebaseConfigured,
   issueGiftCardInFirebase,
+  issueGiftCardIdempotentInFirebase,
+  savePendingGiftOrderInFirebase,
+  getPendingGiftOrderFromFirebase,
+  getProcessedPaymentIntentCodeFromFirebase,
+  claimNotificationRetryLockInFirebase,
+  claimScheduledDeliveryCardInFirebase,
   getGiftCardFromFirebase,
   getTransactionsFromFirebase,
   redeemInFirebase,
@@ -45,6 +58,7 @@ interface StoreData {
   cards: Record<string, GiftCard>;
   transactions: GiftCardTransaction[];
   processedPaymentIntents: Record<string, string>; // paymentIntentId -> giftCardCode
+  pendingGiftOrders: Record<string, PendingGiftOrder>; // paymentIntentId -> PendingGiftOrder
 }
 
 function loadStore(): StoreData {
@@ -56,12 +70,13 @@ function loadStore(): StoreData {
         cards: parsed.cards || {},
         transactions: parsed.transactions || [],
         processedPaymentIntents: parsed.processedPaymentIntents || {},
+        pendingGiftOrders: parsed.pendingGiftOrders || {},
       };
     }
   } catch (err) {
     console.warn('[Storage] Initializing new local store:', err);
   }
-  return { cards: {}, transactions: [], processedPaymentIntents: {} };
+  return { cards: {}, transactions: [], processedPaymentIntents: {}, pendingGiftOrders: {} };
 }
 
 // 지적사항 #3 해결: 로컬 파일 쓰기 실패 시 침묵하지 않고 즉시 예외를 발생시켜 데이터 유실 방지
@@ -351,6 +366,233 @@ export async function issueGiftCard(params: {
   return newCard;
 }
 
+export interface IssueGiftCardParams {
+  faceValue: number;
+  paidAmount: number;
+  designId?: GiftCardDesignId;
+  buyerName: string;
+  buyerEmail: string;
+  buyerPhone?: string;
+  recipientType: 'self' | 'gift';
+  recipientName?: string;
+  recipientEmail?: string;
+  recipientPhone?: string;
+  message?: string;
+  scheduledDeliveryDate?: string;
+  stripePaymentIntentId: string;
+  promotionId?: string;
+  issuedVia?: GiftCardIssuedVia;
+}
+
+const LOCAL_DRAFT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const LOCAL_ISSUED_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const LOCAL_NOTIFICATION_LOCK_MS = 30 * 1000;
+const LOCAL_SCHEDULED_LOCK_MS = 30 * 60 * 1000;
+
+// 2-B. 사전 주문 초안 저장 (create-payment-intent 시점)
+export async function savePendingGiftOrderAsync(
+  input: Omit<PendingGiftOrder, 'status' | 'createdAt' | 'updatedAt' | 'expireAt'>
+): Promise<PendingGiftOrder> {
+  const nowIso = new Date().toISOString();
+  const order: PendingGiftOrder = {
+    ...input,
+    status: 'DRAFT',
+    createdAt: nowIso,
+    updatedAt: nowIso,
+    expireAt: new Date(Date.now() + LOCAL_DRAFT_TTL_MS).toISOString(),
+  };
+
+  if (isFirebaseConfigured()) {
+    return await savePendingGiftOrderInFirebase(order);
+  }
+
+  localStore.pendingGiftOrders[order.paymentIntentId] = order;
+  saveStoreStrict(localStore);
+  return order;
+}
+
+// 2-C. 사전 주문 초안 조회
+export async function getPendingGiftOrderAsync(
+  paymentIntentId: string
+): Promise<PendingGiftOrder | null> {
+  const cleanId = (paymentIntentId || '').trim();
+  if (!cleanId) return null;
+
+  if (isFirebaseConfigured()) {
+    return await getPendingGiftOrderFromFirebase(cleanId);
+  }
+
+  return localStore.pendingGiftOrders[cleanId] || null;
+}
+
+// 2-D. PaymentIntent ID로 이미 발급된 카드 조회
+export async function getGiftCardByPaymentIntentIdAsync(
+  paymentIntentId: string
+): Promise<GiftCard | null> {
+  const cleanId = (paymentIntentId || '').trim();
+  if (!cleanId) return null;
+
+  if (isFirebaseConfigured()) {
+    const code = await getProcessedPaymentIntentCodeFromFirebase(cleanId);
+    if (!code) return null;
+    return await getGiftCardFromFirebase(code);
+  }
+
+  const code = localStore.processedPaymentIntents[cleanId];
+  if (!code) return null;
+  return localStore.cards[code] || null;
+}
+
+// 2-E. 클라이언트/Webhook 공유 멱등 기프트 카드 발급
+// 동일 PaymentIntent가 동시/중복 도착해도 1회만 발급하고, 패자는 created: false와 기존 카드를 반환합니다.
+export async function issueGiftCardIdempotent(
+  params: IssueGiftCardParams
+): Promise<{ card: GiftCard; created: boolean }> {
+  if (!params.stripePaymentIntentId) {
+    throw new Error('Stripe 결제 식별자(PaymentIntent ID)가 필요합니다.');
+  }
+
+  const calc = calculatePromotionDiscount(params.faceValue);
+  const code = generateGiftCardCode();
+  const now = new Date();
+  const voucherUrl = getVoucherUrl(code);
+  const qrCodeDataUrl = await QRCode.toDataURL(voucherUrl, { margin: 1, width: 240 });
+  const barcodeDataUrl = generateCode128DataUrl(code);
+
+  const normalizedBuyerPhone = normalizeUsPhone(params.buyerPhone);
+  const normalizedRecipientPhone =
+    params.recipientType === 'gift'
+      ? normalizeUsPhone(params.recipientPhone)
+      : normalizedBuyerPhone;
+
+  const cleanSchedule =
+    params.scheduledDeliveryDate && /^\d{4}-\d{2}-\d{2}$/.test(params.scheduledDeliveryDate.trim())
+      ? params.scheduledDeliveryDate.trim()
+      : undefined;
+  const isScheduledForFuture = isFutureScheduledDate(cleanSchedule);
+  const issuedVia: GiftCardIssuedVia = params.issuedVia || 'client';
+  const promoId =
+    params.promotionId !== undefined
+      ? params.promotionId || undefined
+      : calc.isPromoActive
+        ? ACTIVE_PROMOTION.id
+        : undefined;
+
+  const newCard: GiftCard = {
+    id: `card-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+    code,
+    initialBalance: params.faceValue,
+    currentBalance: params.faceValue,
+    paidAmount: params.paidAmount,
+    currency: 'USD',
+    status: 'ACTIVE',
+    designId: params.designId || 'signature-gold',
+    buyerName: params.buyerName,
+    buyerEmail: params.buyerEmail,
+    buyerPhone: normalizedBuyerPhone,
+    recipientType: params.recipientType,
+    recipientName: params.recipientType === 'gift' ? params.recipientName : params.buyerName,
+    recipientEmail: params.recipientType === 'gift' ? params.recipientEmail : params.buyerEmail,
+    recipientPhone: normalizedRecipientPhone,
+    message: params.message,
+    scheduledDeliveryDate: cleanSchedule,
+    deliveryStatus: isScheduledForFuture ? 'PENDING_SCHEDULED' : 'DISPATCHING',
+    issuedVia,
+    notificationLockUntil: isScheduledForFuture
+      ? null
+      : new Date(now.getTime() + LOCAL_NOTIFICATION_LOCK_MS).toISOString(),
+    qrCodeDataUrl,
+    barcodeDataUrl,
+    stripePaymentIntentId: params.stripePaymentIntentId,
+    promotionId: promoId,
+    createdAt: now.toISOString(),
+    expiresAt: null,
+  };
+
+  const initialTx: GiftCardTransaction = {
+    id: `tx-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+    giftCardId: newCard.id,
+    transactionType: 'INITIAL_PURCHASE',
+    amount: params.faceValue,
+    balanceBefore: 0,
+    balanceAfter: params.faceValue,
+    staffNote: promoId
+      ? `11월 20% 프로모션 결제 ($${params.paidAmount} 결제, $${params.faceValue} 충전)`
+      : `기프트 카드 정상 발급 ($${params.faceValue})`,
+    createdAt: now.toISOString(),
+  };
+
+  if (isFirebaseConfigured()) {
+    return await issueGiftCardIdempotentInFirebase(newCard, initialTx);
+  }
+
+  const existingCode = localStore.processedPaymentIntents[params.stripePaymentIntentId];
+  if (existingCode) {
+    const existingCard = localStore.cards[existingCode];
+    if (!existingCard) {
+      throw new Error('이미 처리된 결제건의 기프트 카드 문서를 찾을 수 없습니다.');
+    }
+    return { card: existingCard, created: false };
+  }
+
+  localStore.processedPaymentIntents[params.stripePaymentIntentId] = code;
+  localStore.cards[code] = newCard;
+  localStore.transactions.push(initialTx);
+
+  const draft = localStore.pendingGiftOrders[params.stripePaymentIntentId];
+  if (draft) {
+    draft.status = 'ISSUED';
+    draft.giftCardCode = code;
+    draft.issuedVia = issuedVia;
+    delete draft.buyerPhone;
+    delete draft.recipientPhone;
+    delete draft.message;
+    draft.updatedAt = now.toISOString();
+    draft.expireAt = new Date(now.getTime() + LOCAL_ISSUED_TTL_MS).toISOString();
+  }
+
+  saveStoreStrict(localStore);
+  return { card: newCard, created: true };
+}
+
+// 2-F. 메일 5xx 실패 후 Webhook 재시도용 알림 선점 락
+export async function claimNotificationRetryLockAsync(
+  code: string,
+  maxRetries = 3
+): Promise<{ acquired: boolean; card?: GiftCard }> {
+  const normalized = normalizeGiftCardCode(code);
+  if (!normalized) return { acquired: false };
+
+  if (isFirebaseConfigured()) {
+    return await claimNotificationRetryLockInFirebase(normalized, maxRetries);
+  }
+
+  const card = localStore.cards[normalized];
+  if (!card) return { acquired: false };
+
+  const nowMs = Date.now();
+  const retryCount = typeof card.emailRetryCount === 'number' ? card.emailRetryCount : 0;
+  const lockUntilMs = card.notificationLockUntil
+    ? new Date(card.notificationLockUntil).getTime()
+    : 0;
+  const lockActive = Number.isFinite(lockUntilMs) && lockUntilMs > nowMs;
+
+  if (
+    card.emailSentAt ||
+    card.deliveryStatus !== 'FAILED' ||
+    retryCount >= maxRetries ||
+    lockActive
+  ) {
+    return { acquired: false, card };
+  }
+
+  card.deliveryStatus = 'DISPATCHING';
+  card.notificationLockUntil = new Date(nowMs + LOCAL_NOTIFICATION_LOCK_MS).toISOString();
+  card.emailRetryCount = retryCount + 1;
+  saveStoreStrict(localStore);
+  return { acquired: true, card };
+}
+
 // 3. 매장 차감 (지적사항 #3 해결: Firebase 차감 실패 시 로컬로 넘어가지 않고 즉시 실패 반환)
 export async function redeemGiftCardAsync(params: {
   code: string;
@@ -465,19 +707,73 @@ export async function updateGiftCardDeliveryAsync(
   return card;
 }
 
-// 5. 당일(또는 과거 미발송) 예약 발송 카드 조회
-export async function getDueScheduledGiftCardsAsync(maxDateEst: string): Promise<GiftCard[]> {
+// 5. 당일(또는 과거 미발송) 예약 발송 카드 조회 (락 만료된 SENDING 포함)
+export async function getDueScheduledGiftCardsAsync(
+  maxDateEst: string,
+  maxRetries = 3
+): Promise<GiftCard[]> {
   if (isFirebaseConfigured()) {
-    return await getPendingScheduledCardsFromFirebase(maxDateEst);
+    return await getPendingScheduledCardsFromFirebase(maxDateEst, maxRetries);
   }
 
-  return Object.values(localStore.cards).filter(
-    (card) =>
-      card.status === 'ACTIVE' &&
-      card.deliveryStatus === 'PENDING_SCHEDULED' &&
-      Boolean(card.scheduledDeliveryDate) &&
-      (card.scheduledDeliveryDate as string) <= maxDateEst
-  );
+  const nowMs = Date.now();
+  return Object.values(localStore.cards).filter((card) => {
+    if (card.status !== 'ACTIVE') return false;
+    if (!card.scheduledDeliveryDate || card.scheduledDeliveryDate > maxDateEst) return false;
+    const retryCount = typeof card.scheduledRetryCount === 'number' ? card.scheduledRetryCount : 0;
+    if (retryCount >= maxRetries) return false;
+
+    if (card.deliveryStatus === 'PENDING_SCHEDULED') return true;
+    if (card.deliveryStatus === 'SENDING') {
+      const lockMs = card.scheduledLockUntil ? new Date(card.scheduledLockUntil).getTime() : 0;
+      return !Number.isFinite(lockMs) || lockMs <= nowMs;
+    }
+    return false;
+  });
+}
+
+// 5-B. 예약 발송 크론 처리 전 원자적 선점 락
+export async function claimScheduledDeliveryCardAsync(
+  code: string,
+  maxDateEst: string,
+  maxRetries = 3
+): Promise<{ acquired: boolean; card?: GiftCard; attempt?: number }> {
+  const normalized = normalizeGiftCardCode(code);
+  if (!normalized) return { acquired: false };
+
+  if (isFirebaseConfigured()) {
+    return await claimScheduledDeliveryCardInFirebase(normalized, maxDateEst, maxRetries);
+  }
+
+  const card = localStore.cards[normalized];
+  if (!card) return { acquired: false };
+
+  const nowMs = Date.now();
+  const retryCount = typeof card.scheduledRetryCount === 'number' ? card.scheduledRetryCount : 0;
+  if (
+    card.status !== 'ACTIVE' ||
+    !card.scheduledDeliveryDate ||
+    card.scheduledDeliveryDate > maxDateEst ||
+    retryCount >= maxRetries
+  ) {
+    return { acquired: false, card };
+  }
+
+  const isPending = card.deliveryStatus === 'PENDING_SCHEDULED';
+  const lockMs = card.scheduledLockUntil ? new Date(card.scheduledLockUntil).getTime() : 0;
+  const isStaleSending =
+    card.deliveryStatus === 'SENDING' && (!Number.isFinite(lockMs) || lockMs <= nowMs);
+
+  if (!isPending && !isStaleSending) {
+    return { acquired: false, card };
+  }
+
+  const attempt = retryCount + 1;
+  card.deliveryStatus = 'SENDING';
+  card.scheduledLockUntil = new Date(nowMs + LOCAL_SCHEDULED_LOCK_MS).toISOString();
+  card.scheduledRetryCount = attempt;
+  saveStoreStrict(localStore);
+  return { acquired: true, card, attempt };
 }
 
 // 6. Staff POS 판매 내역 목록용 전체 카드 조회 (Firebase 설정 시 오직 Firestore만 사용, 로컬 Fallback 금지)

@@ -71,6 +71,7 @@ function formatDeliveryStatus(status: string | undefined, lang: 'ko' | 'en'): st
   if (lang === 'ko') {
     if (status === 'SENT') return '발송 완료';
     if (status === 'PENDING_SCHEDULED') return '예약 발송 대기';
+    if (status === 'SENDING' || status === 'DISPATCHING') return '발송 중';
     if (status === 'PARTIAL') return '부분 발송';
     if (status === 'SKIPPED_NO_CREDENTIALS') return '발송 생략(테스트)';
     if (status === 'FAILED') return '발송 실패';
@@ -78,6 +79,7 @@ function formatDeliveryStatus(status: string | undefined, lang: 'ko' | 'en'): st
   }
   if (status === 'SENT') return 'Delivered';
   if (status === 'PENDING_SCHEDULED') return 'Scheduled';
+  if (status === 'SENDING' || status === 'DISPATCHING') return 'Sending';
   if (status === 'PARTIAL') return 'Partial';
   if (status === 'SKIPPED_NO_CREDENTIALS') return 'Skipped (Test)';
   if (status === 'FAILED') return 'Failed';

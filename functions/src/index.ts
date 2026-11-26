@@ -4,10 +4,7 @@ import crypto from 'crypto';
 import {
   ACTIVE_PROMOTION,
   calculatePromotionDiscount,
-  getDueScheduledGiftCardsAsync,
   getGiftCardByCodeAsync,
-  getTodayEstDateString,
-  issueGiftCard,
   redeemGiftCardAsync,
   updateGiftCardDeliveryAsync,
 } from '../../src/lib/storage';
@@ -27,11 +24,19 @@ import {
   localizeTxSummary,
   maskName,
   normalizeGiftCardCode,
-  normalizeUsPhone,
   validateCodeEnvironmentMatch,
   validateResendContacts,
 } from '../../src/lib/barcode';
 import { dispatchGiftCardNotifications } from '../../src/lib/notifications';
+import {
+  fulfillVerifiedGiftCardFromClient,
+  handleStripeWebhookEvent,
+  recordPendingGiftOrderDraft,
+  resolveExpectedChargeForClientIssue,
+  runScheduledGiftCardDelivery,
+  sanitizeGiftMessage,
+  sanitizeScheduledDate,
+} from '../../src/lib/gift-card-fulfillment';
 import { handleListGiftCardSales } from '../../src/lib/gift-card-sales';
 import {
   handleAdminBookings,
@@ -214,11 +219,16 @@ export const api = onRequest({ region: 'us-central1', invoker: 'public' }, async
       const body = parseJsonBody(req.body);
       const {
         faceValue,
+        designId,
         buyerEmail,
         buyerName,
+        buyerPhone,
         recipientType,
         recipientName,
         recipientEmail,
+        recipientPhone,
+        message,
+        scheduledDeliveryDate,
         demoMode,
       } = body;
 
@@ -243,18 +253,37 @@ export const api = onRequest({ region: 'us-central1', invoker: 'public' }, async
 
       const calculation = calculatePromotionDiscount(amount);
       const requestedDemoMode = Boolean(demoMode);
+      const cleanRecipientType: 'self' | 'gift' = recipientType === 'gift' ? 'gift' : 'self';
+
       const paymentIntent = await createStripePaymentIntent({
         amountInDollars: calculation.chargeAmount,
         faceValue: calculation.faceValue,
         buyerEmail: String(buyerEmail).trim(),
         demoMode: requestedDemoMode,
         metadata: {
-          buyerName: String(buyerName).trim(),
-          recipientType: recipientType || 'self',
-          recipientName: String(recipientName || buyerName).trim(),
+          recipientType: cleanRecipientType,
           discountRate: `${calculation.discountRate}%`,
           discountAmount: `$${calculation.discountAmount}`,
         },
+      });
+
+      await recordPendingGiftOrderDraft({
+        paymentIntentId: paymentIntent.paymentIntentId,
+        faceValue: calculation.faceValue,
+        expectedChargeAmount: calculation.chargeAmount,
+        discountRate: calculation.discountRate,
+        discountAmount: calculation.discountAmount,
+        promotionId: calculation.isPromoActive ? calculation.promotion.id : undefined,
+        designId,
+        buyerName: String(buyerName).trim(),
+        buyerEmail: String(buyerEmail).trim(),
+        buyerPhone: typeof buyerPhone === 'string' ? buyerPhone : undefined,
+        recipientType: cleanRecipientType,
+        recipientName: typeof recipientName === 'string' ? recipientName : undefined,
+        recipientEmail: typeof recipientEmail === 'string' ? recipientEmail : undefined,
+        recipientPhone: typeof recipientPhone === 'string' ? recipientPhone : undefined,
+        message: sanitizeGiftMessage(message),
+        scheduledDeliveryDate: sanitizeScheduledDate(scheduledDeliveryDate),
       });
 
       res.status(200).json({
@@ -273,6 +302,20 @@ export const api = onRequest({ region: 'us-central1', invoker: 'public' }, async
         error: getErrorMessage(error, 'Stripe 결제 인텐트 생성에 실패했습니다.'),
       });
     }
+    return;
+  }
+
+  // 2.5. POST /api/webhooks/stripe (원문 rawBody 서명 검증 + 멱등 백업 발급)
+  if (route === '/api/webhooks/stripe' && method === 'POST') {
+    const rawBody = req.rawBody;
+    const signature = getHeaderString(req.headers['stripe-signature']);
+    if (!rawBody || !Buffer.isBuffer(rawBody) || rawBody.length === 0) {
+      res.status(400).json({ error: 'Missing raw webhook request body.' });
+      return;
+    }
+
+    const result = await handleStripeWebhookEvent(rawBody, signature);
+    res.status(result.status).json(result.body);
     return;
   }
 
@@ -413,58 +456,36 @@ export const api = onRequest({ region: 'us-central1', invoker: 'public' }, async
         return;
       }
 
-      const calc = calculatePromotionDiscount(amount);
+      const { expectedChargeDollars, promotionId } = await resolveExpectedChargeForClientIssue(
+        String(stripePaymentIntentId),
+        amount
+      );
 
       await verifySucceededPaymentIntent({
         paymentIntentId: stripePaymentIntentId,
-        expectedChargeDollars: calc.chargeAmount,
-        expectedFaceValue: calc.faceValue,
+        expectedChargeDollars,
+        expectedFaceValue: amount,
       });
 
-      const giftCard = await issueGiftCard({
-        faceValue: calc.faceValue,
-        paidAmount: calc.chargeAmount,
+      const result = await fulfillVerifiedGiftCardFromClient({
+        faceValue: amount,
+        paidAmount: expectedChargeDollars,
+        promotionId,
         designId,
         buyerName: String(buyerName).trim(),
         buyerEmail: String(buyerEmail).trim(),
-        buyerPhone: normalizeUsPhone(buyerPhone),
-        recipientType: recipientType || 'self',
+        buyerPhone: typeof buyerPhone === 'string' ? buyerPhone : undefined,
+        recipientType: recipientType === 'gift' ? 'gift' : 'self',
         recipientName: recipientName ? String(recipientName).trim() : undefined,
         recipientEmail: recipientEmail ? String(recipientEmail).trim() : undefined,
-        recipientPhone: normalizeUsPhone(recipientPhone),
-        message,
-        scheduledDeliveryDate,
-        stripePaymentIntentId,
+        recipientPhone: typeof recipientPhone === 'string' ? recipientPhone : undefined,
+        message: typeof message === 'string' ? message : undefined,
+        scheduledDeliveryDate:
+          typeof scheduledDeliveryDate === 'string' ? scheduledDeliveryDate : undefined,
+        stripePaymentIntentId: String(stripePaymentIntentId),
       });
 
-      let delivery: Awaited<ReturnType<typeof dispatchGiftCardNotifications>> | null = null;
-      try {
-        delivery = await dispatchGiftCardNotifications(giftCard);
-      } catch (dispatchErr) {
-        console.error('Non-fatal notification dispatch error:', dispatchErr);
-      }
-
-      res.status(200).json({
-        success: true,
-        giftCard: {
-          code: giftCard.code,
-          initialBalance: giftCard.initialBalance,
-          currentBalance: giftCard.currentBalance,
-          paidAmount: giftCard.paidAmount,
-          currency: giftCard.currency,
-          status: giftCard.status,
-          designId: giftCard.designId || 'signature-gold',
-          recipientName: giftCard.recipientName,
-          qrCodeDataUrl: giftCard.qrCodeDataUrl,
-          barcodeDataUrl: giftCard.barcodeDataUrl,
-          scheduledDeliveryDate: giftCard.scheduledDeliveryDate,
-          deliveryStatus: delivery?.deliveryStatus || giftCard.deliveryStatus,
-          createdAt: giftCard.createdAt,
-          expiresAt: null,
-        },
-        delivery,
-        message: '기프트 카드가 성공적으로 발급되었습니다. (유효기간: 무제한)',
-      });
+      res.status(result.status).json(result.body);
     } catch (error: unknown) {
       console.error('Error issuing gift card:', error);
       res.status(400).json({
@@ -745,17 +766,10 @@ export const scheduledGiftCardDelivery = onSchedule(
     schedule: '0 8 * * *',
     timeZone: 'America/New_York',
     region: 'us-central1',
+    timeoutSeconds: 300,
   },
   async () => {
-    const todayEst = getTodayEstDateString();
-    const dueCards = await getDueScheduledGiftCardsAsync(todayEst);
-
-    for (const card of dueCards) {
-      try {
-        await dispatchGiftCardNotifications(card, { forceImmediate: true });
-      } catch (err) {
-        console.error(`Failed scheduled delivery for ${card.code}:`, err);
-      }
-    }
+    const summary = await runScheduledGiftCardDelivery();
+    console.log('[scheduledGiftCardDelivery] Completed:', JSON.stringify(summary));
   }
 );

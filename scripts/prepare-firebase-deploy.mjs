@@ -142,6 +142,7 @@ async function main() {
     STRIPE_SECRET_KEY:
       targetEnv.STRIPE_SECRET_KEY ||
       (target === 'production' ? 'sk_live_placeholder' : 'sk_test_sample'),
+    STRIPE_WEBHOOK_SECRET: targetEnv.STRIPE_WEBHOOK_SECRET || '',
     ALLOW_DEMO_CHECKOUT:
       target === 'production'
         ? 'false'
