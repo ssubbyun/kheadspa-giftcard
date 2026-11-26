@@ -10,7 +10,7 @@ import {
   isValidEmail,
   normalizeUsPhone,
 } from './barcode';
-import { ChannelDispatchResult, sendSms } from './notifications';
+import { ChannelDispatchResult, isCarrierSafeSmsUrl, sendSms } from './notifications';
 import {
   BLOWOUT_ADDON_OPTIONS,
   BOOKING_POLICY_VERSION,
@@ -2067,6 +2067,21 @@ export async function sendAdminBookingNotificationEmail(
   }
 }
 
+export function buildBookingConfirmationSmsBody(booking: BookingRecord): string {
+  const branch = BRANCHES[booking.branchId];
+  const branchName = branch ? branch.nameEn : booking.branchId;
+  const appBaseUrl = (
+    process.env.NEXT_PUBLIC_APP_URL || 'https://kheadspa-giftcard-staging.web.app'
+  ).replace(/\/+$/, '');
+  const manageUrl = `${appBaseUrl}/book?tab=lookup`;
+  const subjectPrefix = isTestEnvironment() ? '[TEST] ' : '';
+  const tailSegment = isCarrierSafeSmsUrl(manageUrl)
+    ? `Manage: ${manageUrl}`
+    : 'Check your email for details.';
+
+  return `${subjectPrefix}K-headspa & wellness: Appointment confirmed (${booking.bookingCode}) at ${branchName} on ${booking.dateKey} at ${formatMinutesLabel(booking.startMin)} ET. ${tailSegment}`;
+}
+
 export async function sendBookingConfirmationSms(
   booking: BookingRecord
 ): Promise<ChannelDispatchResult> {
@@ -2081,15 +2096,7 @@ export async function sendBookingConfirmationSms(
     return { sent: false, skipped: true, reason: 'Customer opted out of text notifications' };
   }
 
-  const branch = BRANCHES[booking.branchId];
-  const branchName = branch ? branch.nameEn : booking.branchId;
-  const appBaseUrl = (
-    process.env.NEXT_PUBLIC_APP_URL || 'https://kheadspa-giftcard-staging.web.app'
-  ).replace(/\/+$/, '');
-  const manageUrl = `${appBaseUrl}/book?tab=lookup`;
-  const subjectPrefix = isTestEnvironment() ? '[TEST] ' : '';
-
-  const smsBody = `${subjectPrefix}[K-headspa & wellness] Appointment Confirmed! Code: ${booking.bookingCode}. Studio: ${branchName}. Date: ${booking.dateKey} at ${formatMinutesLabel(booking.startMin)} (ET). Manage your appointment: ${manageUrl}`;
+  const smsBody = buildBookingConfirmationSmsBody(booking);
 
   try {
     return await sendSms({
@@ -2114,7 +2121,7 @@ export async function sendBookingCancellationSms(
   const branch = BRANCHES[booking.branchId];
   const branchName = branch ? branch.nameEn : booking.branchId;
   const subjectPrefix = isTestEnvironment() ? '[TEST] ' : '';
-  const smsBody = `${subjectPrefix}[K-headspa & wellness] Your appointment (${booking.bookingCode}) at ${branchName} on ${booking.dateKey} has been canceled.`;
+  const smsBody = `${subjectPrefix}K-headspa & wellness: Your appointment (${booking.bookingCode}) at ${branchName} on ${booking.dateKey} has been canceled.`;
 
   try {
     return await sendSms({

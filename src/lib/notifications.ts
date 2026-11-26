@@ -237,19 +237,59 @@ export function formatSmsPersonalMessage(raw?: string): string | undefined {
   return `${normalized.slice(0, maxLen - 3).trimEnd()}...`;
 }
 
+const CARRIER_FILTERED_SHARED_HOST_SUFFIXES = [
+  '.web.app',
+  '.firebaseapp.com',
+  '.vercel.app',
+  '.netlify.app',
+  '.pages.dev',
+  '.ngrok.io',
+  '.ngrok-free.app',
+];
+
+/**
+ * 미국 A2P 10DLC 통신사 스팸 필터(Error 30007 / undelivered)는
+ * *.web.app 등 공용 호스팅 도메인 URL이 포함된 SMS를 차단합니다.
+ * - SMS_INCLUDE_LINKS=false|0|off: 브랜드 도메인 포함 모든 SMS URL 제외(긴급 스위치)
+ * - SMS_INCLUDE_LINKS=true|1|on: 명시적 허용
+ * - 기본(auto): 공식 브랜드 도메인만 포함, 공용 호스팅/localhost URL 자동 제외
+ */
+export function isCarrierSafeSmsUrl(rawUrl?: string): boolean {
+  if (!rawUrl || typeof rawUrl !== 'string') return false;
+  const flag = (process.env.SMS_INCLUDE_LINKS || 'auto').trim().toLowerCase();
+  if (flag === 'false' || flag === '0' || flag === 'off') return false;
+  if (flag === 'true' || flag === '1' || flag === 'on') return true;
+
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    if (!host || host === 'localhost' || host === '127.0.0.1') return false;
+    if (CARRIER_FILTERED_SHARED_HOST_SUFFIXES.some((suffix) => host.endsWith(suffix))) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function buildGiftCardSmsBody(card: GiftCard): string {
   const subjectPrefix = isTestEnvironment() ? '[TEST] ' : '';
   const voucherUrl = getVoucherUrl(card.code);
   const personalMsg = formatSmsPersonalMessage(card.message);
   const msgSegment = personalMsg ? ` Msg: "${personalMsg}"` : '';
   const branchInfo = 'Valid at Manhattan, Norwood & Fort Lee.';
+  const tailSegment = isCarrierSafeSmsUrl(voucherUrl)
+    ? `Voucher: ${voucherUrl}`
+    : 'Check your email for your barcode voucher.';
 
   if (card.recipientType === 'gift') {
     const sender = (card.buyerName || 'A friend').replace(/\s+/g, ' ').trim();
-    return `${subjectPrefix}[K-headspa & wellness] ${sender} sent you a $${card.initialBalance.toFixed(2)} Gift Card! Code: ${card.code}.${msgSegment} ${branchInfo} Voucher: ${voucherUrl}`;
+    return `${subjectPrefix}K-headspa & wellness: ${sender} sent you a $${card.initialBalance.toFixed(2)} Gift Card. Code: ${card.code}.${msgSegment} ${branchInfo} ${tailSegment}`;
   }
 
-  return `${subjectPrefix}[K-headspa & wellness] Your $${card.initialBalance.toFixed(2)} Gift Card is ready! Code: ${card.code}.${msgSegment} ${branchInfo} Voucher: ${voucherUrl}`;
+  return `${subjectPrefix}K-headspa & wellness: Your $${card.initialBalance.toFixed(2)} Gift Card is ready. Code: ${card.code}.${msgSegment} ${branchInfo} ${tailSegment}`;
 }
 
 export function buildRecipientEmailPayload(card: GiftCard): RecipientEmailPayload {

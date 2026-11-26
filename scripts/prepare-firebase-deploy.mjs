@@ -164,6 +164,7 @@ async function main() {
     SMS_PROVIDER: targetEnv.SMS_PROVIDER || 'auto',
     GIFT_SMS_PROVIDER: targetEnv.GIFT_SMS_PROVIDER || '',
     BOOKING_SMS_PROVIDER: targetEnv.BOOKING_SMS_PROVIDER || '',
+    SMS_INCLUDE_LINKS: targetEnv.SMS_INCLUDE_LINKS || 'auto',
     QUO_API_KEY: targetEnv.QUO_API_KEY || '',
     QUO_PHONE_NUMBER_ID: targetEnv.QUO_PHONE_NUMBER_ID || '',
     QUO_FROM_NUMBER: targetEnv.QUO_FROM_NUMBER || '',

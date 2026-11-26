@@ -2157,6 +2157,8 @@ async function runTests() {
       SMS_PROVIDER: process.env.SMS_PROVIDER,
       GIFT_SMS_PROVIDER: process.env.GIFT_SMS_PROVIDER,
       BOOKING_SMS_PROVIDER: process.env.BOOKING_SMS_PROVIDER,
+      SMS_INCLUDE_LINKS: process.env.SMS_INCLUDE_LINKS,
+      NEXT_PUBLIC_APP_URL: process.env.NEXT_PUBLIC_APP_URL,
       QUO_API_KEY: process.env.QUO_API_KEY,
       QUO_PHONE_NUMBER_ID: process.env.QUO_PHONE_NUMBER_ID,
       QUO_FROM_NUMBER: process.env.QUO_FROM_NUMBER,
@@ -2227,7 +2229,34 @@ async function runTests() {
       assert(smsBody.includes('TEST-QA71-QUO1-MSG1'), 'Gift SMS must include 16-char code');
       assert(smsBody.includes('With heartfelt gratitude-enjoy & relax! See you soon.'), 'Gift SMS must normalize em-dash/newline without HTML escaping &');
       assert(!smsBody.includes('&amp;'), 'Gift SMS must never HTML-escape characters');
-      assert(smsBody.includes('?card=TEST-QA71-QUO1-MSG1'), 'Gift SMS must include voucher URL');
+      assert(smsBody.includes('?card=TEST-QA71-QUO1-MSG1'), 'Gift SMS must include voucher URL on brand domain');
+
+      // 1b. Shared hosting domains (*.web.app / *.firebaseapp.com) and SMS_INCLUDE_LINKS=false must omit URLs to avoid US carrier 30007 filtering
+      assert.strictEqual(mod.isCarrierSafeSmsUrl('https://gift.kheadspawellness.com/?card=1'), true);
+      assert.strictEqual(mod.isCarrierSafeSmsUrl('https://kheadspa-giftcard-staging.web.app/?card=1'), false);
+      assert.strictEqual(mod.isCarrierSafeSmsUrl('https://kheadspa-giftcard-staging.firebaseapp.com/book'), false);
+
+      process.env.NEXT_PUBLIC_APP_URL = 'https://kheadspa-giftcard-staging.web.app';
+      const stagingGiftSms = mod.buildGiftCardSmsBody(sampleCard);
+      assert(!stagingGiftSms.includes('web.app'), 'Staging gift SMS must omit *.web.app shared hosting URL');
+      assert(stagingGiftSms.includes('TEST-QA71-QUO1-MSG1'), 'Staging gift SMS must still include code');
+      assert(stagingGiftSms.includes('Manhattan, Norwood & Fort Lee'), 'Staging gift SMS must still include branch guide');
+
+      const stagingBkSms = mod.buildBookingConfirmationSmsBody({
+        id: 'bk_qa71_stg',
+        bookingCode: 'TEST-BK-URL01',
+        branchId: 'fort-lee',
+        dateKey: '2026-12-05',
+        startMin: 600,
+      });
+      assert(!stagingBkSms.includes('web.app'), 'Staging booking SMS must omit *.web.app shared hosting URL');
+      assert(stagingBkSms.includes('TEST-BK-URL01'), 'Staging booking SMS must include booking code');
+
+      process.env.NEXT_PUBLIC_APP_URL = 'https://gift.kheadspawellness.com';
+      process.env.SMS_INCLUDE_LINKS = 'false';
+      assert.strictEqual(mod.isCarrierSafeSmsUrl('https://gift.kheadspawellness.com/?card=1'), false);
+      assert(!mod.buildGiftCardSmsBody(sampleCard).includes('https://'), 'SMS_INCLUDE_LINKS=false must strip links');
+      process.env.SMS_INCLUDE_LINKS = 'auto';
 
       // 2. Quo dispatch uses raw API key (NO Bearer), phoneNumberId, userId, setInboxStatus
       const quoRes = await mod.sendSms({ to: '(201) 899-1724', body: smsBody, channel: 'gift' });
@@ -3617,7 +3646,7 @@ function runStaticChecks(invariants) {
       if (!engineSrc.includes("channel: 'booking'")) {
         throw new Error('booking-engine.ts must route booking SMS through sendSms with channel: booking');
       }
-      for (const envKey of ['SMS_PROVIDER', 'QUO_API_KEY', 'QUO_PHONE_NUMBER_ID', 'QUO_FROM_NUMBER', 'QUO_USER_ID', 'QUO_BASE_URL', 'QUO_INBOX_STATUS']) {
+      for (const envKey of ['SMS_PROVIDER', 'SMS_INCLUDE_LINKS', 'QUO_API_KEY', 'QUO_PHONE_NUMBER_ID', 'QUO_FROM_NUMBER', 'QUO_USER_ID', 'QUO_BASE_URL', 'QUO_INBOX_STATUS']) {
         if (!prepSrc.includes(envKey)) {
           throw new Error(`prepare-firebase-deploy.mjs missing ${envKey}`);
         }

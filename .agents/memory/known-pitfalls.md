@@ -256,6 +256,15 @@
 
 ---
 
+## PITFALL-023: SMS 본문 내 `*.web.app` 공용 호스팅 URL 포함으로 인한 미국 통신사 A2P 10DLC 차단 (`undelivered`)
+- **증상**: Quo REST API(`POST /v1/messages`)는 `HTTP 202`로 정상 접수되지만 2~3초 후 `GET /v1/messages/{id}` 상태가 `undelivered`로 전환됨 (동일 발신·수신 번호에서 링크 없는 일반 문자는 `delivered` 성공).
+- **근본 원인**: 스테이징 `NEXT_PUBLIC_APP_URL`(`https://kheadspa-giftcard-staging.web.app`)이 SMS 본문에 그대로 삽입되면서 미국 이동통신사 A2P 10DLC 스팸 필터(Error 30007)가 공용 호스팅 도메인(`*.web.app`, `*.firebaseapp.com`) 링크를 피싱 의심으로 자동 차단함.
+- **절대 금지**: `*.web.app`, `*.firebaseapp.com`, `localhost` 등 공용/임시 호스팅 URL을 SMS 본문에 직접 삽입 금지.
+- **올바른 패턴**: `src/lib/notifications.ts`의 `isCarrierSafeSmsUrl()`로 공식 브랜드 도메인(`https://gift.kheadspawellness.com`)일 때만 링크를 포함하고 공용 호스팅 URL은 이메일 확인 안내 문구로 자동 대체하며, `SMS_INCLUDE_LINKS=false` 긴급 차단 스위치를 병행 지원.
+- **회귀 테스트 ID**: `QA-71`, `QA-72`
+
+---
+
 ## 신규 버그 사후 기록 템플릿 (Postmortem Template)
 새로운 버그를 해결할 때마다 아래 형식으로 이 파일에 추가하고 대응하는 회귀 테스트를 `run-qa-suite.mjs`에 등록하세요:
 
