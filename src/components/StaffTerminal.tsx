@@ -33,6 +33,7 @@ interface SafeCardView {
   recipientMaskedName?: string;
   recipientName?: string;
   deliveryStatus?: string;
+  message?: string | null;
   expiresAt: string | null;
 }
 
@@ -128,7 +129,10 @@ export default function StaffTerminal({ lang, appEnv = 'production' }: StaffTerm
       );
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Card not found.');
-      setCard(data.card);
+      setCard({
+        ...data.card,
+        ...(data.staffMeta?.message ? { message: data.staffMeta.message } : {}),
+      });
       setRedeemAmount(Math.min(data.card.currentBalance, 150).toString());
     } catch (err: unknown) {
       setError(getErrorMessage(err, 'Card lookup failed'));
@@ -243,7 +247,7 @@ export default function StaffTerminal({ lang, appEnv = 'production' }: StaffTerm
       } else if (status === 'SKIPPED_NO_CREDENTIALS') {
         setSuccessMsg(
           lang === 'ko'
-            ? '연락처는 저장되었으나 Resend/Twilio API 키가 아직 비어 있어 발송이 스킵되었습니다.'
+            ? '연락처는 저장되었으나 이메일/SMS API 키가 아직 비어 있어 발송이 스킵되었습니다.'
             : 'Contact updated, but Email/SMS API keys are not configured yet.'
         );
       } else {
@@ -645,6 +649,18 @@ export default function StaffTerminal({ lang, appEnv = 'production' }: StaffTerm
                 {lang === 'ko' ? '유효기간: 무제한' : 'Validity: No Expiration'}
               </span>
             </div>
+
+            {card.message && (
+              <div
+                data-testid="pos-personal-message"
+                className="p-3 rounded-xl bg-white border border-[#ece0d8] text-xs text-[#424844] whitespace-pre-line break-words"
+              >
+                <span className="block text-[10px] font-bold uppercase tracking-wider text-[#775a19] mb-1">
+                  {lang === 'ko' ? '개인 메시지' : 'Personal Message'}
+                </span>
+                {card.message}
+              </div>
+            )}
 
             {/* 이메일 / SMS 재발송 접이식 패널 */}
             <div className="border-t border-[#ece0d8] pt-2.5">

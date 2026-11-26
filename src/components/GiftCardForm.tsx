@@ -74,7 +74,7 @@ const MESSAGE_INSPIRATIONS: Array<{ labelEn: string; labelKo: string; textEn: st
   {
     labelEn: 'Thank You',
     labelKo: '감사 인사',
-    textEn: 'With heartfelt gratitude—enjoy a serene sanctuary session on me.',
+    textEn: 'With heartfelt gratitude - enjoy a serene sanctuary session on me.',
     textKo: '늘 감사한 마음을 담아, 지친 몸과 마음을 다독이는 스파 시간을 선물합니다.',
   },
 ];
@@ -1055,8 +1055,8 @@ export default function GiftCardForm({
                     <Smartphone className="w-3.5 h-3.5 text-[#775a19]" />
                     <span>
                       {lang === 'ko'
-                        ? '받는 분 연락처 (선택 입력)'
-                        : 'Recipient Phone Number (Optional)'}
+                        ? '받는 분 연락처 (선택 — 문자 바우처 발송)'
+                        : 'Recipient Phone Number (Optional — SMS Voucher)'}
                     </span>
                   </label>
                   <input
@@ -1160,14 +1160,20 @@ export default function GiftCardForm({
 
           {/* 선물 메시지 + 영감 칩 */}
           <div className="space-y-2 text-xs">
-            <label className="block text-[#424844] font-medium">
-              {lang === 'ko' ? '개인 메시지 (선택)' : 'Personal Message (Optional)'}
-            </label>
+            <div className="flex items-center justify-between gap-2">
+              <label className="block text-[#424844] font-medium">
+                {lang === 'ko' ? '개인 메시지 (선택)' : 'Personal Message (Optional)'}
+              </label>
+              <span className="text-[10px] text-[#737874] tabular-nums">
+                {message.length}/250
+              </span>
+            </div>
             <textarea
               rows={2}
+              maxLength={250}
               disabled={Boolean(clientSecret)}
               value={message}
-              onChange={(e) => setMessage(e.target.value)}
+              onChange={(e) => setMessage(e.target.value.slice(0, 250))}
               placeholder={
                 lang === 'ko'
                   ? '따뜻한 헤드스파 힐링을 선물합니다.'
@@ -1561,6 +1567,17 @@ export default function GiftCardForm({
                   </strong>
                 </div>
               </div>
+
+              {issuedCard.message && (
+                <div className="border-t border-[#ece0d8] pt-3 text-xs">
+                  <span className="text-[#737874] block mb-1">
+                    {lang === 'ko' ? '개인 메시지:' : 'Personal Message:'}
+                  </span>
+                  <p className="text-[#061910] bg-[#fef1e9] p-2.5 rounded-xl border border-[#ece0d8] whitespace-pre-line break-words">
+                    {issuedCard.message}
+                  </p>
+                </div>
+              )}
             </div>
 
             <div className="space-y-2.5">

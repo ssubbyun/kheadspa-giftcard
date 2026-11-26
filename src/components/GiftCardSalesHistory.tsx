@@ -601,11 +601,34 @@ export default function GiftCardSalesHistory({
                               {item.recipientEmail}
                             </div>
                           )}
+                          {item.recipientPhone && (
+                            <div className="text-[11px] text-[#5c6560] font-mono">
+                              {item.recipientPhone}
+                            </div>
+                          )}
                         </>
                       ) : (
-                        <span className="text-[11px] text-[#737874]">
-                          {lang === 'ko' ? '본인 사용' : 'Self'}
-                        </span>
+                        <>
+                          <span className="text-[11px] text-[#737874]">
+                            {lang === 'ko' ? '본인 사용' : 'Self'}
+                          </span>
+                          {item.recipientPhone && (
+                            <div className="text-[11px] text-[#5c6560] font-mono mt-0.5">
+                              {item.recipientPhone}
+                            </div>
+                          )}
+                        </>
+                      )}
+                      {item.message && (
+                        <div
+                          data-testid="sales-personal-message"
+                          className="mt-1.5 px-2 py-1 rounded-lg bg-[#fef1e9] border border-[#ece0d8] text-[11px] text-[#424844] whitespace-pre-line break-words max-w-[220px]"
+                        >
+                          <span className="font-semibold text-[#775a19]">
+                            {lang === 'ko' ? '메시지: ' : 'Note: '}
+                          </span>
+                          {item.message}
+                        </div>
                       )}
                     </td>
                     <td className="py-3 px-3.5">{renderCodeCell(item)}</td>
@@ -715,10 +738,8 @@ export default function GiftCardSalesHistory({
                         {lang === 'ko' ? '수신자:' : 'Recipient:'}{' '}
                       </span>
                       {item.recipientType === 'gift'
-                        ? `${item.recipientName || '-'}${item.recipientEmail ? ` (${item.recipientEmail})` : ''}`
-                        : lang === 'ko'
-                          ? '본인 사용'
-                          : 'Self'}
+                        ? `${item.recipientName || '-'}${item.recipientEmail ? ` (${item.recipientEmail})` : ''}${item.recipientPhone ? ` · ${item.recipientPhone}` : ''}`
+                        : `${lang === 'ko' ? '본인 사용' : 'Self'}${item.recipientPhone ? ` · ${item.recipientPhone}` : ''}`}
                     </div>
                     <div>
                       {lang === 'ko' ? '만료: 무제한' : 'No Expiration'}
@@ -729,6 +750,18 @@ export default function GiftCardSalesHistory({
                       )}
                     </div>
                   </div>
+
+                  {item.message && (
+                    <div
+                      data-testid="sales-personal-message"
+                      className="p-2.5 rounded-xl bg-[#fef1e9] border border-[#ece0d8] text-[11px] text-[#424844] whitespace-pre-line break-words"
+                    >
+                      <span className="font-semibold text-[#775a19]">
+                        {lang === 'ko' ? '개인 메시지: ' : 'Personal Message: '}
+                      </span>
+                      {item.message}
+                    </div>
+                  )}
 
                   {item.stripePaymentIntentId && (
                     <div className="pt-1 border-t border-[#ece0d8]/60">{renderStripeRef(item)}</div>

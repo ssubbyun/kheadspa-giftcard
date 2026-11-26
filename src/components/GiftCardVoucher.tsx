@@ -41,6 +41,7 @@ interface VoucherCard {
   barcodeDataUrl?: string;
   deliveryStatus?: string;
   scheduledDeliveryDate?: string;
+  message?: string;
   createdAt: string;
   expiresAt: string | null;
 }
@@ -276,6 +277,21 @@ export default function GiftCardVoucher({ code, lang, onBack }: GiftCardVoucherP
               </div>
             </div>
           </div>
+
+          {/* 개인 메시지 (서버 정책 허용 시 노출) */}
+          {card.message && (
+            <div
+              data-testid="voucher-personal-message"
+              className="p-4 sm:p-5 rounded-2xl bg-white border border-[#ece0d8] luxury-card-shadow space-y-1.5"
+            >
+              <span className="text-[10px] font-bold uppercase tracking-[0.16em] text-[#775a19] block">
+                {lang === 'ko' ? '보내는 분의 메시지' : 'Personal Message'}
+              </span>
+              <p className="text-sm text-[#061910] leading-relaxed whitespace-pre-line break-words">
+                {card.message}
+              </p>
+            </div>
+          )}
 
           {/* 땡스기빙 $200+ 특전 배너 */}
           {card.initialBalance >= 200 && (

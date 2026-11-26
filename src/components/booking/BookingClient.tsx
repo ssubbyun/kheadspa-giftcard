@@ -1766,8 +1766,8 @@ export default function BookingClient() {
                     />
                     <p className="text-[11px] text-[#775a19] mt-1">
                       {lang === 'ko'
-                        ? '※ SMS 알림은 Twilio A2P 승인 후 2차 오픈 예정입니다.'
-                        : '※ SMS reminders will be enabled in Phase 2 upon Twilio A2P approval.'}
+                        ? '※ 예약 확정 및 변경 알림이 문자(SMS)로 발송됩니다.'
+                        : '※ Appointment confirmation and update alerts are sent via SMS.'}
                     </p>
                   </div>
                   <div>

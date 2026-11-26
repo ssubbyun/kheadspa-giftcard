@@ -402,6 +402,14 @@ export const api = onRequest({ region: 'us-central1', invoker: 'public' }, async
       res.status(200).json({
         card: safeCard,
         transactions: safeTransactions,
+        ...(isPosLookup
+          ? {
+              staffMeta: {
+                message: card.message || null,
+                recipientPhone: card.recipientPhone || null,
+              },
+            }
+          : {}),
       });
     } catch (err: unknown) {
       res.status(500).json({

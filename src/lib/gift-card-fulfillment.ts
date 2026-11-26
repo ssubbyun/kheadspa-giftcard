@@ -130,6 +130,7 @@ export function formatClientGiftCardPayload(
     status: giftCard.status,
     designId: giftCard.designId || 'signature-gold',
     recipientName: giftCard.recipientName,
+    ...(giftCard.message ? { message: giftCard.message } : {}),
     qrCodeDataUrl: giftCard.qrCodeDataUrl,
     barcodeDataUrl: giftCard.barcodeDataUrl,
     scheduledDeliveryDate: giftCard.scheduledDeliveryDate,

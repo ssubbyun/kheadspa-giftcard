@@ -40,6 +40,8 @@ export interface GiftCardSaleItem {
   recipientType: 'self' | 'gift';
   recipientName?: string;
   recipientEmail?: string;
+  recipientPhone?: string;
+  message?: string;
   scheduledDeliveryDate?: string;
   deliveryStatus?: GiftCard['deliveryStatus'];
   expiresAt: string | null;
@@ -184,6 +186,8 @@ function toSaleItem(card: GiftCard): GiftCardSaleItem {
     recipientType,
     recipientName: card.recipientName,
     recipientEmail: card.recipientEmail,
+    recipientPhone: card.recipientPhone,
+    message: card.message,
     scheduledDeliveryDate: card.scheduledDeliveryDate,
     deliveryStatus: card.deliveryStatus,
     expiresAt: null,
@@ -252,6 +256,8 @@ export function filterAndPaginateGiftCardSales(
           card.buyerEmail || '',
           card.recipientName || '',
           card.recipientEmail || '',
+          card.recipientPhone || '',
+          card.message || '',
           card.code || '',
           card.stripePaymentIntentId || '',
         ];

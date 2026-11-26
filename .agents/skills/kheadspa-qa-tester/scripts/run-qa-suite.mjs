@@ -2149,6 +2149,160 @@ async function runTests() {
     }
   });
 
+  await test('QA-71', 'Quo SMS dispatch (no-Bearer auth, phoneNumberId, US +1 guard, 402/429 non-fatal, Twilio rollback switch, branch+message SMS, booking SMS, sales message)', async () => {
+    const origFetch = global.fetch;
+    const savedEnv = {
+      APP_ENV: process.env.APP_ENV,
+      NEXT_PUBLIC_APP_ENV: process.env.NEXT_PUBLIC_APP_ENV,
+      SMS_PROVIDER: process.env.SMS_PROVIDER,
+      GIFT_SMS_PROVIDER: process.env.GIFT_SMS_PROVIDER,
+      BOOKING_SMS_PROVIDER: process.env.BOOKING_SMS_PROVIDER,
+      QUO_API_KEY: process.env.QUO_API_KEY,
+      QUO_PHONE_NUMBER_ID: process.env.QUO_PHONE_NUMBER_ID,
+      QUO_FROM_NUMBER: process.env.QUO_FROM_NUMBER,
+      QUO_USER_ID: process.env.QUO_USER_ID,
+      QUO_BASE_URL: process.env.QUO_BASE_URL,
+      QUO_INBOX_STATUS: process.env.QUO_INBOX_STATUS,
+      TWILIO_ACCOUNT_SID: process.env.TWILIO_ACCOUNT_SID,
+      TWILIO_AUTH_TOKEN: process.env.TWILIO_AUTH_TOKEN,
+      TWILIO_FROM_NUMBER: process.env.TWILIO_FROM_NUMBER,
+    };
+
+    try {
+      process.env.APP_ENV = 'staging';
+      process.env.NEXT_PUBLIC_APP_ENV = 'staging';
+      process.env.SMS_PROVIDER = 'quo';
+      process.env.GIFT_SMS_PROVIDER = '';
+      process.env.BOOKING_SMS_PROVIDER = '';
+      process.env.QUO_API_KEY = 'quo_mock_secret_key_for_qa71_only_1234567890';
+      process.env.QUO_PHONE_NUMBER_ID = 'PNqXJGRwBp';
+      process.env.QUO_FROM_NUMBER = '+15513054770';
+      process.env.QUO_USER_ID = 'UST5DQnEhw';
+      process.env.QUO_BASE_URL = 'https://api.quo.com/v1';
+      process.env.QUO_INBOX_STATUS = 'done';
+      process.env.TWILIO_ACCOUNT_SID = 'AC_mock_sid_qa71';
+      process.env.TWILIO_AUTH_TOKEN = 'mock_twilio_token_qa71';
+      process.env.TWILIO_FROM_NUMBER = '+15512641119';
+
+      const capturedRequests = [];
+      global.fetch = async (url, init) => {
+        capturedRequests.push({ url: String(url), init });
+        if (String(url).includes('api.quo.com')) {
+          return {
+            ok: true,
+            status: 202,
+            json: async () => ({ data: { id: 'AC_quo_qa71_msg_01', status: 'queued' } }),
+            text: async () => '{}',
+          };
+        }
+        return {
+          ok: true,
+          status: 201,
+          json: async () => ({ sid: 'SM_twilio_qa71_fallback', status: 'queued' }),
+          text: async () => '{}',
+        };
+      };
+
+      // 1. Gift card SMS body includes branch guide, GSM-7 normalized personal message (no HTML escape), code & voucher link
+      const sampleCard = {
+        id: 'gc_qa71',
+        code: 'TEST-QA71-QUO1-MSG1',
+        initialBalance: 200,
+        currentBalance: 200,
+        paidAmount: 160,
+        currency: 'USD',
+        status: 'ACTIVE',
+        buyerName: 'June',
+        buyerEmail: 'june@example.com',
+        recipientType: 'gift',
+        recipientName: 'Minseo',
+        recipientEmail: 'minseo@example.com',
+        recipientPhone: '+12018991724',
+        message: 'With heartfelt gratitude\\u2014enjoy & relax!\\nSee you soon.',
+        createdAt: new Date().toISOString(),
+        expiresAt: null,
+      };
+      const smsBody = mod.buildGiftCardSmsBody(sampleCard);
+      assert(smsBody.includes('Manhattan, Norwood & Fort Lee'), 'Gift SMS must include branch guide');
+      assert(smsBody.includes('TEST-QA71-QUO1-MSG1'), 'Gift SMS must include 16-char code');
+      assert(smsBody.includes('With heartfelt gratitude-enjoy & relax! See you soon.'), 'Gift SMS must normalize em-dash/newline without HTML escaping &');
+      assert(!smsBody.includes('&amp;'), 'Gift SMS must never HTML-escape characters');
+      assert(smsBody.includes('?card=TEST-QA71-QUO1-MSG1'), 'Gift SMS must include voucher URL');
+
+      // 2. Quo dispatch uses raw API key (NO Bearer), phoneNumberId, userId, setInboxStatus
+      const quoRes = await mod.sendSms({ to: '(201) 899-1724', body: smsBody, channel: 'gift' });
+      assert.strictEqual(quoRes.sent, true);
+      assert.strictEqual(quoRes.provider, 'quo');
+      assert.strictEqual(quoRes.messageId, 'AC_quo_qa71_msg_01');
+      const req1 = capturedRequests[0];
+      assert.strictEqual(req1.url, 'https://api.quo.com/v1/messages');
+      assert.strictEqual(req1.init.headers.Authorization, process.env.QUO_API_KEY);
+      assert(!String(req1.init.headers.Authorization).startsWith('Bearer '), 'Quo Authorization header must NOT include Bearer prefix');
+      const parsed1 = JSON.parse(req1.init.body);
+      assert.strictEqual(parsed1.from, 'PNqXJGRwBp');
+      assert.deepStrictEqual(parsed1.to, ['+12018991724']);
+      assert.strictEqual(parsed1.userId, 'UST5DQnEhw');
+      assert.strictEqual(parsed1.setInboxStatus, 'done');
+
+      // 3. International non-+1 number is cleanly skipped on Quo
+      const intlRes = await mod.sendSms({ to: '+821012345678', body: 'Hello', channel: 'gift' });
+      assert.strictEqual(intlRes.sent, false);
+      assert.strictEqual(intlRes.skipped, true);
+      assert.strictEqual(capturedRequests.length, 1, 'Intl number must not call Quo API');
+
+      // 4. Booking confirmation & cancellation SMS route through Quo
+      const mockBooking = {
+        id: 'bk_qa71',
+        bookingCode: 'KHS-QA71-0001',
+        branchId: 'fort-lee',
+        dateKey: '2026-12-05',
+        startMin: 600,
+        customerPhone: '+12018991724',
+        notificationPrefs: { appointmentReminder: 'both' },
+      };
+      const bkConfirmRes = await mod.sendBookingConfirmationSms(mockBooking);
+      assert.strictEqual(bkConfirmRes.sent, true);
+      assert.strictEqual(bkConfirmRes.provider, 'quo');
+      const bkCancelRes = await mod.sendBookingCancellationSms(mockBooking);
+      assert.strictEqual(bkCancelRes.sent, true);
+      assert.strictEqual(bkCancelRes.provider, 'quo');
+      assert.strictEqual(capturedRequests.length, 3);
+
+      // 5. Rollback switch: SMS_PROVIDER=twilio routes cleanly to Twilio without code change
+      process.env.SMS_PROVIDER = 'twilio';
+      const rbRes = await mod.sendSms({ to: '+12018991724', body: 'Rollback check', channel: 'booking' });
+      assert.strictEqual(rbRes.sent, true);
+      assert.strictEqual(rbRes.provider, 'twilio');
+      assert.strictEqual(rbRes.messageId, 'SM_twilio_qa71_fallback');
+
+      // 6. Non-fatal 402 Not Enough Credits + key redaction in error string
+      process.env.SMS_PROVIDER = 'quo';
+      global.fetch = async () => ({
+        ok: false,
+        status: 402,
+        statusText: 'Payment Required',
+        text: async () => JSON.stringify({ code: '0200402', message: 'Not enough credits for ' + process.env.QUO_API_KEY }),
+      });
+      const err402 = await mod.sendSms({ to: '+12018991724', body: 'Credit check', channel: 'gift' });
+      assert.strictEqual(err402.sent, false);
+      assert.strictEqual(err402.statusCode, 402);
+      assert.strictEqual(err402.retryable, false);
+      assert(!String(err402.error).includes(process.env.QUO_API_KEY), 'Quo API key must be redacted from error output');
+
+      // 7. GiftCardSalesHistory backend item includes message & recipientPhone
+      const salesRes = mod.filterAndPaginateGiftCardSales([sampleCard], { search: 'gratitude' });
+      assert.strictEqual(salesRes.items.length, 1);
+      assert.strictEqual(salesRes.items[0].message, sampleCard.message);
+      assert.strictEqual(salesRes.items[0].recipientPhone, '+12018991724');
+    } finally {
+      global.fetch = origFetch;
+      for (const [k, v] of Object.entries(savedEnv)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+  });
+
   process.stdout.write(JSON.stringify(results));
 }
 
@@ -3442,6 +3596,47 @@ function runStaticChecks(invariants) {
     }
   );
 
+  // QA-72: Static parity for Quo SMS provider switch, env sync, personal message in Sales/POS, and zero secret leakage
+  check(
+    'QA-72',
+    'Quo SMS env sync, dual-backend staffMeta parity, Sales/POS personal message UI, and zero tracked secrets',
+    () => {
+      const notifSrc = readText('src/lib/notifications.ts');
+      const engineSrc = readText('src/lib/booking-engine.ts');
+      const prepSrc = readText('scripts/prepare-firebase-deploy.mjs');
+      const nextCheckSrc = readText('src/app/api/gift-cards/check/route.ts');
+      const fnSrc = readText('functions/src/index.ts');
+      const salesUiSrc = readText('src/components/GiftCardSalesHistory.tsx');
+      const staffUiSrc = readText('src/components/StaffTerminal.tsx');
+
+      for (const fnName of ['export async function sendQuoSms', 'export async function sendSms', 'export function buildGiftCardSmsBody', 'export function isQuoConfigured']) {
+        if (!notifSrc.includes(fnName)) {
+          throw new Error(`notifications.ts missing ${fnName}`);
+        }
+      }
+      if (!engineSrc.includes("channel: 'booking'")) {
+        throw new Error('booking-engine.ts must route booking SMS through sendSms with channel: booking');
+      }
+      for (const envKey of ['SMS_PROVIDER', 'QUO_API_KEY', 'QUO_PHONE_NUMBER_ID', 'QUO_FROM_NUMBER', 'QUO_USER_ID', 'QUO_BASE_URL', 'QUO_INBOX_STATUS']) {
+        if (!prepSrc.includes(envKey)) {
+          throw new Error(`prepare-firebase-deploy.mjs missing ${envKey}`);
+        }
+      }
+      if (!nextCheckSrc.includes('staffMeta') || !fnSrc.includes('staffMeta')) {
+        throw new Error('Both check/route.ts and functions/src/index.ts must sync authenticated staffMeta');
+      }
+      if (!salesUiSrc.includes('sales-personal-message') || !staffUiSrc.includes('pos-personal-message')) {
+        throw new Error('GiftCardSalesHistory.tsx and StaffTerminal.tsx must render personal message');
+      }
+      for (const trackedEnv of ['.env.example', '.env.staging.example', '.env.production.example']) {
+        const txt = readText(trackedEnv);
+        if (/QUO_API_KEY=\S+/.test(txt)) {
+          throw new Error(`Tracked file ${trackedEnv} must not contain a real QUO_API_KEY value`);
+        }
+      }
+    }
+  );
+
   return results;
 }
 
@@ -3497,6 +3692,15 @@ async function main() {
       NEXT_PUBLIC_APP_URL: 'https://gift.kheadspawellness.com',
       NEXT_PUBLIC_BOOKING_URL: 'https://kheadspawellness.glossgenius.com',
       RESEND_API_KEY: '',
+      SMS_PROVIDER: '',
+      GIFT_SMS_PROVIDER: '',
+      BOOKING_SMS_PROVIDER: '',
+      QUO_API_KEY: '',
+      QUO_PHONE_NUMBER_ID: '',
+      QUO_FROM_NUMBER: '',
+      QUO_USER_ID: '',
+      QUO_BASE_URL: '',
+      QUO_INBOX_STATUS: '',
       TWILIO_ACCOUNT_SID: '',
       TWILIO_AUTH_TOKEN: '',
       TWILIO_FROM_NUMBER: '',

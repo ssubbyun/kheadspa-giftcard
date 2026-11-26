@@ -10,7 +10,7 @@ import {
   isValidEmail,
   normalizeUsPhone,
 } from './barcode';
-import { ChannelDispatchResult, sendTwilioSms } from './notifications';
+import { ChannelDispatchResult, sendSms } from './notifications';
 import {
   BLOWOUT_ADDON_OPTIONS,
   BOOKING_POLICY_VERSION,
@@ -2092,9 +2092,10 @@ export async function sendBookingConfirmationSms(
   const smsBody = `${subjectPrefix}[K-headspa & wellness] Appointment Confirmed! Code: ${booking.bookingCode}. Studio: ${branchName}. Date: ${booking.dateKey} at ${formatMinutesLabel(booking.startMin)} (ET). Manage your appointment: ${manageUrl}`;
 
   try {
-    return await sendTwilioSms({
+    return await sendSms({
       to: phone,
       body: smsBody,
+      channel: 'booking',
     });
   } catch (err: unknown) {
     const errorMsg = getErrorMessage(err, 'Failed to dispatch booking confirmation SMS');
@@ -2116,9 +2117,10 @@ export async function sendBookingCancellationSms(
   const smsBody = `${subjectPrefix}[K-headspa & wellness] Your appointment (${booking.bookingCode}) at ${branchName} on ${booking.dateKey} has been canceled.`;
 
   try {
-    return await sendTwilioSms({
+    return await sendSms({
       to: phone,
       body: smsBody,
+      channel: 'booking',
     });
   } catch (err: unknown) {
     const errorMsg = getErrorMessage(err, 'Failed to dispatch booking cancellation SMS');
