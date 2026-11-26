@@ -205,15 +205,24 @@ export const BOOKING_SERVICES: BookingServiceItem[] = [
     nameEn: 'K Head Spa — The Root Revival',
     nameKo: 'K 헤드스파 — 루트 리바이벌 (100분)',
     descriptionEn:
-      'A high-performance Korean trichology ritual dedicated to hair thinning, weakened follicles, and scalp vitality. Features high-precision follicle mapping, oxygen jet deep pore scaling, micro-galvanic infusion of concentrated cellular growth factor ampoules, and therapeutic dual-wavelength LED phototherapy to awaken dormant roots. Concludes with soothing waterfall hydrotherapy, scalp barrier tonic, and root volume rough dry.',
+      'A targeted scalp program for hair-thinning and root concerns, combining a scalp check, tailored scalp care for your hair and scalp type, ampoule application, and scalp stimulation.',
     descriptionKo:
-      '모발 가늘어짐과 약해진 모근, 두피 활력 회복에 집중한 고기능성 한국형 트리콜로지 케어입니다. 정밀 모낭 매핑, 옥시젠 젯 딥 스케일링, 성장인자 앰플 마이크로 갈바닉 침투, 듀얼 파장 LED 광선 테라피 및 워터폴 하이드로테라피로 마무리됩니다.',
+      '모발 가늘어짐과 모근 고민을 위한 집중 두피 프로그램으로, 두피 체크와 모발·두피 타입별 맞춤 케어, 앰플 도포, 두피 자극 케어를 함께 진행합니다.',
+    perfectForEn:
+      'Targeted hair-thinning and root care combining a scalp check, tailored scalp care, ampoule application, and scalp stimulation.',
+    perfectForKo:
+      '두피 체크, 맞춤 두피 케어, 앰플 도포, 두피 자극 케어로 모발 가늘어짐과 모근 고민을 집중 관리하고 싶은 분',
     durationMin: 100,
     bufferMin: DEFAULT_TURNOVER_BUFFER_MIN,
     isAddon: false,
     addonIds: HEAD_SPA_ADDON_IDS,
     priceCentsByBranch: { manhattan: 33000, norwood: 28000 },
-    processSteps: ['Follicle Mapping', 'Oxygen Jet Scaling', 'Growth Factor Infusion', 'LED Phototherapy'],
+    processSteps: [
+      'Scalp check',
+      'Tailored scalp care for your hair and scalp type',
+      'Ampoule application',
+      'Scalp stimulation',
+    ],
   },
   {
     id: 'service-aroma-scalp-back-detox',

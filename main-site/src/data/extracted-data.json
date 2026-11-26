@@ -88,18 +88,18 @@
                 "priceKicker": "Price",
                 "priceValue": "$330",
                 "priceIsInquiry": false,
-                "description": "A device-led scalp session with a scalp analysis, oxygen-jet exfoliation, ampoule application, and two-wavelength LED care.",
+                "description": "A targeted scalp program for hair-thinning and root concerns, combining a scalp check, tailored scalp care for your hair and scalp type, ampoule application, and scalp stimulation.",
                 "included": [
-                  "Scalp analysis and oxygen-jet exfoliation",
+                  "Scalp check & tailored scalp care",
                   "Ampoule application",
-                  "Two-wavelength LED care"
+                  "Scalp stimulation"
                 ],
-                "bestFor": "Hands-on scalp massage combined with device-based care.",
+                "bestFor": "Targeted hair-thinning and root care combining a scalp check, tailored scalp care, ampoule application, and scalp stimulation.",
                 "flow": [
-                  "Scalp analysis",
-                  "Oxygen-jet exfoliation",
+                  "Scalp check",
+                  "Tailored scalp care for your hair and scalp type",
                   "Ampoule application",
-                  "Two-wavelength LED care"
+                  "Scalp stimulation"
                 ],
                 "actionType": "link",
                 "actionHref": "https://gift.kheadspawellness.com/book?branch=manhattan",
@@ -752,18 +752,18 @@
                 "priceKicker": "Price",
                 "priceValue": "$280",
                 "priceIsInquiry": false,
-                "description": "A device-led scalp session with a scalp analysis, oxygen-jet exfoliation, ampoule application, and two-wavelength LED care.",
+                "description": "A targeted scalp program for hair-thinning and root concerns, combining a scalp check, tailored scalp care for your hair and scalp type, ampoule application, and scalp stimulation.",
                 "included": [
-                  "Scalp analysis and oxygen-jet exfoliation",
+                  "Scalp check & tailored scalp care",
                   "Ampoule application",
-                  "Two-wavelength LED care"
+                  "Scalp stimulation"
                 ],
-                "bestFor": "Hands-on scalp massage combined with device-based care.",
+                "bestFor": "Targeted hair-thinning and root care combining a scalp check, tailored scalp care, ampoule application, and scalp stimulation.",
                 "flow": [
-                  "Scalp analysis",
-                  "Oxygen-jet exfoliation",
+                  "Scalp check",
+                  "Tailored scalp care for your hair and scalp type",
                   "Ampoule application",
-                  "Two-wavelength LED care"
+                  "Scalp stimulation"
                 ],
                 "actionType": "link",
                 "actionHref": "https://gift.kheadspawellness.com/book?branch=norwood",
@@ -1769,18 +1769,18 @@
                 "priceKicker": "가격",
                 "priceValue": "$330",
                 "priceIsInquiry": false,
-                "description": "두피 상태를 살펴본 뒤 산소 제트 스케일링, 앰플 도포와 두 가지 파장의 LED 기기 케어를 진행합니다.",
+                "description": "모발 가늘어짐과 모근 고민을 위한 집중 두피 프로그램으로, 두피 체크와 모발·두피 타입별 맞춤 케어, 앰플 도포, 두피 자극 케어를 함께 진행합니다.",
                 "included": [
-                  "두피 상태 확인과 산소 제트 스케일링",
+                  "두피 체크 및 맞춤 두피 케어",
                   "앰플 도포",
-                  "두 가지 파장의 LED 케어"
+                  "두피 자극 케어"
                 ],
-                "bestFor": "손 마사지와 두피 기기 케어를 함께 받고 싶은 분",
+                "bestFor": "두피 체크, 맞춤 두피 케어, 앰플 도포, 두피 자극 케어로 모발 가늘어짐과 모근 고민을 집중 관리하고 싶은 분",
                 "flow": [
-                  "두피 상태 확인",
-                  "산소 제트 스케일링",
+                  "두피 체크",
+                  "모발·두피 타입별 맞춤 케어",
                   "앰플 도포",
-                  "두 가지 파장의 LED 케어"
+                  "두피 자극 케어"
                 ],
                 "actionType": "link",
                 "actionHref": "https://gift.kheadspawellness.com/book?branch=manhattan",
@@ -2459,18 +2459,18 @@
                 "priceKicker": "가격",
                 "priceValue": "$280",
                 "priceIsInquiry": false,
-                "description": "두피 상태를 살펴본 뒤 산소 제트 스케일링, 앰플 도포와 두 가지 파장의 LED 기기 케어를 진행합니다.",
+                "description": "모발 가늘어짐과 모근 고민을 위한 집중 두피 프로그램으로, 두피 체크와 모발·두피 타입별 맞춤 케어, 앰플 도포, 두피 자극 케어를 함께 진행합니다.",
                 "included": [
-                  "두피 상태 확인과 산소 제트 스케일링",
+                  "두피 체크 및 맞춤 두피 케어",
                   "앰플 도포",
-                  "두 가지 파장의 LED 케어"
+                  "두피 자극 케어"
                 ],
-                "bestFor": "손 마사지와 두피 기기 케어를 함께 받고 싶은 분",
+                "bestFor": "두피 체크, 맞춤 두피 케어, 앰플 도포, 두피 자극 케어로 모발 가늘어짐과 모근 고민을 집중 관리하고 싶은 분",
                 "flow": [
-                  "두피 상태 확인",
-                  "산소 제트 스케일링",
+                  "두피 체크",
+                  "모발·두피 타입별 맞춤 케어",
                   "앰플 도포",
-                  "두 가지 파장의 LED 케어"
+                  "두피 자극 케어"
                 ],
                 "actionType": "link",
                 "actionHref": "https://gift.kheadspawellness.com/book?branch=norwood",
@@ -3535,18 +3535,18 @@
                 "duration": "Treatment time: 100 min",
                 "priceKicker": "Price",
                 "priceValue": "$330",
-                "description": "A device-led scalp session with a scalp analysis, oxygen-jet exfoliation, ampoule application, and two-wavelength LED care.",
-                "bestFor": "Hands-on scalp massage combined with device-based care.",
+                "description": "A targeted scalp program for hair-thinning and root concerns, combining a scalp check, tailored scalp care for your hair and scalp type, ampoule application, and scalp stimulation.",
+                "bestFor": "Targeted hair-thinning and root care combining a scalp check, tailored scalp care, ampoule application, and scalp stimulation.",
                 "included": [
-                  "Scalp analysis and oxygen-jet exfoliation",
+                  "Scalp check & tailored scalp care",
                   "Ampoule application",
-                  "Two-wavelength LED care"
+                  "Scalp stimulation"
                 ],
                 "flow": [
-                  "Scalp analysis",
-                  "Oxygen-jet exfoliation",
+                  "Scalp check",
+                  "Tailored scalp care for your hair and scalp type",
                   "Ampoule application",
-                  "Two-wavelength LED care"
+                  "Scalp stimulation"
                 ]
               },
               {
@@ -3937,18 +3937,18 @@
                 "duration": "Treatment time: 100 min",
                 "priceKicker": "Price",
                 "priceValue": "$280",
-                "description": "A device-led scalp session with a scalp analysis, oxygen-jet exfoliation, ampoule application, and two-wavelength LED care.",
-                "bestFor": "Hands-on scalp massage combined with device-based care.",
+                "description": "A targeted scalp program for hair-thinning and root concerns, combining a scalp check, tailored scalp care for your hair and scalp type, ampoule application, and scalp stimulation.",
+                "bestFor": "Targeted hair-thinning and root care combining a scalp check, tailored scalp care, ampoule application, and scalp stimulation.",
                 "included": [
-                  "Scalp analysis and oxygen-jet exfoliation",
+                  "Scalp check & tailored scalp care",
                   "Ampoule application",
-                  "Two-wavelength LED care"
+                  "Scalp stimulation"
                 ],
                 "flow": [
-                  "Scalp analysis",
-                  "Oxygen-jet exfoliation",
+                  "Scalp check",
+                  "Tailored scalp care for your hair and scalp type",
                   "Ampoule application",
-                  "Two-wavelength LED care"
+                  "Scalp stimulation"
                 ]
               },
               {
@@ -4603,18 +4603,18 @@
                 "duration": "관리 시간: 100분",
                 "priceKicker": "가격",
                 "priceValue": "$330",
-                "description": "두피 상태를 살펴본 뒤 산소 제트 스케일링, 앰플 도포와 두 가지 파장의 LED 기기 케어를 진행합니다.",
-                "bestFor": "손 마사지와 두피 기기 케어를 함께 받고 싶은 분",
+                "description": "모발 가늘어짐과 모근 고민을 위한 집중 두피 프로그램으로, 두피 체크와 모발·두피 타입별 맞춤 케어, 앰플 도포, 두피 자극 케어를 함께 진행합니다.",
+                "bestFor": "두피 체크, 맞춤 두피 케어, 앰플 도포, 두피 자극 케어로 모발 가늘어짐과 모근 고민을 집중 관리하고 싶은 분",
                 "included": [
-                  "두피 상태 확인과 산소 제트 스케일링",
+                  "두피 체크 및 맞춤 두피 케어",
                   "앰플 도포",
-                  "두 가지 파장의 LED 케어"
+                  "두피 자극 케어"
                 ],
                 "flow": [
-                  "두피 상태 확인",
-                  "산소 제트 스케일링",
+                  "두피 체크",
+                  "모발·두피 타입별 맞춤 케어",
                   "앰플 도포",
-                  "두 가지 파장의 LED 케어"
+                  "두피 자극 케어"
                 ]
               },
               {
@@ -5005,18 +5005,18 @@
                 "duration": "관리 시간: 100분",
                 "priceKicker": "가격",
                 "priceValue": "$280",
-                "description": "두피 상태를 살펴본 뒤 산소 제트 스케일링, 앰플 도포와 두 가지 파장의 LED 기기 케어를 진행합니다.",
-                "bestFor": "손 마사지와 두피 기기 케어를 함께 받고 싶은 분",
+                "description": "모발 가늘어짐과 모근 고민을 위한 집중 두피 프로그램으로, 두피 체크와 모발·두피 타입별 맞춤 케어, 앰플 도포, 두피 자극 케어를 함께 진행합니다.",
+                "bestFor": "두피 체크, 맞춤 두피 케어, 앰플 도포, 두피 자극 케어로 모발 가늘어짐과 모근 고민을 집중 관리하고 싶은 분",
                 "included": [
-                  "두피 상태 확인과 산소 제트 스케일링",
+                  "두피 체크 및 맞춤 두피 케어",
                   "앰플 도포",
-                  "두 가지 파장의 LED 케어"
+                  "두피 자극 케어"
                 ],
                 "flow": [
-                  "두피 상태 확인",
-                  "산소 제트 스케일링",
+                  "두피 체크",
+                  "모발·두피 타입별 맞춤 케어",
                   "앰플 도포",
-                  "두 가지 파장의 LED 케어"
+                  "두피 자극 케어"
                 ]
               },
               {
@@ -6008,7 +6008,7 @@
                     "itemOffered": {
                       "@type": "Service",
                       "name": "K Head Spa — The Root Revival",
-                      "description": "A device-led scalp session with a scalp analysis, oxygen-jet exfoliation, ampoule application, and two-wavelength LED care.",
+                      "description": "A targeted scalp program for hair-thinning and root concerns, combining a scalp check, tailored scalp care for your hair and scalp type, ampoule application, and scalp stimulation.",
                       "serviceType": "Wet Head Spa",
                       "provider": {
                         "@id": "https://kheadspawellness.com#location-manhattan"
@@ -6394,7 +6394,7 @@
                     "itemOffered": {
                       "@type": "Service",
                       "name": "K Head Spa — The Root Revival",
-                      "description": "A device-led scalp session with a scalp analysis, oxygen-jet exfoliation, ampoule application, and two-wavelength LED care.",
+                      "description": "A targeted scalp program for hair-thinning and root concerns, combining a scalp check, tailored scalp care for your hair and scalp type, ampoule application, and scalp stimulation.",
                       "serviceType": "Wet Head Spa",
                       "provider": {
                         "@id": "https://kheadspawellness.com#location-norwood"
@@ -7046,7 +7046,7 @@
                     "itemOffered": {
                       "@type": "Service",
                       "name": "두피 집중 케어 헤드스파",
-                      "description": "두피 상태를 살펴본 뒤 산소 제트 스케일링, 앰플 도포와 두 가지 파장의 LED 기기 케어를 진행합니다.",
+                      "description": "모발 가늘어짐과 모근 고민을 위한 집중 두피 프로그램으로, 두피 체크와 모발·두피 타입별 맞춤 케어, 앰플 도포, 두피 자극 케어를 함께 진행합니다.",
                       "serviceType": "워터 헤드스파",
                       "provider": {
                         "@id": "https://kheadspawellness.com#location-manhattan"
@@ -7432,7 +7432,7 @@
                     "itemOffered": {
                       "@type": "Service",
                       "name": "두피 집중 케어 헤드스파",
-                      "description": "두피 상태를 살펴본 뒤 산소 제트 스케일링, 앰플 도포와 두 가지 파장의 LED 기기 케어를 진행합니다.",
+                      "description": "모발 가늘어짐과 모근 고민을 위한 집중 두피 프로그램으로, 두피 체크와 모발·두피 타입별 맞춤 케어, 앰플 도포, 두피 자극 케어를 함께 진행합니다.",
                       "serviceType": "워터 헤드스파",
                       "provider": {
                         "@id": "https://kheadspawellness.com#location-norwood"
