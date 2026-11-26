@@ -325,6 +325,28 @@ export function maskName(name?: string): string {
 }
 
 /**
+ * 기프트 카드 코드 중간 세그먼트를 마스킹합니다 (예: "KSPA-AB12-CD34-EF56" -> "KSPA-****-****-EF56").
+ */
+export function maskGiftCardCode(code?: string): string {
+  const normalized = (code || '').trim().toUpperCase();
+  if (!normalized) return '****';
+  const parts = normalized.split('-');
+  if (parts.length >= 4) {
+    return `${parts[0]}-${parts
+      .slice(1, -1)
+      .map(() => '****')
+      .join('-')}-${parts[parts.length - 1]}`;
+  }
+  if (parts.length === 3) {
+    return `${parts[0]}-****-${parts[2]}`;
+  }
+  if (normalized.length <= 8) {
+    return `${normalized.slice(0, 2)}****`;
+  }
+  return `${normalized.slice(0, 4)}****${normalized.slice(-4)}`;
+}
+
+/**
  * 거래 일시를 현재 선택 언어의 로케일에 맞게 포맷합니다.
  */
 export function formatTxTimestamp(iso: string, lang: 'ko' | 'en'): string {

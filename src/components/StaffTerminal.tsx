@@ -14,6 +14,7 @@ import {
   ChevronUp,
 } from 'lucide-react';
 import BarcodeScannerModal from './BarcodeScannerModal';
+import GiftCardSalesHistory from './GiftCardSalesHistory';
 import AdminRoomCalendar from './booking/AdminRoomCalendar';
 import { getErrorMessage, normalizeGiftCardCode } from '@/lib/barcode';
 import { isAllowedAdminEmail, isInternalBookingEnabled } from '@/lib/booking-config';
@@ -40,7 +41,7 @@ export default function StaffTerminal({ lang, appEnv = 'production' }: StaffTerm
     appEnv === 'production'
       ? 'KSPA-XXXX-XXXX-XXXX (or scan with barcode reader)'
       : 'TEST-XXXX-XXXX-XXXX (staging/dev test card)';
-  const [staffMode, setStaffMode] = useState<'pos' | 'bookings'>('pos');
+  const [staffMode, setStaffMode] = useState<'pos' | 'sales' | 'bookings'>('pos');
   const [staffPin, setStaffPin] = useState('');
   const [location, setLocation] = useState<'Manhattan' | 'Norwood' | 'Fort Lee'>('Manhattan');
   const [staffName, setStaffName] = useState('');
@@ -257,30 +258,131 @@ export default function StaffTerminal({ lang, appEnv = 'production' }: StaffTerm
   };
 
   const internalBookingEnabled = isInternalBookingEnabled();
-  const activeStaffMode = internalBookingEnabled ? staffMode : 'pos';
+  const activeStaffMode: 'pos' | 'sales' | 'bookings' =
+    !internalBookingEnabled && staffMode === 'bookings' ? 'pos' : staffMode;
 
   return (
-    <div className={`${activeStaffMode === 'bookings' ? 'max-w-6xl' : 'max-w-xl'} mx-auto space-y-6 animate-in fade-in duration-300`}>
-      {internalBookingEnabled && (
-        <div className="flex items-center justify-center gap-2 bg-[#fef1e9] p-1.5 rounded-full border border-[#ece0d8] w-fit mx-auto">
+    <div
+      className={`${
+        activeStaffMode === 'bookings' || activeStaffMode === 'sales' ? 'max-w-6xl' : 'max-w-xl'
+      } mx-auto space-y-6 animate-in fade-in duration-300`}
+    >
+      <div className="flex flex-wrap items-center justify-center gap-1.5 sm:gap-2 bg-[#fef1e9] p-1.5 rounded-2xl sm:rounded-full border border-[#ece0d8] w-fit max-w-full mx-auto">
+        <button
+          type="button"
+          data-testid="staff-pos-tab"
+          onClick={() => setStaffMode('pos')}
+          className={`px-3.5 sm:px-4 py-1.5 rounded-full text-xs font-semibold transition cursor-pointer ${
+            activeStaffMode === 'pos' ? 'bg-[#061910] text-white shadow-sm' : 'text-[#424844]'
+          }`}
+        >
+          {lang === 'ko' ? '기프트 카드 POS' : 'Gift Card POS'}
+        </button>
+        <button
+          type="button"
+          data-testid="staff-sales-tab"
+          onClick={() => setStaffMode('sales')}
+          className={`px-3.5 sm:px-4 py-1.5 rounded-full text-xs font-semibold transition cursor-pointer ${
+            activeStaffMode === 'sales' ? 'bg-[#061910] text-white shadow-sm' : 'text-[#424844]'
+          }`}
+        >
+          {lang === 'ko' ? '기프트카드 판매 내역' : 'Gift Card Sales'}
+        </button>
+        {internalBookingEnabled && (
           <button
             type="button"
-            onClick={() => setStaffMode('pos')}
-            className={`px-4 py-1.5 rounded-full text-xs font-semibold transition cursor-pointer ${
-              activeStaffMode === 'pos' ? 'bg-[#061910] text-white shadow-sm' : 'text-[#424844]'
-            }`}
-          >
-            {lang === 'ko' ? '기프트 카드 POS' : 'Gift Card POS'}
-          </button>
-          <button
-            type="button"
+            data-testid="staff-bookings-tab"
             onClick={() => setStaffMode('bookings')}
-            className={`px-4 py-1.5 rounded-full text-xs font-semibold transition cursor-pointer ${
+            className={`px-3.5 sm:px-4 py-1.5 rounded-full text-xs font-semibold transition cursor-pointer ${
               activeStaffMode === 'bookings' ? 'bg-[#061910] text-white shadow-sm' : 'text-[#424844]'
             }`}
           >
             {lang === 'ko' ? '방별 예약 캘린더 (5개 방)' : 'Room Bookings (5 Rooms)'}
           </button>
+        )}
+      </div>
+
+      {activeStaffMode === 'sales' && (
+        <div className="bg-white p-5 sm:p-8 rounded-3xl border border-[#ece0d8] luxury-card-shadow space-y-6 text-xs">
+          {/* Authorized Manager Banner & Quick Google Verification */}
+          <div className="p-4 rounded-2xl bg-[#1b2e24]/5 border border-[#1b2e24]/15 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+            <div className="flex items-center gap-2.5">
+              <ShieldCheck className="w-4 h-4 text-[#775a19] shrink-0" />
+              <div>
+                <span className="text-[#5c6560]">
+                  {lang === 'ko' ? '관리자 공식 계정:' : 'Authorized Manager:'}{' '}
+                </span>
+                <strong className="font-mono text-[#061910]">kheadspawellness@gmail.com</strong>
+                {managerEmail && (
+                  <span className="ml-2 inline-flex items-center px-2 py-0.5 rounded-full text-[10px] bg-emerald-100 text-emerald-800 font-semibold">
+                    ✓ {lang === 'ko' ? '인증됨' : 'Verified'}
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <button
+              type="button"
+              disabled={isGoogleLoggingIn}
+              onClick={handleGoogleAdminLogin}
+              className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#d6c9bf] bg-white hover:bg-[#fef1e9] text-[#061910] text-[11px] font-semibold transition cursor-pointer disabled:opacity-50"
+            >
+              {isGoogleLoggingIn ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <ShieldCheck className="w-3.5 h-3.5 text-[#775a19]" />
+              )}
+              <span>
+                {managerEmail
+                  ? lang === 'ko'
+                    ? 'Google 계정 확인됨'
+                    : 'Manager Verified'
+                  : lang === 'ko'
+                    ? 'Google 계정 확인 (kheadspawellness@gmail.com)'
+                    : 'Verify Manager via Google'}
+              </span>
+            </button>
+          </div>
+
+          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-5 border-b border-[#ece0d8]">
+            <div className="w-full max-w-sm">
+              <label className="block text-[#061910] font-bold mb-1.5 flex items-center gap-1.5">
+                <KeyRound className="w-3.5 h-3.5 text-[#775a19]" />
+                <span>{lang === 'ko' ? '매장 직원 보안 PIN (필수 인증)' : 'Staff Security PIN (Required)'}</span>
+              </label>
+              <input
+                type="password"
+                data-testid="sales-staff-pin-input"
+                placeholder={lang === 'ko' ? '직원 전용 보안 PIN 입력' : 'Enter Staff PIN'}
+                value={staffPin}
+                onChange={(e) => setStaffPin(e.target.value)}
+                className="w-full px-3.5 py-2.5 rounded-xl border border-[#c2c8c2] bg-[#fef1e9] font-mono text-[#061910] focus:outline-none focus:ring-2 focus:ring-[#c5a059]"
+              />
+            </div>
+            <div className="text-[11px] text-[#5c6560]">
+              {lang === 'ko'
+                ? 'Stripe 대시보드 이동 없이 기프트카드 판매·잔액·상태 내역을 바로 조회할 수 있습니다.'
+                : 'View issued gift card sales, balances, and delivery status without opening Stripe.'}
+            </div>
+          </div>
+
+          {staffPin.trim().length >= 4 ? (
+            <GiftCardSalesHistory
+              staffPin={staffPin.trim()}
+              managerEmail={managerEmail}
+              lang={lang}
+              onSelectCardForPos={(selectedCode) => {
+                setStaffMode('pos');
+                lookupCode(selectedCode);
+              }}
+            />
+          ) : (
+            <p className="text-center text-xs text-[#775a19] py-10">
+              {lang === 'ko'
+                ? '기프트카드 판매 내역을 조회하려면 위 직원 보안 PIN을 입력해 주세요.'
+                : 'Enter Staff Security PIN above to view Gift Card Sales History.'}
+            </p>
+          )}
         </div>
       )}
 

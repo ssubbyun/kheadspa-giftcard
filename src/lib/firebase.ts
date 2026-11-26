@@ -304,3 +304,30 @@ export async function getPendingScheduledCardsFromFirebase(
     );
 }
 
+// 7. 관리자/POS용 기프트 카드 판매 내역 전체 조회 (단일 컬렉션 읽기, 복합 인덱스 미의존)
+export async function listGiftCardsFromFirebase(): Promise<GiftCard[]> {
+  if (!db) {
+    throw new Error('Firebase 데이터베이스가 연결되어 있지 않습니다.');
+  }
+
+  const snap = await db.collection('gift_cards').get();
+  return snap.docs.map((doc: QueryDocumentSnapshot) => {
+    const raw = doc.data() as GiftCard;
+    const currentBalance =
+      typeof raw.currentBalance === 'number' && Number.isFinite(raw.currentBalance)
+        ? raw.currentBalance
+        : 0;
+    let status = raw.status || 'ACTIVE';
+    if (status === 'EXPIRED' && currentBalance > 0) {
+      status = 'ACTIVE';
+    } else if (status === 'ACTIVE' && currentBalance <= 0) {
+      status = 'EXHAUSTED';
+    }
+    return {
+      ...raw,
+      status,
+      expiresAt: null,
+    };
+  });
+}
+

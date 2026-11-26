@@ -26,6 +26,128 @@ function listFilesRecursive(dir, extFilter) {
       results.push(full);
     }
   }
+
+  // QA-65: Main-site 12-place Root Revival EN/KO parity (zero stale copy) + Staff POS Sales dual-backend & UI parity
+  check(
+    'QA-65',
+    'Main-site 12-place Root Revival EN/KO parity (zero stale oxygen-jet/LED copy) + Staff POS Sales dual-backend auth/no-store/UI parity',
+    () => {
+      const extractedRaw = readText('main-site/src/data/extracted-data.json');
+      const catalogRaw = readText('src/lib/booking-catalog.ts');
+      const staleRx = /oxygen[- ]jet|two-wavelength LED|device-led|산소 제트|두 가지 파장의 LED/i;
+      if (staleRx.test(extractedRaw)) {
+        throw new Error(`Stale Root Revival copy still found in main-site/src/data/extracted-data.json: ${extractedRaw.match(staleRx)[0]}`);
+      }
+      if (staleRx.test(catalogRaw)) {
+        throw new Error(`Stale Root Revival copy still found in src/lib/booking-catalog.ts: ${catalogRaw.match(staleRx)[0]}`);
+      }
+
+      const data = JSON.parse(extractedRaw);
+      const EXPECTED = {
+        en: {
+          description:
+            'A targeted scalp program for hair-thinning and root concerns, combining a scalp check, tailored scalp care for your hair and scalp type, ampoule application, and scalp stimulation.',
+          included: [
+            'Scalp check & tailored scalp care',
+            'Ampoule application',
+            'Scalp stimulation',
+          ],
+          bestFor:
+            'Targeted hair-thinning and root care combining a scalp check, tailored scalp care, ampoule application, and scalp stimulation.',
+          flow: [
+            'Scalp check',
+            'Tailored scalp care for your hair and scalp type',
+            'Ampoule application',
+            'Scalp stimulation',
+          ],
+        },
+        ko: {
+          description:
+            '모발 가늘어짐과 모근 고민을 위한 집중 두피 프로그램으로, 두피 체크와 모발·두피 타입별 맞춤 케어, 앰플 도포, 두피 자극 케어를 함께 진행합니다.',
+          included: ['두피 체크 및 맞춤 두피 케어', '앰플 도포', '두피 자극 케어'],
+          bestFor:
+            '두피 체크, 맞춤 두피 케어, 앰플 도포, 두피 자극 케어로 모발 가늘어짐과 모근 고민을 집중 관리하고 싶은 분',
+          flow: ['두피 체크', '모발·두피 타입별 맞춤 케어', '앰플 도포', '두피 자극 케어'],
+        },
+      };
+
+      const expectedPrices = { manhattan: '$330', norwood: '$280' };
+      for (const locale of ['en', 'ko']) {
+        const exp = EXPECTED[locale];
+        for (const branch of ['manhattan', 'norwood']) {
+          const menuItem = data.menus[locale][branch].groups[0].services[3];
+          const subItem = data.subpages[locale][branch].catalogGroups[0].items[3];
+          const ldItem =
+            data.jsonLd[`${locale}-${branch}`]['@graph'][1].hasOfferCatalog.itemListElement[0]
+              .itemListElement[3].itemOffered;
+
+          for (const [label, item] of [
+            [`menus.${locale}.${branch}`, menuItem],
+            [`subpages.${locale}.${branch}`, subItem],
+          ]) {
+            if (item.priceValue !== expectedPrices[branch]) {
+              throw new Error(`${label} price mutated: expected ${expectedPrices[branch]}, got ${item.priceValue}`);
+            }
+            if (item.description !== exp.description) {
+              throw new Error(`${label} description mismatch`);
+            }
+            if (JSON.stringify(item.included) !== JSON.stringify(exp.included)) {
+              throw new Error(`${label} included mismatch`);
+            }
+            if (item.bestFor !== exp.bestFor) {
+              throw new Error(`${label} bestFor mismatch`);
+            }
+            if (JSON.stringify(item.flow) !== JSON.stringify(exp.flow)) {
+              throw new Error(`${label} flow mismatch`);
+            }
+            if (item.flow.some((step) => /^\d+\.\s*/.test(step))) {
+              throw new Error(`${label} flow must not contain numeric prefixes`);
+            }
+          }
+
+          if (ldItem.description !== exp.description) {
+            throw new Error(`jsonLd.${locale}-${branch} description mismatch`);
+          }
+        }
+      }
+
+      // Dual-backend /api/gift-cards/sales auth + no-store + UI parity
+      const nextSalesRoute = readText('src/app/api/gift-cards/sales/route.ts');
+      const fnSrc = readText('functions/src/index.ts');
+      const staffTerminalSrc = readText('src/components/StaffTerminal.tsx');
+      const salesCompSrc = readText('src/components/GiftCardSalesHistory.tsx');
+
+      for (const token of ['verifyStaffAuth', 'no-store', 'handleListGiftCardSales', 'export async function GET', 'export async function POST']) {
+        if (!nextSalesRoute.includes(token)) {
+          throw new Error(`src/app/api/gift-cards/sales/route.ts missing required token: ${token}`);
+        }
+      }
+      for (const token of ["'/api/gift-cards/sales'", 'verifyStaffPin', 'handleListGiftCardSales']) {
+        if (!fnSrc.includes(token)) {
+          throw new Error(`functions/src/index.ts missing required sales token: ${token}`);
+        }
+      }
+      if (!staffTerminalSrc.includes('GiftCardSalesHistory') || !staffTerminalSrc.includes('staff-sales-tab')) {
+        throw new Error('StaffTerminal.tsx must wire GiftCardSalesHistory tab (staff-sales-tab)');
+      }
+      for (const token of [
+        "fetch('/api/gift-cards/sales'",
+        "method: 'POST'",
+        'item.maskedCode',
+        'sales-toggle-code',
+        'sales-pagination',
+        'lg:hidden',
+      ]) {
+        if (!salesCompSrc.includes(token)) {
+          throw new Error(`GiftCardSalesHistory.tsx missing required token: ${token}`);
+        }
+      }
+      if (/export.*csv|text\/csv|\.xlsx|excel/i.test(salesCompSrc)) {
+        throw new Error('GiftCardSalesHistory.tsx must not include out-of-scope CSV/Excel export');
+      }
+    }
+  );
+
   return results;
 }
 
@@ -837,6 +959,240 @@ async function runTests() {
       else process.env.RESEND_FROM_EMAIL = prevResendFrom;
       if (prevResendKey === undefined) delete process.env.RESEND_API_KEY;
       else process.env.RESEND_API_KEY = prevResendKey;
+    }
+  });
+
+
+  // QA-63: The Root Revival booking-catalog EN/KO copy, perfectFor & 4 processSteps
+  await test('QA-63', 'The Root Revival catalog copy updated in EN/KO with perfectFor & 4 steps, zero stale oxygen-jet/LED wording, prices unchanged', async () => {
+    const svc = mod.BOOKING_SERVICES.find((s) => s.id === 'service-root-revival');
+    assert.ok(svc, 'Missing service-root-revival');
+    assert.strictEqual(svc.nameEn, 'K Head Spa — The Root Revival');
+    assert.strictEqual(svc.nameKo, 'K 헤드스파 — 루트 리바이벌 (100분)');
+    assert.strictEqual(svc.durationMin, 100);
+    assert.deepStrictEqual(svc.priceCentsByBranch, { manhattan: 33000, norwood: 28000 });
+    assert.strictEqual(
+      svc.descriptionEn,
+      'A targeted scalp program for hair-thinning and root concerns, combining a scalp check, tailored scalp care for your hair and scalp type, ampoule application, and scalp stimulation.'
+    );
+    assert.strictEqual(
+      svc.descriptionKo,
+      '모발 가늘어짐과 모근 고민을 위한 집중 두피 프로그램으로, 두피 체크와 모발·두피 타입별 맞춤 케어, 앰플 도포, 두피 자극 케어를 함께 진행합니다.'
+    );
+    assert.strictEqual(
+      svc.perfectForEn,
+      'Targeted hair-thinning and root care combining a scalp check, tailored scalp care, ampoule application, and scalp stimulation.'
+    );
+    assert.strictEqual(
+      svc.perfectForKo,
+      '두피 체크, 맞춤 두피 케어, 앰플 도포, 두피 자극 케어로 모발 가늘어짐과 모근 고민을 집중 관리하고 싶은 분'
+    );
+    assert.deepStrictEqual(svc.processSteps, [
+      'Scalp check',
+      'Tailored scalp care for your hair and scalp type',
+      'Ampoule application',
+      'Scalp stimulation',
+    ]);
+    const staleRx = /oxygen[- ]jet|two-wavelength|device-led|산소 제트|두 가지 파장의 LED|옥시젠 젯|마이크로 갈바닉|듀얼 파장 LED/i;
+    assert.ok(!staleRx.test(svc.descriptionEn));
+    assert.ok(!staleRx.test(svc.descriptionKo));
+    assert.ok(!staleRx.test(svc.perfectForEn));
+    assert.ok(!staleRx.test(svc.perfectForKo));
+  });
+
+  // QA-64: Staff POS Gift Card Sales filtering, search, sorting, server pagination, masking & auth guard
+  await test('QA-64', 'Staff POS Gift Card Sales query engine (date/status/search/sort/pagination/summary/masking) & PIN/admin auth rejection', async () => {
+    assert.strictEqual(mod.maskGiftCardCode('KSPA-AB12-CD34-EF56'), 'KSPA-****-****-EF56');
+    assert.strictEqual(mod.maskGiftCardCode('TEST-HOLIDAY-2026'), 'TEST-****-2026');
+
+    const prevEnv = process.env.APP_ENV;
+    const prevPubEnv = process.env.NEXT_PUBLIC_APP_ENV;
+    const prevPin = process.env.STAFF_PORTAL_PIN;
+    try {
+      process.env.APP_ENV = 'staging';
+      process.env.NEXT_PUBLIC_APP_ENV = 'staging';
+      process.env.STAFF_PORTAL_PIN = '0407';
+
+      const sampleCards = [
+        {
+          id: 'c1',
+          code: 'TEST-AAAA-1111-0001',
+          initialBalance: 200,
+          currentBalance: 200,
+          paidAmount: 160,
+          currency: 'USD',
+          status: 'ACTIVE',
+          buyerName: 'Alice Kim',
+          buyerEmail: 'alice@example.com',
+          recipientType: 'gift',
+          recipientName: 'Grace Lee',
+          recipientEmail: 'grace@example.com',
+          scheduledDeliveryDate: '2026-12-01',
+          deliveryStatus: 'PENDING_SCHEDULED',
+          stripePaymentIntentId: 'pi_3TestLiveLike0001',
+          createdAt: '2026-11-26T15:00:00Z',
+          expiresAt: null,
+        },
+        {
+          id: 'c2',
+          code: 'TEST-BBBB-2222-0002',
+          initialBalance: 330,
+          currentBalance: 0,
+          paidAmount: 264,
+          currency: 'USD',
+          status: 'EXHAUSTED',
+          buyerName: 'Bob Park',
+          buyerEmail: 'bob.park@example.com',
+          recipientType: 'self',
+          recipientName: 'Bob Park',
+          recipientEmail: 'bob.park@example.com',
+          deliveryStatus: 'SENT',
+          stripePaymentIntentId: 'pi_demo_abc',
+          createdAt: '2026-11-22T15:00:00Z',
+          expiresAt: null,
+        },
+        {
+          id: 'c3',
+          code: 'TEST-CCCC-3333-0003',
+          initialBalance: 100,
+          currentBalance: 50,
+          paidAmount: 100,
+          currency: 'USD',
+          status: 'CANCELLED',
+          buyerName: 'Chloe Han',
+          buyerEmail: 'chloe@example.com',
+          recipientType: 'self',
+          createdAt: '2026-10-15T15:00:00Z',
+          expiresAt: null,
+        },
+        {
+          id: 'c-prod-ignored',
+          code: 'KSPA-PROD-9999-9999',
+          initialBalance: 500,
+          currentBalance: 500,
+          paidAmount: 500,
+          currency: 'USD',
+          status: 'ACTIVE',
+          buyerName: 'Prod Customer',
+          buyerEmail: 'prod@example.com',
+          recipientType: 'self',
+          createdAt: '2026-11-26T15:00:00Z',
+          expiresAt: null,
+        },
+      ];
+
+      // 1. Staging ignores KSPA- prod card, sorts newest first, paginates 2 per page
+      const page1 = mod.filterAndPaginateGiftCardSales(
+        sampleCards,
+        { page: 1, pageSize: 2, sortBy: 'createdAt', sortDir: 'desc' },
+        '2026-11-26'
+      );
+      assert.strictEqual(page1.pagination.totalCount, 3);
+      assert.strictEqual(page1.pagination.totalPages, 2);
+      assert.strictEqual(page1.pagination.hasPrev, false);
+      assert.strictEqual(page1.pagination.hasNext, true);
+      assert.strictEqual(page1.items.length, 2);
+      assert.strictEqual(page1.items[0].code, 'TEST-AAAA-1111-0001');
+      assert.strictEqual(page1.items[0].maskedCode, 'TEST-****-****-0001');
+      assert.ok(page1.items[0].stripeDashboardUrl && page1.items[0].stripeDashboardUrl.includes('/test/payments/'));
+      assert.strictEqual(page1.items[1].stripeDashboardUrl, undefined); // pi_demo_* has no Stripe dashboard link
+      assert.strictEqual(page1.summary.totalPaidAmount, 524);
+      assert.strictEqual(page1.summary.totalRemainingBalance, 250);
+
+      const page2 = mod.filterAndPaginateGiftCardSales(
+        sampleCards,
+        { page: 2, pageSize: 2, sortBy: 'createdAt', sortDir: 'desc' },
+        '2026-11-26'
+      );
+      assert.strictEqual(page2.items.length, 1);
+      assert.strictEqual(page2.items[0].code, 'TEST-CCCC-3333-0003');
+      assert.strictEqual(page2.pagination.hasPrev, true);
+      assert.strictEqual(page2.pagination.hasNext, false);
+
+      // 2. Date presets (today, 7d, custom)
+      const todayRes = mod.filterAndPaginateGiftCardSales(sampleCards, { datePreset: 'today' }, '2026-11-26');
+      assert.strictEqual(todayRes.pagination.totalCount, 1);
+      assert.strictEqual(todayRes.items[0].id, 'c1');
+
+      const sevenDayRes = mod.filterAndPaginateGiftCardSales(sampleCards, { datePreset: '7d' }, '2026-11-26');
+      assert.strictEqual(sevenDayRes.pagination.totalCount, 2);
+
+      const customRes = mod.filterAndPaginateGiftCardSales(
+        sampleCards,
+        { datePreset: 'custom', dateFrom: '2026-10-01', dateTo: '2026-10-31' },
+        '2026-11-26'
+      );
+      assert.strictEqual(customRes.pagination.totalCount, 1);
+      assert.strictEqual(customRes.items[0].id, 'c3');
+
+      // 3. Status, search (email & hyphenless code), and amount sorting
+      const exhaustedRes = mod.filterAndPaginateGiftCardSales(sampleCards, { status: 'EXHAUSTED' }, '2026-11-26');
+      assert.strictEqual(exhaustedRes.pagination.totalCount, 1);
+      assert.strictEqual(exhaustedRes.items[0].id, 'c2');
+
+      const emailSearch = mod.filterAndPaginateGiftCardSales(sampleCards, { search: 'bob.park@example.com' }, '2026-11-26');
+      assert.strictEqual(emailSearch.pagination.totalCount, 1);
+      assert.strictEqual(emailSearch.items[0].id, 'c2');
+
+      const compactCodeSearch = mod.filterAndPaginateGiftCardSales(sampleCards, { search: 'TESTAAAA11110001' }, '2026-11-26');
+      assert.strictEqual(compactCodeSearch.pagination.totalCount, 1);
+      assert.strictEqual(compactCodeSearch.items[0].id, 'c1');
+
+      const amountSorted = mod.filterAndPaginateGiftCardSales(
+        sampleCards,
+        { sortBy: 'paidAmount', sortDir: 'desc' },
+        '2026-11-26'
+      );
+      assert.deepStrictEqual(
+        amountSorted.items.map((x) => x.paidAmount),
+        [264, 160, 100]
+      );
+
+      // 4. Auth checks: no PIN -> 401, wrong PIN -> 401, disallowed admin email -> 401, valid PIN -> authorized
+      mod.resetPinRateLimitForTests('10.0.0.64');
+      const noPinAuth = mod.verifyStaffPinHeaders({
+        getHeader: (k) => (k === 'x-forwarded-for' ? '10.0.0.64' : undefined),
+      });
+      assert.strictEqual(noPinAuth.authorized, false);
+      assert.strictEqual(noPinAuth.status, 401);
+
+      const badPinAuth = mod.verifyStaffPinHeaders({
+        getHeader: (k) => (k === 'x-forwarded-for' ? '10.0.0.64' : k === 'x-staff-pin' ? '9999' : undefined),
+      });
+      assert.strictEqual(badPinAuth.authorized, false);
+      assert.strictEqual(badPinAuth.status, 401);
+
+      const badAdminAuth = mod.verifyStaffPinHeaders({
+        getHeader: (k) =>
+          k === 'x-forwarded-for'
+            ? '10.0.0.64'
+            : k === 'x-staff-pin'
+              ? '0407'
+              : k === 'x-admin-email'
+                ? 'intruder@example.com'
+                : undefined,
+      });
+      assert.strictEqual(badAdminAuth.authorized, false);
+      assert.strictEqual(badAdminAuth.status, 401);
+
+      const okAuth = mod.verifyStaffPinHeaders({
+        getHeader: (k) =>
+          k === 'x-forwarded-for'
+            ? '10.0.0.64'
+            : k === 'x-staff-pin'
+              ? '0407'
+              : k === 'x-admin-email'
+                ? 'kheadspawellness@gmail.com'
+                : undefined,
+      });
+      assert.strictEqual(okAuth.authorized, true);
+    } finally {
+      if (prevEnv === undefined) delete process.env.APP_ENV;
+      else process.env.APP_ENV = prevEnv;
+      if (prevPubEnv === undefined) delete process.env.NEXT_PUBLIC_APP_ENV;
+      else process.env.NEXT_PUBLIC_APP_ENV = prevPubEnv;
+      if (prevPin === undefined) delete process.env.STAFF_PORTAL_PIN;
+      else process.env.STAFF_PORTAL_PIN = prevPin;
     }
   });
 
@@ -1770,6 +2126,7 @@ async function main() {
       `export * from ${JSON.stringify(path.join(ROOT_DIR, 'src/lib/barcode.ts').replace(/\\/g, '/'))};`,
       `export * from ${JSON.stringify(path.join(ROOT_DIR, 'src/lib/card-designs.ts').replace(/\\/g, '/'))};`,
       `export * from ${JSON.stringify(path.join(ROOT_DIR, 'src/lib/storage.ts').replace(/\\/g, '/'))};`,
+      `export * from ${JSON.stringify(path.join(ROOT_DIR, 'src/lib/gift-card-sales.ts').replace(/\\/g, '/'))};`,
       `export * from ${JSON.stringify(path.join(ROOT_DIR, 'src/lib/notifications.ts').replace(/\\/g, '/'))};`,
       `export * from ${JSON.stringify(path.join(ROOT_DIR, 'src/lib/auth.ts').replace(/\\/g, '/'))};`,
       `export * from ${JSON.stringify(path.join(ROOT_DIR, 'src/lib/stripe.ts').replace(/\\/g, '/'))};`,

@@ -32,6 +32,7 @@ import {
   validateResendContacts,
 } from '../../src/lib/barcode';
 import { dispatchGiftCardNotifications } from '../../src/lib/notifications';
+import { handleListGiftCardSales } from '../../src/lib/gift-card-sales';
 import {
   handleAdminBookings,
   handleCancelBookingCustomer,
@@ -614,6 +615,48 @@ export const api = onRequest({ region: 'us-central1', invoker: 'public' }, async
         error: getErrorMessage(error, '바우처 재발송 중 오류가 발생했습니다.'),
       });
     }
+    return;
+  }
+
+  // 6.5. GET/POST /api/gift-cards/sales (Staff POS Gift Card Sales History)
+  if (route === '/api/gift-cards/sales' && (method === 'GET' || method === 'POST')) {
+    const auth = verifyStaffPin(req.headers);
+    if (!auth.authorized) {
+      if (auth.retryAfterSec) {
+        res.set('Retry-After', String(auth.retryAfterSec));
+      }
+      res.status(auth.status || 401).json({
+        error: auth.error || '직원 인증에 실패했습니다.',
+      });
+      return;
+    }
+
+    const queryPayload =
+      method === 'POST'
+        ? ((parseJsonBody(req.body) || {}) as Record<string, unknown>)
+        : {
+            datePreset: typeof req.query.datePreset === 'string' ? req.query.datePreset : undefined,
+            dateFrom: typeof req.query.dateFrom === 'string' ? req.query.dateFrom : undefined,
+            dateTo: typeof req.query.dateTo === 'string' ? req.query.dateTo : undefined,
+            status: typeof req.query.status === 'string' ? req.query.status : undefined,
+            sortBy: typeof req.query.sortBy === 'string' ? req.query.sortBy : undefined,
+            sortDir: typeof req.query.sortDir === 'string' ? req.query.sortDir : undefined,
+            page: typeof req.query.page === 'string' ? req.query.page : undefined,
+            pageSize: typeof req.query.pageSize === 'string' ? req.query.pageSize : undefined,
+          };
+
+    const result = await handleListGiftCardSales({
+      datePreset: queryPayload.datePreset,
+      dateFrom: queryPayload.dateFrom,
+      dateTo: queryPayload.dateTo,
+      status: queryPayload.status,
+      search: method === 'POST' ? queryPayload.search : undefined,
+      sortBy: queryPayload.sortBy,
+      sortDir: queryPayload.sortDir,
+      page: queryPayload.page,
+      pageSize: queryPayload.pageSize,
+    });
+    res.status(result.status).json(result.body);
     return;
   }
 

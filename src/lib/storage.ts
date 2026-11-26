@@ -10,6 +10,7 @@ import {
   redeemInFirebase,
   updateGiftCardMetadataInFirebase,
   getPendingScheduledCardsFromFirebase,
+  listGiftCardsFromFirebase,
 } from './firebase';
 import {
   generateCode128DataUrl,
@@ -477,5 +478,30 @@ export async function getDueScheduledGiftCardsAsync(maxDateEst: string): Promise
       Boolean(card.scheduledDeliveryDate) &&
       (card.scheduledDeliveryDate as string) <= maxDateEst
   );
+}
+
+// 6. Staff POS 판매 내역 목록용 전체 카드 조회 (Firebase 설정 시 오직 Firestore만 사용, 로컬 Fallback 금지)
+export async function listGiftCardsAsync(): Promise<GiftCard[]> {
+  if (isFirebaseConfigured()) {
+    return await listGiftCardsFromFirebase();
+  }
+
+  return Object.values(localStore.cards).map((card) => {
+    const currentBalance =
+      typeof card.currentBalance === 'number' && Number.isFinite(card.currentBalance)
+        ? card.currentBalance
+        : 0;
+    let status = card.status || 'ACTIVE';
+    if (status === 'EXPIRED' && currentBalance > 0) {
+      status = 'ACTIVE';
+    } else if (status === 'ACTIVE' && currentBalance <= 0) {
+      status = 'EXHAUSTED';
+    }
+    return {
+      ...card,
+      status,
+      expiresAt: null,
+    };
+  });
 }
 
