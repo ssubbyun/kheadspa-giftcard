@@ -31,8 +31,8 @@ export default function Footer({ lang, onOpenStaff }: FooterProps) {
             </div>
             <p className="text-xs leading-relaxed text-[#424844]/90">
               {lang === 'ko'
-                ? '정밀 두피 진단과 세라믹 바신 테라피, 한국 전통 보태니컬 스파 리추얼을 전 지점에서 만나보세요.'
-                : 'Restorative Korean scalp microscopy, ceramic waterfall therapy, and botanical relaxation rituals across NY & NJ.'}
+                ? '보태니컬 두피 케어와 세라믹 바신 테라피, 한국 전통 스파 리추얼을 전 지점에서 만나보세요.'
+                : 'Restorative Korean botanical scalp care, ceramic waterfall therapy, and holistic relaxation rituals across NY & NJ.'}
             </p>
             <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#775a19]">
               <ShieldCheck className="w-3.5 h-3.5" />

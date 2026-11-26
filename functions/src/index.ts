@@ -666,6 +666,8 @@ export const api = onRequest({ region: 'us-central1', invoker: 'public' }, async
       branchId: typeof req.query.branchId === 'string' ? req.query.branchId : null,
       date: typeof req.query.date === 'string' ? req.query.date : null,
       durationMin: typeof req.query.durationMin === 'string' ? req.query.durationMin : null,
+      requiredRooms: typeof req.query.requiredRooms === 'string' ? req.query.requiredRooms : null,
+      serviceIds: typeof req.query.serviceIds === 'string' ? req.query.serviceIds : null,
     });
     res.status(result.status).json(result.body);
     return;

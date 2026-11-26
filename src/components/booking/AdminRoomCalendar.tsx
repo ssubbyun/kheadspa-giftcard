@@ -7,9 +7,11 @@ import {
   CheckCircle2,
   DoorOpen,
   FileText,
+  Link2,
   Plus,
   RefreshCw,
   Trash2,
+  Users,
   X,
   XCircle,
 } from 'lucide-react';
@@ -20,10 +22,16 @@ import {
   SLOT_INTERVAL_MIN,
   formatCentsUsd,
   formatMinutesLabel,
+  getBranchDateOverride,
+  getBranchHoursForDate,
+  getBranchHoursNoticeForDate,
   getBranchRooms,
-  getDayOfWeekFromDateKey,
+  getBranchRoomsForDate,
   getNyTodayDateKey,
+  getRequiredRoomsForServices,
   getServicesForBranch,
+  isBranchClosedOnDate,
+  isRoomClosedOnDate,
 } from '@/lib/booking-catalog';
 import { BookingRecord, BranchId, RoomBlockRecord } from '@/types/booking';
 
@@ -62,6 +70,7 @@ export default function AdminRoomCalendar({
   const [errorMsg, setErrorMsg] = useState('');
   const [selectedBooking, setSelectedBooking] = useState<BookingRecord | null>(null);
   const [viewingIntakeBooking, setViewingIntakeBooking] = useState<BookingRecord | null>(null);
+  const [viewingIntakeFromCompanion, setViewingIntakeFromCompanion] = useState(false);
   const [cancelConfirmId, setCancelConfirmId] = useState<string | null>(null);
   const [showCanceled, setShowCanceled] = useState(false);
   const [reloadTick, setReloadTick] = useState(0);
@@ -91,7 +100,6 @@ export default function AdminRoomCalendar({
       cache: 'no-store',
       headers: {
         'x-staff-pin': staffPin,
-        ...(managerEmail ? { 'x-admin-email': managerEmail } : {}),
         ...(managerEmail ? { 'x-admin-email': managerEmail } : {}),
       },
     })
@@ -124,7 +132,7 @@ export default function AdminRoomCalendar({
     return () => {
       cancelled = true;
     };
-  }, [staffPin, activeDate, branchFilter, reloadTick, lang]);
+  }, [staffPin, activeDate, branchFilter, reloadTick, lang, managerEmail]);
 
   const triggerReload = () => {
     setLoading(true);
@@ -242,7 +250,10 @@ export default function AdminRoomCalendar({
     }
     if (data.booking) {
       const created = data.booking as BookingRecord;
-      setBookings((prev) => [...prev, created]);
+      const companions = Array.isArray(data.companionBookings)
+        ? (data.companionBookings as BookingRecord[])
+        : [];
+      setBookings((prev) => [...prev, created, ...companions]);
       setSummary((prev) => ({
         ...prev,
         totalBookings: prev.totalBookings + 1,
@@ -259,15 +270,19 @@ export default function AdminRoomCalendar({
   const isManualSlotAvailable = (
     startMin: number,
     branchOverride?: BranchId,
-    serviceOverride?: string
+    serviceOverride?: string,
+    dateOverride?: string
   ): boolean => {
     const targetBranch = branchOverride || manualBranch;
     const targetServiceId = serviceOverride || manualServiceId;
+    const targetDate = dateOverride || activeDate;
     const svc = getServicesForBranch(targetBranch).find((s) => s.id === targetServiceId);
     const dur = svc ? svc.durationMin + svc.bufferMin : 75;
     const endMin = startMin + dur;
-    const branchRooms = getBranchRooms(targetBranch);
-    return branchRooms.some((room) => {
+    const branchRooms = getBranchRoomsForDate(targetBranch, targetDate);
+    const requiredRooms = getRequiredRoomsForServices(targetBranch, [targetServiceId]);
+    let availableRoomsCount = 0;
+    for (const room of branchRooms) {
       const hasBooking = bookings.some(
         (b) =>
           b.roomId === room.id &&
@@ -281,8 +296,11 @@ export default function AdminRoomCalendar({
           startMin < blk.endMin &&
           blk.startMin < endMin
       );
-      return !hasBooking && !hasBlock;
-    });
+      if (!hasBooking && !hasBlock) {
+        availableRoomsCount += 1;
+      }
+    }
+    return availableRoomsCount >= requiredRooms;
   };
 
   const getManualTimeSlots = (
@@ -293,8 +311,7 @@ export default function AdminRoomCalendar({
     const targetBranch = branchOverride || manualBranch;
     const targetServiceId = serviceOverride || manualServiceId;
     const targetDate = dateOverride || activeDate;
-    const dow = getDayOfWeekFromDateKey(targetDate);
-    const hours = BRANCHES[targetBranch].weeklyHours[dow];
+    const hours = getBranchHoursForDate(targetBranch, targetDate);
     if (!hours) return [];
     const svc = getServicesForBranch(targetBranch).find((s) => s.id === targetServiceId);
     const treatmentDur = svc ? svc.durationMin : 60;
@@ -312,7 +329,7 @@ export default function AdminRoomCalendar({
   ): number => {
     const candidates = getManualTimeSlots(branchOverride, serviceOverride, dateOverride);
     for (const m of candidates) {
-      if (isManualSlotAvailable(m, branchOverride, serviceOverride)) {
+      if (isManualSlotAvailable(m, branchOverride, serviceOverride, dateOverride)) {
         return m;
       }
     }
@@ -477,7 +494,13 @@ export default function AdminRoomCalendar({
             >
               {manualStartMin === -1 && (
                 <option value={-1} disabled>
-                  {lang === 'ko' ? '예약 가능 시간 없음' : 'No available times'}
+                  {isBranchClosedOnDate(manualBranch, activeDate)
+                    ? lang === 'ko'
+                      ? '지점 휴무일 (예약 불가)'
+                      : 'Studio Closed on this date'
+                    : lang === 'ko'
+                      ? '예약 가능 시간 없음'
+                      : 'No available times'}
                 </option>
               )}
               {getManualTimeSlots().map((m) => {
@@ -511,6 +534,46 @@ export default function AdminRoomCalendar({
           >
             {lang === 'ko' ? '등록' : 'Create'}
           </button>
+          {isBranchClosedOnDate(manualBranch, activeDate) && (() => {
+            const notice = getBranchHoursNoticeForDate(manualBranch, activeDate);
+            return (
+              <div className="sm:col-span-2 lg:col-span-6 text-[11px] px-3 py-2 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 font-medium">
+                {lang === 'ko'
+                  ? `선택한 날짜(${activeDate})는 ${BRANCHES[manualBranch].nameKo} 휴무일입니다. (${notice.labelKo})`
+                  : `${BRANCHES[manualBranch].nameEn} is closed on ${activeDate}. (${notice.labelEn})`}
+              </div>
+            );
+          })()}
+          {(() => {
+            const selectedManualSvc = getServicesForBranch(manualBranch).find(
+              (s) => s.id === manualServiceId
+            );
+            if (!selectedManualSvc?.isForTwo) return null;
+            const openRoomsForDate = getBranchRoomsForDate(manualBranch, activeDate);
+            if (openRoomsForDate.length < 2 && !isBranchClosedOnDate(manualBranch, activeDate)) {
+              const notice = getBranchHoursNoticeForDate(manualBranch, activeDate);
+              return (
+                <div className="sm:col-span-2 lg:col-span-6 text-[11px] px-3 py-2 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 font-medium flex items-center gap-1.5">
+                  <Users className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    {lang === 'ko'
+                      ? `선택한 날짜(${activeDate})는 ${openRoomsForDate.length}개 방만 운영되어 2인(for Two) 동시 시술을 등록할 수 없습니다. (${notice.labelKo})`
+                      : `Only ${openRoomsForDate.length} room is open on ${activeDate}, so 2-room 'for Two' bookings cannot be created. (${notice.labelEn})`}
+                  </span>
+                </div>
+              );
+            }
+            return (
+              <div className="sm:col-span-2 lg:col-span-6 text-[11px] px-3 py-2 rounded-lg bg-[#fef1e9] border border-[#e5c9a8] text-[#775a19] font-medium flex items-center gap-1.5">
+                <Users className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  {lang === 'ko'
+                    ? '2인(for Two) 90분 시술: 가용 룸 2개(대표 예약 + $0 동반 룸)가 동시에 자동 생성됩니다.'
+                    : 'For Two (90 min): Automatically books 2 rooms (Primary + $0 Duo Companion Room).'}
+                </span>
+              </div>
+            );
+          })()}
         </div>
       )}
 
@@ -521,19 +584,50 @@ export default function AdminRoomCalendar({
             (b) => b.roomId === room.id && (showCanceled || b.status !== 'CANCELED')
           );
           const roomBlocks = blocks.filter((blk) => blk.roomId === room.id);
+          const roomHours =
+            activeDate !== '2026-01-01'
+              ? getBranchHoursForDate(room.branchId, activeDate)
+              : null;
+          const roomDateOverride =
+            activeDate !== '2026-01-01'
+              ? getBranchDateOverride(room.branchId, activeDate)
+              : null;
+          const isRoomClosed =
+            activeDate !== '2026-01-01' &&
+            isRoomClosedOnDate(room.branchId, room.id, activeDate);
           return (
             <div
               key={room.id}
-              className="rounded-2xl border border-[#ece0d8] bg-white p-3 space-y-2.5 min-h-[240px]"
+              data-room-closed={isRoomClosed ? 'true' : 'false'}
+              className={`rounded-2xl border p-3 space-y-2.5 min-h-[240px] ${
+                isRoomClosed
+                  ? 'border-stone-200 bg-stone-50/90'
+                  : 'border-[#ece0d8] bg-white'
+              }`}
             >
-              <div className="pb-2 border-b border-[#ece0d8] flex items-center justify-between">
-                <span className="text-xs font-bold text-[#061910] flex items-center gap-1">
-                  <DoorOpen className="w-3.5 h-3.5 text-[#775a19]" />
-                  {room.name}
-                </span>
-                <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#fef1e9] text-[#775a19] font-semibold">
-                  {roomBookings.filter((b) => b.status === 'CONFIRMED' || b.status === 'COMPLETED').length}
-                </span>
+              <div className="pb-2 border-b border-[#ece0d8] space-y-1">
+                <div className="flex items-center justify-between gap-1">
+                  <span className="text-xs font-bold text-[#061910] flex items-center gap-1">
+                    <DoorOpen className="w-3.5 h-3.5 text-[#775a19]" />
+                    {room.name}
+                  </span>
+                  {isRoomClosed ? (
+                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-stone-200 text-stone-700 font-semibold">
+                      {lang === 'ko' ? '휴무' : 'Closed'}
+                    </span>
+                  ) : (
+                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#fef1e9] text-[#775a19] font-semibold">
+                      {roomBookings.filter((b) => b.status === 'CONFIRMED' || b.status === 'COMPLETED').length}
+                    </span>
+                  )}
+                </div>
+                {!isRoomClosed && roomHours && (
+                  <div className="flex items-center justify-between gap-1 text-[10px] text-[#737874] font-medium">
+                    <span>
+                      {formatMinutesLabel(roomHours.openMin)} – {formatMinutesLabel(roomHours.closeMin)}
+                    </span>
+                  </div>
+                )}
               </div>
 
               {roomBlocks.map((blk) => (
@@ -558,36 +652,91 @@ export default function AdminRoomCalendar({
               ))}
 
               {roomBookings.length === 0 && roomBlocks.length === 0 ? (
-                <p className="text-[11px] text-[#8d9691] py-6 text-center">
-                  {lang === 'ko' ? '예약 없음' : 'No bookings'}
-                </p>
+                isRoomClosed ? (
+                  <div className="py-6 text-center space-y-1">
+                    <p className="text-[11px] font-semibold text-stone-500">
+                      {roomHours
+                        ? lang === 'ko'
+                          ? '당일 미운영 룸'
+                          : 'Room Closed Today'
+                        : lang === 'ko'
+                          ? '지점 휴무일'
+                          : 'Studio Closed'}
+                    </p>
+                    <p className="text-[10px] text-stone-400 leading-snug">
+                      {roomDateOverride
+                        ? lang === 'ko'
+                          ? roomDateOverride.labelKo
+                          : roomDateOverride.labelEn
+                        : lang === 'ko'
+                          ? BRANCHES[room.branchId].hoursLabelKo
+                          : BRANCHES[room.branchId].hoursLabelEn}
+                    </p>
+                  </div>
+                ) : (
+                  <p className="text-[11px] text-[#8d9691] py-6 text-center">
+                    {lang === 'ko' ? '예약 없음' : 'No bookings'}
+                  </p>
+                )
               ) : (
-                roomBookings.map((bk) => (
-                  <button
-                    key={bk.id}
-                    type="button"
-                    onClick={() => setSelectedBooking(bk)}
-                    className={`w-full text-left p-2.5 rounded-xl border text-[11px] space-y-1 cursor-pointer transition-all ${
-                      bk.status === 'CONFIRMED'
-                        ? 'bg-emerald-50 border-emerald-200 hover:border-emerald-500'
-                        : bk.status === 'COMPLETED'
-                          ? 'bg-amber-50 border-amber-200'
-                          : 'bg-stone-100 border-stone-200 opacity-60'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between font-bold text-[#061910]">
-                      <span>{formatMinutesLabel(bk.startMin)}</span>
-                      <span className="text-[9px] uppercase">{formatBookingStatusLabel(bk.status)}</span>
-                    </div>
-                    <div className="font-semibold truncate">{bk.customerName}</div>
-                    <div className="text-[10px] text-[#5c6560] truncate">
-                      {bk.items.map((i) => i.nameEn).join(', ')}
-                    </div>
-                    <div className="text-[10px] font-semibold text-[#775a19]">
-                      {bk.durationMin}m (+{bk.bufferMin}m buf) · {formatCentsUsd(bk.subtotalCents)}
-                    </div>
-                  </button>
-                ))
+                roomBookings.map((bk) => {
+                  const isCompanion = bk.bookingRole === 'companion';
+                  const hasCompanions =
+                    !isCompanion &&
+                    Array.isArray(bk.companionBookingIds) &&
+                    bk.companionBookingIds.length > 0;
+                  const cardTone = isCompanion
+                    ? bk.status === 'CONFIRMED'
+                      ? 'bg-indigo-50/70 border-dashed border-indigo-300 hover:border-indigo-500'
+                      : bk.status === 'COMPLETED'
+                        ? 'bg-amber-50/70 border-dashed border-amber-300'
+                        : 'bg-stone-100 border-dashed border-stone-300 opacity-60'
+                    : bk.status === 'CONFIRMED'
+                      ? 'bg-emerald-50 border-emerald-200 hover:border-emerald-500'
+                      : bk.status === 'COMPLETED'
+                        ? 'bg-amber-50 border-amber-200'
+                        : 'bg-stone-100 border-stone-200 opacity-60';
+                  return (
+                    <button
+                      key={bk.id}
+                      type="button"
+                      onClick={() => setSelectedBooking(bk)}
+                      className={`w-full text-left p-2.5 rounded-xl border text-[11px] space-y-1 cursor-pointer transition-all ${cardTone}`}
+                    >
+                      <div className="flex items-center justify-between font-bold text-[#061910]">
+                        <span>{formatMinutesLabel(bk.startMin)}</span>
+                        <span className="text-[9px] uppercase">{formatBookingStatusLabel(bk.status)}</span>
+                      </div>
+                      {(isCompanion || hasCompanions || bk.isForTwo) && (
+                        <div className="flex flex-wrap items-center gap-1">
+                          {isCompanion ? (
+                            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-900 text-[9px] font-bold">
+                              <Link2 className="w-2.5 h-2.5" />
+                              {lang === 'ko' ? '2인 동반 룸 ($0)' : 'Duo Companion ($0)'}
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-[#fef1e9] text-[#775a19] border border-[#e5c9a8] text-[9px] font-bold">
+                              <Users className="w-2.5 h-2.5" />
+                              {lang === 'ko' ? '2인 (2룸)' : 'For Two (2 Rooms)'}
+                            </span>
+                          )}
+                        </div>
+                      )}
+                      <div className="font-semibold truncate">{bk.customerName}</div>
+                      <div className="text-[10px] text-[#5c6560] truncate">
+                        {bk.items.map((i) => i.nameEn).join(', ')}
+                      </div>
+                      <div className="text-[10px] font-semibold text-[#775a19]">
+                        {bk.durationMin}m (+{bk.bufferMin}m buf) ·{' '}
+                        {isCompanion
+                          ? lang === 'ko'
+                            ? '$0.00 (연동)'
+                            : '$0.00 (Linked)'
+                          : formatCentsUsd(bk.subtotalCents)}
+                      </div>
+                    </button>
+                  );
+                })
               )}
             </div>
           );
@@ -647,11 +796,33 @@ export default function AdminRoomCalendar({
       </div>
 
       {/* Selected Booking Detail Modal/Panel */}
-      {selectedBooking && (
+      {selectedBooking && (() => {
+        const isCompanionSelected = selectedBooking.bookingRole === 'companion';
+        const linkedPrimary =
+          isCompanionSelected && selectedBooking.parentBookingId
+            ? bookings.find((b) => b.id === selectedBooking.parentBookingId) || null
+            : null;
+        const linkedCompanions = !isCompanionSelected
+          ? bookings.filter(
+              (b) =>
+                b.parentBookingId === selectedBooking.id ||
+                (selectedBooking.companionBookingIds || []).includes(b.id)
+            )
+          : [];
+        const isPairedBooking = Boolean(linkedPrimary || linkedCompanions.length > 0);
+
+        return (
         <div className="p-5 rounded-2xl bg-[#fffaf6] border border-[#d6c9bf] space-y-4">
           <div className="flex items-start justify-between gap-3">
             <div>
-              <div className="text-xs font-bold text-[#775a19]">{selectedBooking.bookingCode}</div>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-bold text-[#775a19]">{selectedBooking.bookingCode}</span>
+                {isCompanionSelected && (
+                  <span className="px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-900 text-[10px] font-bold">
+                    {lang === 'ko' ? '2인 동반 룸 ($0)' : 'Duo Companion Room ($0)'}
+                  </span>
+                )}
+              </div>
               <h3 className="text-base font-bold text-[#061910]">
                 {selectedBooking.customerName} ({selectedBooking.customerEmail})
               </h3>
@@ -663,6 +834,44 @@ export default function AdminRoomCalendar({
                 {formatMinutesLabel(selectedBooking.startMin)} ({selectedBooking.durationMin}
                 {lang === 'ko' ? '분' : ' min'})
               </p>
+
+              {/* Paired Duo Room Cross-Link */}
+              {linkedPrimary && (
+                <div className="mt-2">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedBooking(linkedPrimary)}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-900 text-[11px] font-semibold hover:bg-indigo-100 cursor-pointer"
+                  >
+                    <Link2 className="w-3 h-3" />
+                    <span>
+                      {lang === 'ko'
+                        ? `원 예약(대표자) 보기: ${linkedPrimary.roomName} (${linkedPrimary.bookingCode}) →`
+                        : `View Primary Booking: ${linkedPrimary.roomName} (${linkedPrimary.bookingCode}) →`}
+                    </span>
+                  </button>
+                </div>
+              )}
+              {linkedCompanions.length > 0 && (
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  {linkedCompanions.map((comp) => (
+                    <button
+                      key={comp.id}
+                      type="button"
+                      onClick={() => setSelectedBooking(comp)}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-900 text-[11px] font-semibold hover:bg-indigo-100 cursor-pointer"
+                    >
+                      <Link2 className="w-3 h-3" />
+                      <span>
+                        {lang === 'ko'
+                          ? `연결된 동반 룸 ($0): ${comp.roomName} (${comp.bookingCode}) →`
+                          : `Linked Companion Room ($0): ${comp.roomName} (${comp.bookingCode}) →`}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+
               <div className="mt-1.5 flex flex-wrap gap-1.5 text-[11px]">
                 <span className="px-2 py-0.5 rounded bg-white border border-[#d6c9bf] font-semibold">
                   {selectedBooking.items.map((i) => i.nameEn).join(' + ')}
@@ -684,11 +893,15 @@ export default function AdminRoomCalendar({
                   </span>
                 )}
                 <span className="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-800 font-semibold">
-                  {selectedBooking.paymentMethod === 'card_on_file' ||
-                  selectedBooking.paymentStatus === 'card_on_file' ||
-                  selectedBooking.paymentStatus === 'demo_card_on_file'
-                    ? `Card on File ($0 today · Due: ${formatCentsUsd(selectedBooking.subtotalCents)})`
-                    : `${selectedBooking.paymentMethod}: ${formatCentsUsd(selectedBooking.totalChargedCents)}`}
+                  {isCompanionSelected
+                    ? lang === 'ko'
+                      ? '2인 동반 룸 ($0 · 대표 예약 합산 결제)'
+                      : 'Linked Duo Room ($0 · Billed on Primary)'
+                    : selectedBooking.paymentMethod === 'card_on_file' ||
+                        selectedBooking.paymentStatus === 'card_on_file' ||
+                        selectedBooking.paymentStatus === 'demo_card_on_file'
+                      ? `Card on File ($0 today · Due: ${formatCentsUsd(selectedBooking.subtotalCents)})`
+                      : `${selectedBooking.paymentMethod}: ${formatCentsUsd(selectedBooking.totalChargedCents)}`}
                 </span>
               </div>
             </div>
@@ -704,33 +917,55 @@ export default function AdminRoomCalendar({
           {/* Room Move */}
           <div className="flex flex-wrap items-center gap-2 text-xs">
             <span className="font-semibold">{lang === 'ko' ? '방 이동:' : 'Move Room:'}</span>
-            {getBranchRooms(selectedBooking.branchId).map((r) => (
-              <button
-                key={r.id}
-                type="button"
-                disabled={r.id === selectedBooking.roomId}
-                onClick={() =>
-                  handleUpdateBooking(selectedBooking.id, { newRoomId: r.id })
-                }
-                className="px-3 py-1.5 rounded-lg border border-[#d6c9bf] bg-white disabled:opacity-40 cursor-pointer"
-              >
-                {r.name}
-              </button>
-            ))}
+            {getBranchRooms(selectedBooking.branchId).map((r) => {
+              const targetClosed = isRoomClosedOnDate(
+                selectedBooking.branchId,
+                r.id,
+                selectedBooking.dateKey
+              );
+              return (
+                <button
+                  key={r.id}
+                  type="button"
+                  disabled={r.id === selectedBooking.roomId || targetClosed}
+                  onClick={() =>
+                    handleUpdateBooking(selectedBooking.id, { newRoomId: r.id })
+                  }
+                  className="px-3 py-1.5 rounded-lg border border-[#d6c9bf] bg-white disabled:opacity-40 cursor-pointer"
+                >
+                  {r.name}
+                  {targetClosed ? (lang === 'ko' ? ' (휴무)' : ' (Closed)') : ''}
+                </button>
+              );
+            })}
+            {isPairedBooking && (
+              <span className="text-[11px] text-[#775a19]">
+                {lang === 'ko'
+                  ? '(2룸 연동 예약: 방 선택 시 두 방이 자동 스왑됩니다)'
+                  : '(Paired 2-room booking: automatically swaps rooms)'}
+              </span>
+            )}
           </div>
 
           {/* Status Actions */}
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => setViewingIntakeBooking(selectedBooking)}
+              onClick={() => {
+                setViewingIntakeFromCompanion(isCompanionSelected);
+                setViewingIntakeBooking(linkedPrimary || selectedBooking);
+              }}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#1b2e24] hover:bg-[#061910] text-[#ffdea5] text-xs font-semibold cursor-pointer shadow-xs transition"
             >
               <FileText className="w-3.5 h-3.5 text-[#ffdea5]" />
               <span>
-                {lang === 'ko'
-                  ? '📋 Intake Form 문진·서명 조회'
-                  : '📋 View Intake & Signature'}
+                {isCompanionSelected
+                  ? lang === 'ko'
+                    ? '📋 대표자 Intake Form 문진·서명 조회'
+                    : '📋 View Primary Intake & Signature'
+                  : lang === 'ko'
+                    ? '📋 Intake Form 문진·서명 조회'
+                    : '📋 View Intake & Signature'}
               </span>
             </button>
             <button
@@ -757,7 +992,13 @@ export default function AdminRoomCalendar({
               cancelConfirmId === selectedBooking.id ? (
                 <div className="inline-flex items-center gap-2 bg-rose-50 border border-rose-200 px-3 py-1.5 rounded-lg">
                   <span className="text-xs font-semibold text-rose-800">
-                    {lang === 'ko' ? '정말 취소하시겠습니까?' : 'Confirm cancel?'}
+                    {isPairedBooking
+                      ? lang === 'ko'
+                        ? '연결된 2개 룸을 함께 취소하시겠습니까?'
+                        : 'Cancel both linked rooms?'
+                      : lang === 'ko'
+                        ? '정말 취소하시겠습니까?'
+                        : 'Confirm cancel?'}
                   </span>
                   <button
                     type="button"
@@ -789,8 +1030,16 @@ export default function AdminRoomCalendar({
               )
             )}
           </div>
+          {isPairedBooking && (
+            <p className="text-[11px] text-[#775a19]">
+              {lang === 'ko'
+                ? '※ 2인 연동 예약의 상태 변경(완료·노쇼·취소)은 연결된 두 룸에 동시에 반영됩니다.'
+                : '※ Status updates and cancellations automatically sync across both linked duo rooms.'}
+            </p>
+          )}
         </div>
-      )}
+        );
+      })()}
 
       {/* Intake Detail Modal */}
       {viewingIntakeBooking && (
@@ -830,6 +1079,20 @@ export default function AdminRoomCalendar({
 
             {/* Modal Body - Scrollable */}
             <div className="p-6 overflow-y-auto space-y-5 text-xs text-[#061910]">
+              {viewingIntakeFromCompanion && (
+                <div className="p-3.5 rounded-2xl bg-indigo-50 border border-indigo-200 text-indigo-950 text-xs">
+                  <p className="font-semibold">
+                    {lang === 'ko'
+                      ? 'ℹ️ 2인 예약 대표자 문진표 연동 표시'
+                      : "ℹ️ Showing Primary Guest's Intake Form"}
+                  </p>
+                  <p className="text-[11px] text-indigo-800 mt-0.5">
+                    {lang === 'ko'
+                      ? '온라인 예약 시 대표자 1회 문진이 작성되었습니다. 동반 고객 1인은 시술 전 현장 추가 문진을 권장합니다.'
+                      : 'Online intake is submitted once by the primary guest. Please conduct a brief consultation for the second guest before treatment.'}
+                  </p>
+                </div>
+              )}
               {!viewingIntakeBooking.intake ||
               !viewingIntakeBooking.intake.answers ||
               Object.keys(viewingIntakeBooking.intake.answers).length === 0 ||

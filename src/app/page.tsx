@@ -6,7 +6,7 @@ import {
   Verified,
   MapPin,
   Droplets,
-  Microscope,
+  Leaf,
   HeartHandshake,
   ArrowUpRight,
   HelpCircle,
@@ -229,8 +229,8 @@ export default function Home() {
 
                       <p className="text-sm sm:text-base text-[#424844] max-w-2xl leading-relaxed">
                         {lang === 'ko'
-                          ? '정밀 두피 진단부터 세라믹 워터폴 바신 테라피까지. 맨해튼·노우드·포트리 3개 지점에서 유효기간 제한 없이 자유롭게 사용할 수 있는 바코드 디지털 바우처를 즉시 또는 예약 발송하세요.'
-                          : 'Gift restorative Korean scalp diagnosis, herbal steam infusion, and waterfall ceramic basin therapy across Manhattan, Norwood, and Fort Lee. Delivered via Email with a scannable barcode & QR pass that never expires.'}
+                          ? '보태니컬 두피 스케일링부터 세라믹 워터폴 바신 테라피까지. 맨해튼·노우드·포트리 3개 지점에서 유효기간 제한 없이 자유롭게 사용할 수 있는 바코드 디지털 바우처를 즉시 또는 예약 발송하세요.'
+                          : 'Gift restorative Korean botanical scalp care, herbal steam infusion, and waterfall ceramic basin therapy across Manhattan, Norwood, and Fort Lee. Delivered via Email with a scannable barcode & QR pass that never expires.'}
                       </p>
                     </div>
 
@@ -335,7 +335,7 @@ export default function Home() {
                               <span className="px-2.5 py-0.5 rounded-full bg-white/15 text-[10px] font-semibold uppercase tracking-wider">
                                 50–60 Min · Essential
                               </span>
-                              <Microscope className="w-5 h-5 text-[#ffdea5]" />
+                              <Leaf className="w-5 h-5 text-[#ffdea5]" />
                             </div>
                             <span className="font-serif-luxury text-xl text-[#ffdea5]">
                               {lang === 'ko' ? '코리안 헤드스파 — 리셋' : 'Korean Head Spa — The Reset'}

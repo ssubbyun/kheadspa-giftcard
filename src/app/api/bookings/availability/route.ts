@@ -7,6 +7,8 @@ export async function GET(request: NextRequest) {
     branchId: searchParams.get('branchId'),
     date: searchParams.get('date'),
     durationMin: searchParams.get('durationMin'),
+    requiredRooms: searchParams.get('requiredRooms'),
+    serviceIds: searchParams.get('serviceIds'),
   });
   return NextResponse.json(res.body, {
     status: res.status,

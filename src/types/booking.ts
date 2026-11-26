@@ -22,6 +22,8 @@ export type BookingPaymentStatus =
 
 export type BookingAuthProvider = 'google' | 'apple' | 'email_otp';
 
+export type BookingRole = 'primary' | 'companion';
+
 export interface BookingNotificationPrefs {
   appointmentReminder: 'both' | 'email' | 'text' | 'none';
   appointmentReminderEmail?: boolean;
@@ -44,6 +46,13 @@ export interface BusinessHoursWindow {
   closeMin: number; // e.g. 1080 = 18:00
 }
 
+export interface BranchDateOverride {
+  hours: BusinessHoursWindow | null;
+  allowedRoomIds?: string[];
+  labelEn: string;
+  labelKo: string;
+}
+
 export interface BranchConfig {
   id: BranchId;
   slug: BranchId;
@@ -56,6 +65,8 @@ export interface BranchConfig {
   hoursLabelKo: string;
   // 0 = Sunday, 1 = Monday ... 6 = Saturday
   weeklyHours: Record<number, BusinessHoursWindow | null>;
+  // Optional date-specific schedule overrides keyed by YYYY-MM-DD (America/New_York)
+  dateOverrides?: Record<string, BranchDateOverride>;
 }
 
 export interface RoomConfig {
@@ -155,6 +166,10 @@ export interface BookingRecord {
   canceledAt?: string;
   cancelReason?: string;
   refundedCents?: number;
+  bookingRole?: BookingRole;
+  parentBookingId?: string;
+  companionBookingIds?: string[];
+  isForTwo?: boolean;
 }
 
 export interface RoomBlockRecord {

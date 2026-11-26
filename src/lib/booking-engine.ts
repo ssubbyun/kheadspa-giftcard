@@ -19,16 +19,24 @@ import {
   DEFAULT_TURNOVER_BUFFER_MIN,
   OPENING_PROMO_CONFIG,
   SLOT_INTERVAL_MIN,
+  STUDIO_CONTACT_PHONE_DISPLAY,
+  STUDIO_CONTACT_PHONE_E164,
   applyBookingPromoDiscount,
   formatCentsUsd,
   formatMinutesLabel,
+  getBranchDateOverride,
+  getBranchHoursForDate,
+  getBranchHoursNoticeForDate,
   getBranchRooms,
-  getDayOfWeekFromDateKey,
+  getBranchRoomsForDate,
   getEffectiveAddonPriceCents,
   getNyCurrentMinutes,
   getNyTodayDateKey,
+  getRequiredRoomsForServices,
   getSlotKeysForRange,
   getSlotPeriod,
+  isForTwoServiceSelection,
+  isForTwoSupportedAtBranch,
   isOpeningPromoActive,
   isValidBranchId,
   isValidDateKey,
@@ -43,6 +51,7 @@ import {
   BookingPromoSnapshot,
   BookingRecord,
   BookingStatus,
+  BranchDateOverride,
   BranchId,
   IntakeAnswerRecord,
   RoomBlockRecord,
@@ -119,6 +128,15 @@ export function calculateBookingPricing(params: {
   const uniqueIds = Array.from(new Set(params.serviceIds.filter(Boolean)));
   if (uniqueIds.length === 0) {
     throw new Error('최소 1개 이상의 시술을 선택해 주세요.');
+  }
+
+  if (isForTwoServiceSelection(uniqueIds) && !isForTwoSupportedAtBranch(params.branchId)) {
+    const branchLabel = BRANCHES[params.branchId]?.nameKo || params.branchId;
+    const err = new Error(
+      `${branchLabel} 지점은 단일 베드(1룸) 스튜디오로 2인(for Two) 시술을 제공하지 않습니다. 맨해튼 또는 포트리 지점을 이용해 주세요.`
+    );
+    (err as Error & { code?: string }).code = 'FOR_TWO_NOT_SUPPORTED_AT_BRANCH';
+    throw err;
   }
 
   const resolvedServices = uniqueIds.map((id) => {
@@ -254,12 +272,21 @@ export async function getAvailabilityForDate(params: {
   dateKey: string;
   durationMin: number;
   bufferMin?: number;
+  requiredRooms?: number;
+  serviceIds?: string[];
+  allowSameDay?: boolean;
   nowMs?: number;
 }): Promise<{
   branchId: BranchId;
   dateKey: string;
   slots: AvailabilitySlot[];
   closed: boolean;
+  sameDayBlocked: boolean;
+  requiredRooms: number;
+  activeRoomsCount: number;
+  dateOverride: BranchDateOverride | null;
+  contactPhoneDisplay: string;
+  contactPhoneE164: string;
 }> {
   const { branchId, dateKey } = params;
   if (!isValidBranchId(branchId)) {
@@ -270,10 +297,62 @@ export async function getAvailabilityForDate(params: {
   }
 
   const branch = BRANCHES[branchId];
-  const dow = getDayOfWeekFromDateKey(dateKey);
-  const hours = branch.weeklyHours[dow];
+  const allBranchRooms = getBranchRooms(branchId);
+  const rooms = getBranchRoomsForDate(branchId, dateKey);
+  const dateOverride = getBranchDateOverride(branchId, dateKey);
+  if (
+    Array.isArray(params.serviceIds) &&
+    params.serviceIds.length > 0 &&
+    isForTwoServiceSelection(params.serviceIds) &&
+    !isForTwoSupportedAtBranch(branchId)
+  ) {
+    const err = new Error(
+      `${branch.nameKo} 지점은 단일 베드(1룸) 스튜디오로 2인(for Two) 시술을 제공하지 않습니다. 맨해튼 또는 포트리 지점을 이용해 주세요.`
+    );
+    (err as Error & { code?: string }).code = 'FOR_TWO_NOT_SUPPORTED_AT_BRANCH';
+    throw err;
+  }
+  const resolvedRequiredRooms =
+    Array.isArray(params.serviceIds) && params.serviceIds.length > 0
+      ? getRequiredRoomsForServices(branchId, params.serviceIds)
+      : Math.max(1, Math.min(allBranchRooms.length || 1, Math.floor(Number(params.requiredRooms) || 1)));
+
+  const hours = getBranchHoursForDate(branchId, dateKey);
   if (!hours) {
-    return { branchId, dateKey, slots: [], closed: true };
+    return {
+      branchId,
+      dateKey,
+      slots: [],
+      closed: true,
+      sameDayBlocked: false,
+      requiredRooms: resolvedRequiredRooms,
+      activeRoomsCount: 0,
+      dateOverride,
+      contactPhoneDisplay: STUDIO_CONTACT_PHONE_DISPLAY,
+      contactPhoneE164: STUDIO_CONTACT_PHONE_E164,
+    };
+  }
+
+  const nowMs = params.nowMs ?? Date.now();
+  const todayKey = getNyTodayDateKey(nowMs);
+  const currentNyMin = getNyCurrentMinutes(nowMs);
+  const isToday = dateKey === todayKey;
+  const isPastDate = dateKey < todayKey;
+  const allowSameDay = Boolean(params.allowSameDay);
+
+  if (isToday && !allowSameDay) {
+    return {
+      branchId,
+      dateKey,
+      slots: [],
+      closed: false,
+      sameDayBlocked: true,
+      requiredRooms: resolvedRequiredRooms,
+      activeRoomsCount: rooms.length,
+      dateOverride,
+      contactPhoneDisplay: STUDIO_CONTACT_PHONE_DISPLAY,
+      contactPhoneE164: STUDIO_CONTACT_PHONE_E164,
+    };
   }
 
   const durationMin = Math.max(15, Math.min(360, Number(params.durationMin) || 60));
@@ -281,17 +360,10 @@ export async function getAvailabilityForDate(params: {
     ? Math.max(0, Number(params.bufferMin))
     : DEFAULT_TURNOVER_BUFFER_MIN;
 
-  const rooms = getBranchRooms(branchId);
   const { bookings, blocks } = await fetchBookingsAndBlocksForDate(branchId, dateKey);
   const activeBookings = bookings.filter(
     (b) => b.status === 'CONFIRMED' || b.status === 'HOLD' || b.status === 'COMPLETED'
   );
-
-  const nowMs = params.nowMs ?? Date.now();
-  const todayKey = getNyTodayDateKey(nowMs);
-  const currentNyMin = getNyCurrentMinutes(nowMs);
-  const isToday = dateKey === todayKey;
-  const isPastDate = dateKey < todayKey;
 
   const slots: AvailabilitySlot[] = [];
   for (
@@ -324,12 +396,23 @@ export async function getAvailabilityForDate(params: {
       startMin,
       label: formatMinutesLabel(startMin),
       period: getSlotPeriod(startMin),
-      available: availableRoomsCount > 0,
+      available: availableRoomsCount >= resolvedRequiredRooms,
       availableRoomsCount,
     });
   }
 
-  return { branchId, dateKey, slots, closed: false };
+  return {
+    branchId,
+    dateKey,
+    slots,
+    closed: false,
+    sameDayBlocked: false,
+    requiredRooms: resolvedRequiredRooms,
+    activeRoomsCount: rooms.length,
+    dateOverride,
+    contactPhoneDisplay: STUDIO_CONTACT_PHONE_DISPLAY,
+    contactPhoneE164: STUDIO_CONTACT_PHONE_E164,
+  };
 }
 
 export async function createConfirmedBooking(params: {
@@ -358,31 +441,65 @@ export async function createConfirmedBooking(params: {
   idempotencyKey: string;
   policyAcceptedAtIso: string;
   notes?: string;
-}): Promise<{ booking: BookingRecord; deduplicated: boolean }> {
+  allowSameDay?: boolean;
+  nowMs?: number;
+}): Promise<{
+  booking: BookingRecord;
+  companionBookings: BookingRecord[];
+  deduplicated: boolean;
+}> {
   const env = getAppEnv();
   const branch = BRANCHES[params.branchId];
-  const dow = getDayOfWeekFromDateKey(params.dateKey);
-  const hours = branch.weeklyHours[dow];
+  const todayKey = getNyTodayDateKey(params.nowMs);
+  if (!params.allowSameDay && params.dateKey < todayKey) {
+    const err = new Error('지난 날짜는 예약할 수 없습니다.');
+    (err as Error & { code?: string }).code = 'PAST_DATE_BLOCKED';
+    throw err;
+  }
+
+  const hours = getBranchHoursForDate(params.branchId, params.dateKey);
   if (!hours) {
-    throw new Error('선택한 날짜는 지점 휴무일입니다.');
+    const notice = getBranchHoursNoticeForDate(params.branchId, params.dateKey);
+    const err = new Error(`선택한 날짜는 ${branch.nameKo} 휴무일입니다. (${notice.labelKo})`);
+    (err as Error & { code?: string }).code = 'BRANCH_CLOSED_DAY';
+    throw err;
+  }
+
+  if (!params.allowSameDay && params.dateKey === todayKey) {
+    const err = new Error(
+      `당일 예약은 온라인으로 진행할 수 없습니다. ${STUDIO_CONTACT_PHONE_DISPLAY}로 전화 또는 문자 문의해 주세요.`
+    );
+    (err as Error & { code?: string }).code = 'SAME_DAY_BOOKING_BLOCKED';
+    throw err;
   }
 
   const pricing = calculateBookingPricing({
     branchId: params.branchId,
     serviceIds: params.serviceIds,
     blowoutOption: params.blowoutOption,
+    nowMs: params.nowMs,
   });
 
   if (params.startMin < hours.openMin || params.startMin + pricing.durationMin > hours.closeMin) {
-    throw new Error('지점 영업시간을 벗어난 시간입니다.');
+    const err = new Error('지점 영업시간을 벗어난 시간입니다.');
+    (err as Error & { code?: string }).code = 'OUTSIDE_BUSINESS_HOURS';
+    throw err;
   }
 
+  const isForTwo = isForTwoServiceSelection(params.serviceIds);
+  const requiredRooms = getRequiredRoomsForServices(params.branchId, params.serviceIds);
   const occupiedEndMin = params.startMin + pricing.durationMin + pricing.bufferMin;
   const slotKeys = getSlotKeysForRange(params.startMin, occupiedEndMin);
-  const rooms = getBranchRooms(params.branchId);
+  const rooms = getBranchRoomsForDate(params.branchId, params.dateKey);
   const nowIso = new Date().toISOString();
 
-  const buildRecord = (roomId: string, roomName: string, id: string, bookingCode: string): BookingRecord => ({
+  const buildPrimaryRecord = (
+    roomId: string,
+    roomName: string,
+    id: string,
+    bookingCode: string,
+    companionBookingIds: string[]
+  ): BookingRecord => ({
     id,
     bookingCode,
     env,
@@ -425,6 +542,70 @@ export async function createConfirmedBooking(params: {
     notes: params.notes,
     createdAt: nowIso,
     updatedAt: nowIso,
+    bookingRole: 'primary',
+    isForTwo,
+    ...(companionBookingIds.length > 0 ? { companionBookingIds } : {}),
+  });
+
+  const buildCompanionRecord = (
+    roomId: string,
+    roomName: string,
+    id: string,
+    primaryId: string,
+    primaryCode: string,
+    companionIndex: number
+  ): BookingRecord => ({
+    id,
+    bookingCode: `${primaryCode}-${companionIndex + 1}`,
+    env,
+    branchId: params.branchId,
+    roomId,
+    roomName,
+    dateKey: params.dateKey,
+    startMin: params.startMin,
+    durationMin: pricing.durationMin,
+    bufferMin: pricing.bufferMin,
+    occupiedEndMin,
+    status: 'CONFIRMED',
+    customerName: params.customerName.trim(),
+    customerEmail: params.customerEmail.trim().toLowerCase(),
+    customerPhone: normalizeUsPhone(params.customerPhone) || params.customerPhone.trim(),
+    emailVerified: params.emailVerified,
+    authProvider: params.authProvider,
+    authUid: params.authUid,
+    notificationPrefs: params.notificationPrefs,
+    items: pricing.items.map((item) => ({
+      ...item,
+      originalPriceCents: 0,
+      priceCents: 0,
+    })),
+    blowoutAddonOption: params.blowoutOption || 'none',
+    blowoutPriceCents: 0,
+    originalSubtotalCents: 0,
+    discountCents: 0,
+    promoApplied: null,
+    subtotalCents: 0,
+    giftCardCode: undefined,
+    giftCardAppliedCents: 0,
+    totalChargedCents: 0,
+    paymentMethod: params.paymentMethod,
+    paymentStatus: params.paymentStatus,
+    stripePaymentIntentId: undefined,
+    stripeSetupIntentId: undefined,
+    stripeCustomerId: undefined,
+    stripePaymentMethodId: undefined,
+    policyAcceptedAtIso: params.policyAcceptedAtIso,
+    policyVersion: BOOKING_POLICY_VERSION,
+    intake: params.intake,
+    idempotencyKey: `${params.idempotencyKey}__companion_${companionIndex + 1}`,
+    notes: params.notes
+      ? `[Duo Companion Room $0 · Linked to ${primaryCode}] ${params.notes}`
+      : `[Duo Companion Room $0 · Linked to ${primaryCode}]`,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+    bookingRole: 'companion',
+    parentBookingId: primaryId,
+    isForTwo: true,
   });
 
   if (isFirebaseConfigured() && db) {
@@ -438,6 +619,7 @@ export async function createConfirmedBooking(params: {
       .filter((blk) => blk.branchId === params.branchId && blk.env === env);
 
     let assignedBooking: BookingRecord | null = null;
+    let assignedCompanions: BookingRecord[] = [];
     let deduplicated = false;
 
     await db.runTransaction(async (t: Transaction) => {
@@ -447,15 +629,28 @@ export async function createConfirmedBooking(params: {
         if (existingId) {
           const existingSnap = await t.get(db!.collection('bookings').doc(existingId));
           if (existingSnap.exists) {
-            assignedBooking = existingSnap.data() as BookingRecord;
+            const existingPrimary = existingSnap.data() as BookingRecord;
+            const compIds = Array.isArray(existingPrimary.companionBookingIds)
+              ? existingPrimary.companionBookingIds
+              : [];
+            const compSnaps = await Promise.all(
+              compIds.map((cid) => t.get(db!.collection('bookings').doc(cid)))
+            );
+            assignedBooking = existingPrimary;
+            assignedCompanions = compSnaps
+              .filter((s) => s.exists)
+              .map((s) => s.data() as BookingRecord);
             deduplicated = true;
             return;
           }
         }
       }
 
-      let chosenRoom: { id: string; name: string } | null = null;
-      let chosenLockRefs: FirebaseFirestore.DocumentReference[] = [];
+      const chosenRooms: {
+        id: string;
+        name: string;
+        lockRefs: FirebaseFirestore.DocumentReference[];
+      }[] = [];
 
       for (const room of rooms) {
         const hasBlock = dayBlocks.some(
@@ -473,50 +668,94 @@ export async function createConfirmedBooking(params: {
         const lockSnaps = await Promise.all(lockRefs.map((r) => t.get(r)));
         const anyOccupied = lockSnaps.some((s) => s.exists);
         if (!anyOccupied) {
-          chosenRoom = { id: room.id, name: room.name };
-          chosenLockRefs = lockRefs;
-          break;
+          chosenRooms.push({ id: room.id, name: room.name, lockRefs });
+          if (chosenRooms.length >= requiredRooms) {
+            break;
+          }
         }
       }
 
-      if (!chosenRoom) {
-        const err = new Error('선택하신 시간대의 모든 방이 방금 마감되었습니다. 다른 시간을 선택해 주세요.');
+      if (chosenRooms.length < requiredRooms) {
+        const err = new Error(
+          requiredRooms > 1
+            ? '2인 동시 시술을 위한 2개 방이 해당 시간에 모두 비어있지 않습니다. 다른 시간을 선택해 주세요.'
+            : '선택하신 시간대의 모든 방이 방금 마감되었습니다. 다른 시간을 선택해 주세요.'
+        );
         (err as Error & { code?: string }).code = 'SLOT_UNAVAILABLE';
         throw err;
       }
 
-      const id = `bk_${crypto.randomUUID()}`;
+      const primaryId = `bk_${crypto.randomUUID()}`;
       const bookingCode = generateBookingCode();
-      const record = buildRecord(chosenRoom.id, chosenRoom.name, id, bookingCode);
+      const companionRooms = chosenRooms.slice(1);
+      const companionRecords: BookingRecord[] = companionRooms.map((cRoom, idx) =>
+        buildCompanionRecord(
+          cRoom.id,
+          cRoom.name,
+          `bk_${crypto.randomUUID()}`,
+          primaryId,
+          bookingCode,
+          idx + 1
+        )
+      );
+      const primaryRoom = chosenRooms[0];
+      const primaryRecord = buildPrimaryRecord(
+        primaryRoom.id,
+        primaryRoom.name,
+        primaryId,
+        bookingCode,
+        companionRecords.map((c) => c.id)
+      );
 
-      t.set(db!.collection('bookings').doc(id), {
-        ...record,
+      t.set(db!.collection('bookings').doc(primaryId), {
+        ...primaryRecord,
         createdAtServer: FieldValue.serverTimestamp(),
       });
+      for (const comp of companionRecords) {
+        t.set(db!.collection('bookings').doc(comp.id), {
+          ...comp,
+          createdAtServer: FieldValue.serverTimestamp(),
+        });
+      }
       t.set(idempRef, {
-        bookingId: id,
+        bookingId: primaryId,
         bookingCode,
+        companionBookingIds: companionRecords.map((c) => c.id),
         env,
         createdAt: FieldValue.serverTimestamp(),
       });
-      for (const lockRef of chosenLockRefs) {
+      for (const lockRef of primaryRoom.lockRefs) {
         t.set(lockRef, {
-          bookingId: id,
+          bookingId: primaryId,
           branchId: params.branchId,
-          roomId: chosenRoom.id,
+          roomId: primaryRoom.id,
           dateKey: params.dateKey,
           env,
           createdAt: FieldValue.serverTimestamp(),
         });
       }
+      companionRooms.forEach((cRoom, idx) => {
+        const comp = companionRecords[idx];
+        for (const lockRef of cRoom.lockRefs) {
+          t.set(lockRef, {
+            bookingId: comp.id,
+            branchId: params.branchId,
+            roomId: cRoom.id,
+            dateKey: params.dateKey,
+            env,
+            createdAt: FieldValue.serverTimestamp(),
+          });
+        }
+      });
 
-      assignedBooking = record;
+      assignedBooking = primaryRecord;
+      assignedCompanions = companionRecords;
     });
 
     if (!assignedBooking) {
       throw new Error('예약 생성 중 알 수 없는 오류가 발생했습니다.');
     }
-    return { booking: assignedBooking, deduplicated };
+    return { booking: assignedBooking, companionBookings: assignedCompanions, deduplicated };
   }
 
   // Local / Test Store
@@ -525,7 +764,10 @@ export async function createConfirmedBooking(params: {
     (b) => b.env === env && b.idempotencyKey === params.idempotencyKey
   );
   if (existing) {
-    return { booking: existing, deduplicated: true };
+    const existingCompanions = store.bookings.filter(
+      (b) => b.env === env && b.parentBookingId === existing.id
+    );
+    return { booking: existing, companionBookings: existingCompanions, deduplicated: true };
   }
 
   const activeBookings = store.bookings.filter(
@@ -539,7 +781,7 @@ export async function createConfirmedBooking(params: {
     (blk) => blk.env === env && blk.branchId === params.branchId && blk.dateKey === params.dateKey
   );
 
-  let chosenRoom: { id: string; name: string } | null = null;
+  const chosenRooms: { id: string; name: string }[] = [];
   for (const room of rooms) {
     const hasBookingConflict = activeBookings.some(
       (b) =>
@@ -552,26 +794,45 @@ export async function createConfirmedBooking(params: {
         rangesOverlap(params.startMin, occupiedEndMin, blk.startMin, blk.endMin)
     );
     if (!hasBookingConflict && !hasBlockConflict) {
-      chosenRoom = { id: room.id, name: room.name };
-      break;
+      chosenRooms.push({ id: room.id, name: room.name });
+      if (chosenRooms.length >= requiredRooms) {
+        break;
+      }
     }
   }
 
-  if (!chosenRoom) {
-    const err = new Error('선택하신 시간대의 모든 방이 방금 마감되었습니다. 다른 시간을 선택해 주세요.');
+  if (chosenRooms.length < requiredRooms) {
+    const err = new Error(
+      requiredRooms > 1
+        ? '2인 동시 시술을 위한 2개 방이 해당 시간에 모두 비어있지 않습니다. 다른 시간을 선택해 주세요.'
+        : '선택하신 시간대의 모든 방이 방금 마감되었습니다. 다른 시간을 선택해 주세요.'
+    );
     (err as Error & { code?: string }).code = 'SLOT_UNAVAILABLE';
     throw err;
   }
 
-  const record = buildRecord(
-    chosenRoom.id,
-    chosenRoom.name,
-    `bk_${crypto.randomUUID()}`,
-    generateBookingCode()
+  const primaryId = `bk_${crypto.randomUUID()}`;
+  const bookingCode = generateBookingCode();
+  const companionRecords: BookingRecord[] = chosenRooms.slice(1).map((cRoom, idx) =>
+    buildCompanionRecord(
+      cRoom.id,
+      cRoom.name,
+      `bk_${crypto.randomUUID()}`,
+      primaryId,
+      bookingCode,
+      idx + 1
+    )
   );
-  store.bookings.push(record);
+  const primaryRecord = buildPrimaryRecord(
+    chosenRooms[0].id,
+    chosenRooms[0].name,
+    primaryId,
+    bookingCode,
+    companionRecords.map((c) => c.id)
+  );
+  store.bookings.push(primaryRecord, ...companionRecords);
   writeLocalStore(store);
-  return { booking: record, deduplicated: false };
+  return { booking: primaryRecord, companionBookings: companionRecords, deduplicated: false };
 }
 
 export async function getBookingById(bookingId: string): Promise<BookingRecord | null> {
@@ -590,6 +851,41 @@ export async function getBookingById(bookingId: string): Promise<BookingRecord |
   return store.bookings.find((b) => b.env === env && b.id === normId) || null;
 }
 
+export async function getCompanionBookingsForPrimary(
+  primaryBooking: BookingRecord
+): Promise<BookingRecord[]> {
+  const env = getAppEnv();
+  const compIds = Array.isArray(primaryBooking.companionBookingIds)
+    ? primaryBooking.companionBookingIds.filter(Boolean)
+    : [];
+
+  if (isFirebaseConfigured() && db) {
+    if (compIds.length > 0) {
+      const snaps = await Promise.all(
+        compIds.map((cid) => db!.collection('bookings').doc(cid).get())
+      );
+      return snaps
+        .filter((s) => s.exists)
+        .map((s) => s.data() as BookingRecord)
+        .filter((b) => b.env === env);
+    }
+    const snap = await db
+      .collection('bookings')
+      .where('parentBookingId', '==', primaryBooking.id)
+      .get();
+    return snap.docs
+      .map((d) => d.data() as BookingRecord)
+      .filter((b) => b.env === env);
+  }
+
+  const store = readLocalStore();
+  return store.bookings.filter(
+    (b) =>
+      b.env === env &&
+      (b.parentBookingId === primaryBooking.id || compIds.includes(b.id))
+  );
+}
+
 export async function lookupBookingByCode(
   bookingCode: string,
   email: string
@@ -603,18 +899,38 @@ export async function lookupBookingByCode(
     const match = snap.docs
       .map((d) => d.data() as BookingRecord)
       .find((b) => b.env === env && b.customerEmail.toLowerCase() === normEmail);
-    return match || null;
+    if (!match) return null;
+    if (match.bookingRole === 'companion' && match.parentBookingId) {
+      const parentSnap = await db.collection('bookings').doc(match.parentBookingId).get();
+      if (parentSnap.exists) {
+        const parent = parentSnap.data() as BookingRecord;
+        if (parent.env === env && parent.customerEmail.toLowerCase() === normEmail) {
+          return parent;
+        }
+      }
+    }
+    return match;
   }
 
   const store = readLocalStore();
-  return (
+  const match =
     store.bookings.find(
       (b) =>
         b.env === env &&
         b.bookingCode.toUpperCase() === normCode &&
         b.customerEmail.toLowerCase() === normEmail
-    ) || null
-  );
+    ) || null;
+  if (!match) return null;
+  if (match.bookingRole === 'companion' && match.parentBookingId) {
+    const parent = store.bookings.find(
+      (b) =>
+        b.env === env &&
+        b.id === match.parentBookingId &&
+        b.customerEmail.toLowerCase() === normEmail
+    );
+    if (parent) return parent;
+  }
+  return match;
 }
 
 async function releaseSlotLocksInFirestore(
@@ -660,56 +976,138 @@ export async function cancelBooking(params: {
     if (!targetDoc || targetDoc.env !== env) {
       throw new Error('예약을 찾을 수 없습니다.');
     }
+
+    // If companion booking was targeted, resolve its Primary root so the entire duo pair cancels together
+    let primaryDoc = targetDoc;
+    if (targetDoc.bookingRole === 'companion' && targetDoc.parentBookingId) {
+      const parentSnap = await db.collection('bookings').doc(targetDoc.parentBookingId).get();
+      if (parentSnap.exists) {
+        const parentData = parentSnap.data() as BookingRecord;
+        if (parentData.env === env) {
+          primaryDoc = parentData;
+        }
+      }
+    }
+
     if (!params.byAdmin) {
-      if (!params.email || targetDoc.customerEmail.toLowerCase() !== params.email.trim().toLowerCase()) {
+      if (
+        !params.email ||
+        primaryDoc.customerEmail.toLowerCase() !== params.email.trim().toLowerCase()
+      ) {
         throw new Error('예약자 이메일이 일치하지 않습니다.');
       }
     }
-    if (targetDoc.status === 'CANCELED') {
-      return targetDoc;
-    }
 
-    const updated: BookingRecord = {
-      ...targetDoc,
+    const companionIds = Array.from(
+      new Set([
+        ...(Array.isArray(primaryDoc.companionBookingIds) ? primaryDoc.companionBookingIds : []),
+        ...(targetDoc.id !== primaryDoc.id ? [targetDoc.id] : []),
+      ])
+    ).filter((id) => id && id !== primaryDoc.id);
+
+    const cancelReason =
+      params.reason || (params.byAdmin ? 'Canceled by staff' : 'Canceled by customer');
+
+    let updatedPrimary: BookingRecord | null = null;
+    await db.runTransaction(async (t: Transaction) => {
+      const allIds = [primaryDoc.id, ...companionIds];
+      const refs = allIds.map((id) => db!.collection('bookings').doc(id));
+      const snaps = await Promise.all(refs.map((r) => t.get(r)));
+
+      const freshDocs = snaps
+        .filter((s) => s.exists)
+        .map((s) => s.data() as BookingRecord)
+        .filter((b) => b.env === env);
+
+      if (freshDocs.length === 0) {
+        throw new Error('예약을 찾을 수 없습니다.');
+      }
+
+      for (const docItem of freshDocs) {
+        const nextDoc: BookingRecord =
+          docItem.status === 'CANCELED'
+            ? docItem
+            : {
+                ...docItem,
+                status: 'CANCELED',
+                canceledAt: nowIso,
+                cancelReason,
+                updatedAt: nowIso,
+              };
+        t.set(db!.collection('bookings').doc(docItem.id), nextDoc, { merge: true });
+        await releaseSlotLocksInFirestore(t, docItem);
+        if (docItem.id === primaryDoc.id) {
+          updatedPrimary = nextDoc;
+        }
+      }
+    });
+
+    return updatedPrimary || {
+      ...primaryDoc,
       status: 'CANCELED',
       canceledAt: nowIso,
-      cancelReason: params.reason || (params.byAdmin ? 'Canceled by staff' : 'Canceled by customer'),
+      cancelReason,
       updatedAt: nowIso,
     };
-
-    await db.runTransaction(async (t: Transaction) => {
-      const ref = db!.collection('bookings').doc(targetDoc!.id);
-      t.set(ref, updated, { merge: true });
-      await releaseSlotLocksInFirestore(t, targetDoc!);
-    });
-    return updated;
   }
 
   const store = readLocalStore();
-  const idx = store.bookings.findIndex(
+  const initialTarget = store.bookings.find(
     (b) =>
       b.env === env &&
       ((params.bookingId && b.id === params.bookingId) ||
         (params.bookingCode && b.bookingCode.toUpperCase() === params.bookingCode.trim().toUpperCase()))
   );
-  if (idx < 0) throw new Error('예약을 찾을 수 없습니다.');
-  const target = store.bookings[idx];
+  if (!initialTarget) throw new Error('예약을 찾을 수 없습니다.');
+
+  const primary =
+    initialTarget.bookingRole === 'companion' && initialTarget.parentBookingId
+      ? store.bookings.find((b) => b.env === env && b.id === initialTarget.parentBookingId) ||
+        initialTarget
+      : initialTarget;
+
   if (
     !params.byAdmin &&
-    (!params.email || target.customerEmail.toLowerCase() !== params.email.trim().toLowerCase())
+    (!params.email || primary.customerEmail.toLowerCase() !== params.email.trim().toLowerCase())
   ) {
     throw new Error('예약자 이메일이 일치하지 않습니다.');
   }
-  const updated: BookingRecord = {
-    ...target,
-    status: 'CANCELED',
-    canceledAt: nowIso,
-    cancelReason: params.reason || (params.byAdmin ? 'Canceled by staff' : 'Canceled by customer'),
-    updatedAt: nowIso,
-  };
-  store.bookings[idx] = updated;
+
+  const groupIds = new Set<string>([
+    primary.id,
+    ...(Array.isArray(primary.companionBookingIds) ? primary.companionBookingIds : []),
+    initialTarget.id,
+  ]);
+  for (const b of store.bookings) {
+    if (b.env === env && b.parentBookingId === primary.id) {
+      groupIds.add(b.id);
+    }
+  }
+
+  const cancelReason =
+    params.reason || (params.byAdmin ? 'Canceled by staff' : 'Canceled by customer');
+  let updatedPrimary: BookingRecord = primary;
+
+  store.bookings = store.bookings.map((b) => {
+    if (b.env !== env || !groupIds.has(b.id)) return b;
+    const nextRecord: BookingRecord =
+      b.status === 'CANCELED'
+        ? b
+        : {
+            ...b,
+            status: 'CANCELED',
+            canceledAt: nowIso,
+            cancelReason,
+            updatedAt: nowIso,
+          };
+    if (b.id === primary.id) {
+      updatedPrimary = nextRecord;
+    }
+    return nextRecord;
+  });
+
   writeLocalStore(store);
-  return updated;
+  return updatedPrimary;
 }
 
 export async function getAdminBookingsForDate(params: {
@@ -808,69 +1206,190 @@ export async function updateBookingAdmin(params: {
   const nowIso = new Date().toISOString();
 
   if (isFirebaseConfigured() && db) {
-    const ref = db.collection('bookings').doc(params.bookingId);
+    const initialSnap = await db.collection('bookings').doc(params.bookingId).get();
+    if (!initialSnap.exists) throw new Error('예약을 찾을 수 없습니다.');
+    const initialDoc = initialSnap.data() as BookingRecord;
+    if (initialDoc.env !== env) throw new Error('환경이 일치하지 않습니다.');
+
+    // Determine full linked group IDs (primary + companions)
+    let primaryId = initialDoc.id;
+    let companionIds: string[] = Array.isArray(initialDoc.companionBookingIds)
+      ? initialDoc.companionBookingIds
+      : [];
+    if (initialDoc.bookingRole === 'companion' && initialDoc.parentBookingId) {
+      primaryId = initialDoc.parentBookingId;
+      const parentSnap = await db.collection('bookings').doc(primaryId).get();
+      if (parentSnap.exists) {
+        const parentData = parentSnap.data() as BookingRecord;
+        companionIds = Array.isArray(parentData.companionBookingIds)
+          ? parentData.companionBookingIds
+          : [initialDoc.id];
+      }
+    }
+    const groupIdList = Array.from(new Set([primaryId, ...companionIds, initialDoc.id])).filter(Boolean);
+
+    const blkSnap = await db
+      .collection('booking_room_blocks')
+      .where('dateKey', '==', initialDoc.dateKey)
+      .get();
+    const dayBlocks = blkSnap.docs
+      .map((d) => d.data() as RoomBlockRecord)
+      .filter((blk) => blk.branchId === initialDoc.branchId && blk.env === env);
+
     let result: BookingRecord | null = null;
 
     await db.runTransaction(async (t: Transaction) => {
-      const snap = await t.get(ref);
-      if (!snap.exists) throw new Error('예약을 찾을 수 없습니다.');
-      const current = snap.data() as BookingRecord;
-      if (current.env !== env) throw new Error('환경이 일치하지 않습니다.');
+      const memberRefs = groupIdList.map((id) => db!.collection('bookings').doc(id));
+      const memberSnaps = await Promise.all(memberRefs.map((r) => t.get(r)));
+      const groupMembers = memberSnaps
+        .filter((s) => s.exists)
+        .map((s) => s.data() as BookingRecord)
+        .filter((b) => b.env === env);
 
-      const targetRoomId = params.newRoomId || current.roomId;
-      const targetStartMin =
-        typeof params.newStartMin === 'number' ? params.newStartMin : current.startMin;
-      const targetEndMin = targetStartMin + current.durationMin + current.bufferMin;
-      const targetStatus = params.newStatus || current.status;
+      const current = groupMembers.find((b) => b.id === params.bookingId);
+      if (!current) throw new Error('예약을 찾을 수 없습니다.');
 
       const rooms = getBranchRooms(current.branchId);
-      const roomObj = rooms.find((r) => r.id === targetRoomId);
-      if (!roomObj) throw new Error('유효하지 않은 방 ID입니다.');
+      const requestedRoomId = params.newRoomId || current.roomId;
+      const requestedRoomObj = rooms.find((r) => r.id === requestedRoomId);
+      if (!requestedRoomObj) throw new Error('유효하지 않은 방 ID입니다.');
 
-      const movingSlot =
-        targetRoomId !== current.roomId || targetStartMin !== current.startMin;
+      const targetStartMin =
+        typeof params.newStartMin === 'number' ? params.newStartMin : current.startMin;
+      const targetStatus = params.newStatus || current.status;
+      const groupIdSet = new Set(groupMembers.map((m) => m.id));
 
-      if (movingSlot && (targetStatus === 'CONFIRMED' || targetStatus === 'HOLD')) {
-        const newSlotKeys = getSlotKeysForRange(targetStartMin, targetEndMin);
-        const newLockRefs = newSlotKeys.map((slotMin) =>
-          db!
-            .collection('booking_slot_locks')
-            .doc(`${env}__${current.branchId}__${targetRoomId}__${current.dateKey}__${slotMin}`)
+      // Compute per-member target room & time (swap rooms if moving into partner's room)
+      const swappingPartner =
+        requestedRoomId !== current.roomId
+          ? groupMembers.find((m) => m.id !== current.id && m.roomId === requestedRoomId)
+          : undefined;
+
+      const memberPlans = groupMembers.map((member) => {
+        let nextRoomId = member.roomId;
+        if (member.id === current.id) {
+          nextRoomId = requestedRoomId;
+        } else if (swappingPartner && member.id === swappingPartner.id) {
+          nextRoomId = current.roomId;
+        }
+        const roomObj = rooms.find((r) => r.id === nextRoomId);
+        if (!roomObj) throw new Error('유효하지 않은 방 ID입니다.');
+        const nextStartMin =
+          typeof params.newStartMin === 'number' ? targetStartMin : member.startMin;
+        const nextEndMin = nextStartMin + member.durationMin + member.bufferMin;
+        return {
+          member,
+          roomObj,
+          nextStartMin,
+          nextEndMin,
+        };
+      });
+
+      const anySlotChanged = memberPlans.some(
+        (p) => p.roomObj.id !== p.member.roomId || p.nextStartMin !== p.member.startMin
+      );
+      const reactivating =
+        (targetStatus === 'CONFIRMED' || targetStatus === 'HOLD') &&
+        (current.status === 'CANCELED' || current.status === 'NO_SHOW');
+
+      if ((anySlotChanged || reactivating) && (targetStatus === 'CONFIRMED' || targetStatus === 'HOLD')) {
+        const activeDateRooms = getBranchRoomsForDate(current.branchId, current.dateKey);
+        const dateHours = getBranchHoursForDate(current.branchId, current.dateKey);
+        for (const plan of memberPlans) {
+          if (!activeDateRooms.some((r) => r.id === plan.roomObj.id)) {
+            throw new Error(`선택한 날짜(${plan.member.dateKey})에는 ${plan.roomObj.name}이(가) 운영되지 않습니다.`);
+          }
+          if (
+            typeof params.newStartMin === 'number' &&
+            (!dateHours ||
+              plan.nextStartMin < dateHours.openMin ||
+              plan.nextStartMin + plan.member.durationMin > dateHours.closeMin)
+          ) {
+            throw new Error('지점 영업시간을 벗어난 시간입니다.');
+          }
+          const hasBlockConflict = dayBlocks.some(
+            (blk) =>
+              blk.roomId === plan.roomObj.id &&
+              rangesOverlap(plan.nextStartMin, plan.nextEndMin, blk.startMin, blk.endMin)
+          );
+          if (hasBlockConflict) {
+            throw new Error('이동하려는 방/시간대에 차단 블록이 설정되어 있습니다.');
+          }
+        }
+
+        const oldLockIdSet = new Set<string>();
+        for (const member of groupMembers) {
+          for (const slotMin of getSlotKeysForRange(member.startMin, member.occupiedEndMin)) {
+            oldLockIdSet.add(
+              `${env}__${member.branchId}__${member.roomId}__${member.dateKey}__${slotMin}`
+            );
+          }
+        }
+
+        const newLockMap = new Map<
+          string,
+          { bookingId: string; branchId: BranchId; roomId: string; dateKey: string }
+        >();
+        for (const plan of memberPlans) {
+          for (const slotMin of getSlotKeysForRange(plan.nextStartMin, plan.nextEndMin)) {
+            const lockId = `${env}__${plan.member.branchId}__${plan.roomObj.id}__${plan.member.dateKey}__${slotMin}`;
+            newLockMap.set(lockId, {
+              bookingId: plan.member.id,
+              branchId: plan.member.branchId,
+              roomId: plan.roomObj.id,
+              dateKey: plan.member.dateKey,
+            });
+          }
+        }
+
+        const newLockEntries = Array.from(newLockMap.entries());
+        const lockSnaps = await Promise.all(
+          newLockEntries.map(([lockId]) => t.get(db!.collection('booking_slot_locks').doc(lockId)))
         );
-        const lockSnaps = await Promise.all(newLockRefs.map((r) => t.get(r)));
         const conflict = lockSnaps.some(
-          (s) => s.exists && s.data()?.bookingId !== current.id
+          (s) => s.exists && !groupIdSet.has(String(s.data()?.bookingId || ''))
         );
         if (conflict) {
           throw new Error('이동하려는 방/시간대에 이미 다른 예약이 있습니다.');
         }
 
-        await releaseSlotLocksInFirestore(t, current);
-        for (const lockRef of newLockRefs) {
-          t.set(lockRef, {
-            bookingId: current.id,
-            branchId: current.branchId,
-            roomId: targetRoomId,
-            dateKey: current.dateKey,
+        // Write phase: delete obsolete locks (never delete+set same doc in one transaction)
+        for (const oldId of oldLockIdSet) {
+          if (!newLockMap.has(oldId)) {
+            t.delete(db!.collection('booking_slot_locks').doc(oldId));
+          }
+        }
+        for (const [lockId, lockData] of newLockEntries) {
+          t.set(db!.collection('booking_slot_locks').doc(lockId), {
+            ...lockData,
             env,
             createdAt: FieldValue.serverTimestamp(),
           });
         }
       } else if (targetStatus === 'CANCELED' || targetStatus === 'NO_SHOW') {
-        await releaseSlotLocksInFirestore(t, current);
+        for (const member of groupMembers) {
+          await releaseSlotLocksInFirestore(t, member);
+        }
       }
 
-      const updated: BookingRecord = {
-        ...current,
-        roomId: roomObj.id,
-        roomName: roomObj.name,
-        startMin: targetStartMin,
-        occupiedEndMin: targetEndMin,
-        status: targetStatus,
-        updatedAt: nowIso,
-      };
-      t.set(ref, updated, { merge: true });
-      result = updated;
+      for (const plan of memberPlans) {
+        const updatedMember: BookingRecord = {
+          ...plan.member,
+          roomId: plan.roomObj.id,
+          roomName: plan.roomObj.name,
+          startMin: plan.nextStartMin,
+          occupiedEndMin: plan.nextEndMin,
+          status: targetStatus,
+          ...(targetStatus === 'CANCELED' && !plan.member.canceledAt
+            ? { canceledAt: nowIso }
+            : {}),
+          updatedAt: nowIso,
+        };
+        t.set(db!.collection('bookings').doc(plan.member.id), updatedMember, { merge: true });
+        if (plan.member.id === params.bookingId) {
+          result = updatedMember;
+        }
+      }
     });
 
     if (!result) throw new Error('예약 수정에 실패했습니다.');
@@ -878,43 +1397,125 @@ export async function updateBookingAdmin(params: {
   }
 
   const store = readLocalStore();
-  const idx = store.bookings.findIndex((b) => b.id === params.bookingId && b.env === env);
-  if (idx < 0) throw new Error('예약을 찾을 수 없습니다.');
-  const current = store.bookings[idx];
-  const targetRoomId = params.newRoomId || current.roomId;
+  const current = store.bookings.find((b) => b.id === params.bookingId && b.env === env);
+  if (!current) throw new Error('예약을 찾을 수 없습니다.');
+
+  const primary =
+    current.bookingRole === 'companion' && current.parentBookingId
+      ? store.bookings.find((b) => b.env === env && b.id === current.parentBookingId) || current
+      : current;
+  const groupIdSet = new Set<string>([
+    primary.id,
+    ...(Array.isArray(primary.companionBookingIds) ? primary.companionBookingIds : []),
+    current.id,
+  ]);
+  for (const b of store.bookings) {
+    if (b.env === env && b.parentBookingId === primary.id) {
+      groupIdSet.add(b.id);
+    }
+  }
+  const groupMembers = store.bookings.filter((b) => b.env === env && groupIdSet.has(b.id));
+
+  const rooms = getBranchRooms(current.branchId);
+  const requestedRoomId = params.newRoomId || current.roomId;
+  const requestedRoomObj = rooms.find((r) => r.id === requestedRoomId);
+  if (!requestedRoomObj) throw new Error('유효하지 않은 방 ID입니다.');
+
   const targetStartMin =
     typeof params.newStartMin === 'number' ? params.newStartMin : current.startMin;
-  const targetEndMin = targetStartMin + current.durationMin + current.bufferMin;
   const targetStatus = params.newStatus || current.status;
-  const roomObj = getBranchRooms(current.branchId).find((r) => r.id === targetRoomId);
-  if (!roomObj) throw new Error('유효하지 않은 방 ID입니다.');
 
-  if (targetRoomId !== current.roomId || targetStartMin !== current.startMin) {
-    const conflict = store.bookings.some(
-      (b) =>
-        b.id !== current.id &&
-        b.env === env &&
-        b.branchId === current.branchId &&
-        b.dateKey === current.dateKey &&
-        b.roomId === targetRoomId &&
-        (b.status === 'CONFIRMED' || b.status === 'HOLD') &&
-        rangesOverlap(targetStartMin, targetEndMin, b.startMin, b.occupiedEndMin)
-    );
-    if (conflict) throw new Error('이동하려는 방/시간대에 이미 다른 예약이 있습니다.');
+  const swappingPartner =
+    requestedRoomId !== current.roomId
+      ? groupMembers.find((m) => m.id !== current.id && m.roomId === requestedRoomId)
+      : undefined;
+
+  const memberPlans = groupMembers.map((member) => {
+    let nextRoomId = member.roomId;
+    if (member.id === current.id) {
+      nextRoomId = requestedRoomId;
+    } else if (swappingPartner && member.id === swappingPartner.id) {
+      nextRoomId = current.roomId;
+    }
+    const roomObj = rooms.find((r) => r.id === nextRoomId);
+    if (!roomObj) throw new Error('유효하지 않은 방 ID입니다.');
+    const nextStartMin =
+      typeof params.newStartMin === 'number' ? targetStartMin : member.startMin;
+    const nextEndMin = nextStartMin + member.durationMin + member.bufferMin;
+    return { member, roomObj, nextStartMin, nextEndMin };
+  });
+
+  const anySlotChanged = memberPlans.some(
+    (p) => p.roomObj.id !== p.member.roomId || p.nextStartMin !== p.member.startMin
+  );
+  const reactivatingLocal =
+    (targetStatus === 'CONFIRMED' || targetStatus === 'HOLD') &&
+    (current.status === 'CANCELED' || current.status === 'NO_SHOW');
+  if ((anySlotChanged || reactivatingLocal) && (targetStatus === 'CONFIRMED' || targetStatus === 'HOLD')) {
+    const activeDateRooms = getBranchRoomsForDate(current.branchId, current.dateKey);
+    const dateHours = getBranchHoursForDate(current.branchId, current.dateKey);
+    for (const plan of memberPlans) {
+      if (!activeDateRooms.some((r) => r.id === plan.roomObj.id)) {
+        throw new Error(`선택한 날짜(${plan.member.dateKey})에는 ${plan.roomObj.name}이(가) 운영되지 않습니다.`);
+      }
+      if (
+        typeof params.newStartMin === 'number' &&
+        (!dateHours ||
+          plan.nextStartMin < dateHours.openMin ||
+          plan.nextStartMin + plan.member.durationMin > dateHours.closeMin)
+      ) {
+        throw new Error('지점 영업시간을 벗어난 시간입니다.');
+      }
+      const bookingConflict = store.bookings.some(
+        (b) =>
+          !groupIdSet.has(b.id) &&
+          b.env === env &&
+          b.branchId === plan.member.branchId &&
+          b.dateKey === plan.member.dateKey &&
+          b.roomId === plan.roomObj.id &&
+          (b.status === 'CONFIRMED' || b.status === 'HOLD') &&
+          rangesOverlap(plan.nextStartMin, plan.nextEndMin, b.startMin, b.occupiedEndMin)
+      );
+      if (bookingConflict) {
+        throw new Error('이동하려는 방/시간대에 이미 다른 예약이 있습니다.');
+      }
+      const blockConflict = store.blocks.some(
+        (blk) =>
+          blk.env === env &&
+          blk.branchId === plan.member.branchId &&
+          blk.dateKey === plan.member.dateKey &&
+          blk.roomId === plan.roomObj.id &&
+          rangesOverlap(plan.nextStartMin, plan.nextEndMin, blk.startMin, blk.endMin)
+      );
+      if (blockConflict) {
+        throw new Error('이동하려는 방/시간대에 차단 블록이 설정되어 있습니다.');
+      }
+    }
   }
 
-  const updated: BookingRecord = {
-    ...current,
-    roomId: roomObj.id,
-    roomName: roomObj.name,
-    startMin: targetStartMin,
-    occupiedEndMin: targetEndMin,
-    status: targetStatus,
-    updatedAt: nowIso,
-  };
-  store.bookings[idx] = updated;
+  const planById = new Map(memberPlans.map((p) => [p.member.id, p]));
+  let updatedTarget: BookingRecord = current;
+  store.bookings = store.bookings.map((b) => {
+    const plan = planById.get(b.id);
+    if (!plan) return b;
+    const nextRecord: BookingRecord = {
+      ...b,
+      roomId: plan.roomObj.id,
+      roomName: plan.roomObj.name,
+      startMin: plan.nextStartMin,
+      occupiedEndMin: plan.nextEndMin,
+      status: targetStatus,
+      ...(targetStatus === 'CANCELED' && !b.canceledAt ? { canceledAt: nowIso } : {}),
+      updatedAt: nowIso,
+    };
+    if (b.id === params.bookingId) {
+      updatedTarget = nextRecord;
+    }
+    return nextRecord;
+  });
+
   writeLocalStore(store);
-  return updated;
+  return updatedTarget;
 }
 
 function hashOtp(email: string, code: string): string {
@@ -1183,7 +1784,7 @@ export async function sendBookingConfirmationEmail(
           <ul>
             <li><strong>Booking Code:</strong> ${safeCode}</li>
             <li><strong>Studio:</strong> ${safeBranchName}${safeBranchAddress ? ` (${safeBranchAddress})` : ''}</li>
-            <li><strong>Date &amp; Time:</strong> ${escapeEmailHtml(booking.dateKey)} at ${formatMinutesLabel(booking.startMin)} (ET) · ${booking.durationMin} min</li>
+            <li><strong>Date &amp; Time:</strong> ${escapeEmailHtml(booking.dateKey)} at ${formatMinutesLabel(booking.startMin)} (ET) · ${booking.durationMin} min${booking.isForTwo ? ' · 2 Guests (Simultaneous)' : ''}</li>
             ${promoLine}
             ${giftLine}
             ${paymentLines}
@@ -1280,6 +1881,7 @@ export async function sendBookingCancellationEmail(
 export interface AdminBookingNotificationParams {
   event: 'created' | 'updated' | 'cancelled';
   booking: BookingRecord;
+  companionBookings?: BookingRecord[];
   previous?: Partial<Pick<BookingRecord, 'status' | 'roomId' | 'roomName' | 'startMin' | 'dateKey'>>;
   cancelReason?: string;
   actor?: 'customer' | 'admin';
@@ -1288,7 +1890,7 @@ export interface AdminBookingNotificationParams {
 export async function sendAdminBookingNotificationEmail(
   params: AdminBookingNotificationParams
 ): Promise<ChannelDispatchResult> {
-  const { event, booking, previous, cancelReason, actor } = params;
+  const { event, booking, companionBookings, previous, cancelReason, actor } = params;
   const toEmails = getAdminNotificationEmails();
   if (!toEmails || toEmails.length === 0) {
     return { sent: false, skipped: true, reason: 'No admin notification emails configured' };
@@ -1314,7 +1916,11 @@ export async function sendAdminBookingNotificationEmail(
   const safeCustomerPhone = escapeEmailHtml(booking.customerPhone || 'N/A');
   const safeCode = escapeEmailHtml(booking.bookingCode);
   const safeBranchName = escapeEmailHtml(branch ? branch.nameEn : booking.branchId);
-  const safeRoomName = escapeEmailHtml(booking.roomName || booking.roomId || 'Unassigned');
+  const companionRoomLabel =
+    companionBookings && companionBookings.length > 0
+      ? ` + ${companionBookings.map((c) => escapeEmailHtml(c.roomName || c.roomId)).join(' + ')} (Duo Auto-Block $0)`
+      : '';
+  const safeRoomName = `${escapeEmailHtml(booking.roomName || booking.roomId || 'Unassigned')}${companionRoomLabel}`;
 
   let eventBadgeColor = '#0f5132';
   let eventBadgeBg = '#d1e7dd';

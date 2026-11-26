@@ -3,7 +3,16 @@ import {
   BRANCHES,
   DEFAULT_TURNOVER_BUFFER_MIN,
   OPENING_PROMO_CONFIG,
+  STUDIO_CONTACT_PHONE_DISPLAY,
+  STUDIO_CONTACT_PHONE_E164,
+  getBranchHoursNoticeForDate,
+  getBranchRoomsForDate,
+  getNyTodayDateKey,
+  getRequiredRoomsForServices,
   getServicesForBranch,
+  isBranchClosedOnDate,
+  isForTwoServiceSelection,
+  isForTwoSupportedAtBranch,
   isOpeningPromoActive,
   isValidBranchId,
   isValidDateKey,
@@ -18,6 +27,7 @@ import {
   getAdminBookingsForDate,
   getAvailabilityForDate,
   getBookingById,
+  getCompanionBookingsForPrimary,
   lookupBookingByCode,
   sendBookingCancellationEmail,
   sendBookingConfirmationEmail,
@@ -103,6 +113,8 @@ export async function handleGetAvailability(query: {
   branchId?: string | null;
   date?: string | null;
   durationMin?: string | null;
+  requiredRooms?: string | null;
+  serviceIds?: string | null;
 }): Promise<HandlerResult> {
   if (!isInternalBookingEnabled()) return internalBookingDisabledResult();
   try {
@@ -115,11 +127,22 @@ export async function handleGetAvailability(query: {
       return { status: 400, body: { error: '유효하지 않은 날짜(YYYY-MM-DD)입니다.' } };
     }
     const durationMin = Number(query.durationMin || 60);
+    const parsedRequiredRooms = Number(query.requiredRooms || 1);
+    const serviceIds =
+      typeof query.serviceIds === 'string' && query.serviceIds.trim().length > 0
+        ? query.serviceIds
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean)
+        : undefined;
     const result = await getAvailabilityForDate({
       branchId,
       dateKey,
       durationMin: Number.isFinite(durationMin) ? durationMin : 60,
       bufferMin: DEFAULT_TURNOVER_BUFFER_MIN,
+      requiredRooms: Number.isFinite(parsedRequiredRooms) ? parsedRequiredRooms : 1,
+      serviceIds,
+      allowSameDay: false,
     });
     return {
       status: 200,
@@ -139,7 +162,14 @@ export async function handleGetAvailability(query: {
       },
     };
   } catch (err) {
-    return { status: 400, body: { error: getErrorMessage(err, '가용 시간 조회 실패') } };
+    const rawCode = (err as Error & { code?: string }).code;
+    return {
+      status: 400,
+      body: {
+        error: getErrorMessage(err, '가용 시간 조회 실패'),
+        ...(rawCode ? { code: rawCode } : {}),
+      },
+    };
   }
 }
 
@@ -175,6 +205,7 @@ export async function handleEmailOtp(payload: {
 
 export async function handleCreateBookingPaymentIntent(payload: {
   branchId?: unknown;
+  dateKey?: unknown;
   serviceIds?: unknown;
   blowoutOption?: 'none' | 'short-medium' | 'long';
   customerEmail?: string;
@@ -187,6 +218,47 @@ export async function handleCreateBookingPaymentIntent(payload: {
     if (!isValidBranchId(payload.branchId)) {
       return { status: 400, body: { error: '유효하지 않은 지점입니다.' } };
     }
+    if (payload.dateKey !== undefined && payload.dateKey !== null && payload.dateKey !== '') {
+      if (!isValidDateKey(payload.dateKey)) {
+        return { status: 400, body: { error: '유효하지 않은 날짜입니다.' } };
+      }
+      const todayKey = getNyTodayDateKey();
+      if (payload.dateKey < todayKey) {
+        return {
+          status: 400,
+          body: {
+            error: '지난 날짜는 예약할 수 없습니다.',
+            code: 'PAST_DATE_BLOCKED',
+            contactPhoneDisplay: STUDIO_CONTACT_PHONE_DISPLAY,
+            contactPhoneE164: STUDIO_CONTACT_PHONE_E164,
+          },
+        };
+      }
+      if (isBranchClosedOnDate(payload.branchId, payload.dateKey)) {
+        const branch = BRANCHES[payload.branchId];
+        const notice = getBranchHoursNoticeForDate(payload.branchId, payload.dateKey);
+        return {
+          status: 400,
+          body: {
+            error: `선택한 날짜는 ${branch.nameKo} 휴무일입니다. (${notice.labelKo})`,
+            code: 'BRANCH_CLOSED_DAY',
+            hoursLabelEn: notice.labelEn,
+            hoursLabelKo: notice.labelKo,
+          },
+        };
+      }
+      if (payload.dateKey === todayKey) {
+        return {
+          status: 400,
+          body: {
+            error: `당일 예약은 온라인으로 진행할 수 없습니다. ${STUDIO_CONTACT_PHONE_DISPLAY}로 전화 또는 문자 문의해 주세요.`,
+            code: 'SAME_DAY_BOOKING_BLOCKED',
+            contactPhoneDisplay: STUDIO_CONTACT_PHONE_DISPLAY,
+            contactPhoneE164: STUDIO_CONTACT_PHONE_E164,
+          },
+        };
+      }
+    }
     const serviceIds = Array.isArray(payload.serviceIds)
       ? payload.serviceIds.map(String)
       : [];
@@ -195,6 +267,23 @@ export async function handleCreateBookingPaymentIntent(payload: {
       serviceIds,
       blowoutOption: payload.blowoutOption,
     });
+    if (isValidDateKey(payload.dateKey)) {
+      const requiredRooms = getRequiredRoomsForServices(payload.branchId, serviceIds);
+      const activeDateRooms = getBranchRoomsForDate(payload.branchId, payload.dateKey);
+      if (activeDateRooms.length < requiredRooms) {
+        const branch = BRANCHES[payload.branchId];
+        const notice = getBranchHoursNoticeForDate(payload.branchId, payload.dateKey);
+        return {
+          status: 400,
+          body: {
+            error: `선택한 날짜(${payload.dateKey})는 ${branch.nameKo}에서 ${activeDateRooms.length}개 방만 운영되어 2인(for Two) 동시 시술을 예약할 수 없습니다. (${notice.labelKo})`,
+            code: 'SLOT_UNAVAILABLE',
+            hoursLabelEn: notice.labelEn,
+            hoursLabelKo: notice.labelKo,
+          },
+        };
+      }
+    }
 
     const email = (payload.customerEmail || '').trim().toLowerCase();
     if (!isValidEmail(email)) {
@@ -242,7 +331,14 @@ export async function handleCreateBookingPaymentIntent(payload: {
       },
     };
   } catch (err) {
-    return { status: 400, body: { error: getErrorMessage(err, '카드 등록 준비 실패') } };
+    const rawCode = (err as Error & { code?: string }).code;
+    return {
+      status: 400,
+      body: {
+        error: getErrorMessage(err, '카드 등록 준비 실패'),
+        ...(rawCode ? { code: rawCode } : {}),
+      },
+    };
   }
 }
 
@@ -281,9 +377,79 @@ export async function handleConfirmBooking(
     if (!isValidDateKey(payload.dateKey)) {
       return { status: 400, body: { error: '유효하지 않은 날짜입니다.' } };
     }
+    const todayKey = getNyTodayDateKey();
+    if (payload.dateKey < todayKey) {
+      return {
+        status: 400,
+        body: {
+          error: '지난 날짜는 예약할 수 없습니다.',
+          code: 'PAST_DATE_BLOCKED',
+          contactPhoneDisplay: STUDIO_CONTACT_PHONE_DISPLAY,
+          contactPhoneE164: STUDIO_CONTACT_PHONE_E164,
+        },
+      };
+    }
+    if (isBranchClosedOnDate(payload.branchId, payload.dateKey)) {
+      const branch = BRANCHES[payload.branchId];
+      const notice = getBranchHoursNoticeForDate(payload.branchId, payload.dateKey);
+      return {
+        status: 400,
+        body: {
+          error: `선택한 날짜는 ${branch.nameKo} 휴무일입니다. (${notice.labelKo})`,
+          code: 'BRANCH_CLOSED_DAY',
+          hoursLabelEn: notice.labelEn,
+          hoursLabelKo: notice.labelKo,
+        },
+      };
+    }
+    if (payload.dateKey === todayKey) {
+      return {
+        status: 400,
+        body: {
+          error: `당일 예약은 온라인으로 진행할 수 없습니다. ${STUDIO_CONTACT_PHONE_DISPLAY}로 전화 또는 문자 문의해 주세요.`,
+          code: 'SAME_DAY_BOOKING_BLOCKED',
+          contactPhoneDisplay: STUDIO_CONTACT_PHONE_DISPLAY,
+          contactPhoneE164: STUDIO_CONTACT_PHONE_E164,
+        },
+      };
+    }
     const startMin = Number(payload.startMin);
     if (!Number.isFinite(startMin) || startMin < 0 || startMin > 1440) {
       return { status: 400, body: { error: '유효하지 않은 예약 시간입니다.' } };
+    }
+    const requestedServiceIds = Array.isArray(payload.serviceIds)
+      ? payload.serviceIds.map(String)
+      : [];
+    if (
+      isForTwoServiceSelection(requestedServiceIds) &&
+      !isForTwoSupportedAtBranch(payload.branchId)
+    ) {
+      const branch = BRANCHES[payload.branchId];
+      return {
+        status: 400,
+        body: {
+          error: `${branch.nameKo} 지점은 단일 베드(1룸) 스튜디오로 2인(for Two) 시술을 제공하지 않습니다. 맨해튼 또는 포트리 지점을 이용해 주세요.`,
+          code: 'FOR_TWO_NOT_SUPPORTED_AT_BRANCH',
+        },
+      };
+    }
+    const requiredRoomsOnConfirm = getRequiredRoomsForServices(
+      payload.branchId,
+      requestedServiceIds
+    );
+    const activeRoomsOnConfirm = getBranchRoomsForDate(payload.branchId, payload.dateKey);
+    if (activeRoomsOnConfirm.length < requiredRoomsOnConfirm) {
+      const branch = BRANCHES[payload.branchId];
+      const notice = getBranchHoursNoticeForDate(payload.branchId, payload.dateKey);
+      return {
+        status: 400,
+        body: {
+          error: `선택한 날짜(${payload.dateKey})는 ${branch.nameKo}에서 ${activeRoomsOnConfirm.length}개 방만 운영되어 2인(for Two) 동시 시술을 예약할 수 없습니다. (${notice.labelKo})`,
+          code: 'SLOT_UNAVAILABLE',
+          hoursLabelEn: notice.labelEn,
+          hoursLabelKo: notice.labelKo,
+        },
+      };
     }
     const customerName = (payload.customerName || '').trim();
     const customerEmail = (payload.customerEmail || '').trim().toLowerCase();
@@ -430,7 +596,7 @@ export async function handleConfirmBooking(
       `${customerEmail}:${payload.branchId}:${payload.dateKey}:${startMin}`;
 
     const nowIso = new Date().toISOString();
-    const { booking, deduplicated } = await createConfirmedBooking({
+    const { booking, companionBookings, deduplicated } = await createConfirmedBooking({
       branchId: payload.branchId,
       dateKey: payload.dateKey,
       startMin,
@@ -463,6 +629,7 @@ export async function handleConfirmBooking(
       idempotencyKey,
       policyAcceptedAtIso: nowIso,
       notes: payload.notes,
+      allowSameDay: false,
     });
 
     const locationMap: Record<BranchId, 'Manhattan' | 'Norwood' | 'Fort Lee'> = {
@@ -490,7 +657,12 @@ export async function handleConfirmBooking(
       const [emailSettled, smsSettled] = await Promise.allSettled([
         sendBookingConfirmationEmail(booking),
         sendBookingConfirmationSms(booking),
-        sendAdminBookingNotificationEmail({ event: 'created', booking, actor: 'customer' }),
+        sendAdminBookingNotificationEmail({
+          event: 'created',
+          booking,
+          companionBookings,
+          actor: 'customer',
+        }),
       ]);
       notifications = {
         email:
@@ -510,6 +682,7 @@ export async function handleConfirmBooking(
         ok: true,
         deduplicated,
         booking: sanitizeBookingForCustomer(booking),
+        roomsReserved: 1 + companionBookings.length,
         ...(notifications ? { notifications } : {}),
       },
     };
@@ -562,12 +735,14 @@ export async function handleCancelBookingCustomer(payload: {
       reason: payload.reason,
       byAdmin: false,
     });
+    const companionBookings = await getCompanionBookingsForPrimary(updated).catch(() => []);
     await Promise.allSettled([
       sendBookingCancellationEmail(updated),
       sendBookingCancellationSms(updated),
       sendAdminBookingNotificationEmail({
         event: 'cancelled',
         booking: updated,
+        companionBookings,
         cancelReason: payload.reason,
         actor: 'customer',
       }),
@@ -593,19 +768,26 @@ export async function handleAdminBookings(params: {
       }
       const branchId = isValidBranchId(params.branchId) ? params.branchId : undefined;
       const data = await getAdminBookingsForDate({ dateKey, branchId });
-      const confirmed = data.bookings.filter(
+      // Policy #4: Top summary counts actual bookings (Primary only, 1 for Two = 1),
+      // while each room column badge counts occupied room slots.
+      const primaryBookings = data.bookings.filter((b) => b.bookingRole !== 'companion');
+      const activePrimary = primaryBookings.filter(
         (b) => b.status === 'CONFIRMED' || b.status === 'COMPLETED'
       );
-      const totalRevenueCents = confirmed.reduce((acc, b) => acc + b.subtotalCents, 0);
+      const activeAll = data.bookings.filter(
+        (b) => b.status === 'CONFIRMED' || b.status === 'COMPLETED'
+      );
+      const totalRevenueCents = activePrimary.reduce((acc, b) => acc + b.subtotalCents, 0);
       return {
         status: 200,
         body: {
           ...data,
           summary: {
-            totalBookings: data.bookings.length,
-            activeCount: confirmed.length,
-            canceledCount: data.bookings.filter((b) => b.status === 'CANCELED').length,
-            noShowCount: data.bookings.filter((b) => b.status === 'NO_SHOW').length,
+            totalBookings: primaryBookings.length,
+            activeCount: activePrimary.length,
+            canceledCount: primaryBookings.filter((b) => b.status === 'CANCELED').length,
+            noShowCount: primaryBookings.filter((b) => b.status === 'NO_SHOW').length,
+            occupiedRoomSlots: activeAll.length,
             totalRevenueCents,
           },
         },
@@ -641,7 +823,7 @@ export async function handleAdminBookings(params: {
           blowoutOption: 'none',
         });
         const nowIso = new Date().toISOString();
-        const { booking } = await createConfirmedBooking({
+        const { booking, companionBookings } = await createConfirmedBooking({
           branchId: body.branchId,
           dateKey: body.dateKey,
           startMin: Number(body.startMin),
@@ -662,13 +844,15 @@ export async function handleAdminBookings(params: {
           idempotencyKey: `manual_${Date.now()}_${Math.random().toString(36).slice(2)}`,
           policyAcceptedAtIso: nowIso,
           notes: String(body.notes || 'Staff manual booking'),
+          allowSameDay: true,
         });
         await sendAdminBookingNotificationEmail({
           event: 'created',
           booking,
+          companionBookings,
           actor: 'admin',
         }).catch(() => {});
-        return { status: 200, body: { ok: true, booking } };
+        return { status: 200, body: { ok: true, booking, companionBookings } };
       }
 
       if (body.type === 'resend_confirmation_email') {
@@ -676,9 +860,13 @@ export async function handleAdminBookings(params: {
         if (!bookingId) {
           return { status: 400, body: { error: 'bookingId가 필요합니다.' } };
         }
-        const booking = await getBookingById(bookingId);
+        let booking = await getBookingById(bookingId);
         if (!booking) {
           return { status: 404, body: { error: '일치하는 예약을 찾을 수 없습니다.' } };
+        }
+        if (booking.bookingRole === 'companion' && booking.parentBookingId) {
+          const primary = await getBookingById(booking.parentBookingId);
+          if (primary) booking = primary;
         }
         const emailResult = await sendBookingConfirmationEmail(booking);
         return {
@@ -705,6 +893,12 @@ export async function handleAdminBookings(params: {
         newStartMin: typeof body.newStartMin === 'number' ? body.newStartMin : undefined,
       });
 
+      const primaryUpdated =
+        updated.bookingRole === 'companion' && updated.parentBookingId
+          ? (await getBookingById(updated.parentBookingId)) || updated
+          : updated;
+      const companionBookings = await getCompanionBookingsForPrimary(primaryUpdated).catch(() => []);
+
       const statusChanged = prevBooking && prevBooking.status !== updated.status;
       const timeChanged = prevBooking && prevBooking.startMin !== updated.startMin;
       const roomChanged = prevBooking && prevBooking.roomId !== updated.roomId;
@@ -712,11 +906,12 @@ export async function handleAdminBookings(params: {
       if (prevBooking && (statusChanged || timeChanged || roomChanged)) {
         if (updated.status === 'CANCELED' && prevBooking.status !== 'CANCELED') {
           await Promise.allSettled([
-            sendBookingCancellationEmail(updated),
-            sendBookingCancellationSms(updated),
+            sendBookingCancellationEmail(primaryUpdated),
+            sendBookingCancellationSms(primaryUpdated),
             sendAdminBookingNotificationEmail({
               event: 'cancelled',
-              booking: updated,
+              booking: primaryUpdated,
+              companionBookings,
               cancelReason: 'Canceled by admin/staff via dashboard',
               actor: 'admin',
             }),
@@ -725,7 +920,8 @@ export async function handleAdminBookings(params: {
           await Promise.allSettled([
             sendAdminBookingNotificationEmail({
               event: 'updated',
-              booking: updated,
+              booking: primaryUpdated,
+              companionBookings,
               previous: {
                 status: prevBooking.status,
                 roomId: prevBooking.roomId,
@@ -739,7 +935,7 @@ export async function handleAdminBookings(params: {
         }
       }
 
-      return { status: 200, body: { ok: true, booking: updated } };
+      return { status: 200, body: { ok: true, booking: updated, companionBookings } };
     }
 
     if (params.method === 'DELETE') {

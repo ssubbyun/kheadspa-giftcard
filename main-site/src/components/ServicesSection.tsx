@@ -217,6 +217,9 @@ export default function ServicesSection({
                 {studio.id === 'fort-lee' && (
                   <p className="cs-studio-availability-note">{copy.fortLeeMenuNote}</p>
                 )}
+                {studio.id === 'norwood' && (
+                  <p className="cs-studio-availability-note">{copy.norwoodMenuNote}</p>
+                )}
 
                 <div className="cs-service-groups">
                   {studioMenu.groups.map((group) => (
@@ -314,9 +317,11 @@ export default function ServicesSection({
           })}
         </div>
 
-        <p className="cs-location-catalog-note cs-services-duration-note">
-          {copy.servicesDurationNote}
-        </p>
+        {selectedStudio !== 'norwood' && (
+          <p className="cs-location-catalog-note cs-services-duration-note">
+            {copy.servicesDurationNote}
+          </p>
+        )}
       </div>
     </section>
   );

@@ -177,6 +177,7 @@ function StripeInnerForm({
 interface BookingPaymentStepProps {
   lang: 'ko' | 'en';
   branchId: string;
+  dateKey?: string;
   serviceIds: string[];
   blowoutOption: 'none' | 'short-medium' | 'long';
   customerEmail: string;
@@ -197,6 +198,7 @@ interface BookingPaymentStepProps {
 export default function BookingPaymentStep({
   lang,
   branchId,
+  dateKey,
   serviceIds,
   blowoutOption,
   customerEmail,
@@ -229,6 +231,7 @@ export default function BookingPaymentStep({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           branchId,
+          dateKey,
           serviceIds,
           blowoutOption,
           customerEmail,
