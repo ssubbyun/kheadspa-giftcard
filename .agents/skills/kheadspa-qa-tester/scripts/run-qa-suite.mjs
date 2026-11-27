@@ -3251,10 +3251,10 @@ function runStaticChecks(invariants) {
       if (!bannerSrc.includes('추수감사절 스페셜 · $160 결제하고 $330 스파 케어 혜택 (11/30까지)')) {
         throw new Error('PromotionBanner.tsx must render exact $330 Thanksgiving Special promo banner title (KO)');
       }
-      if (!bannerSrc.includes('(All Gift Cards 20% Off · Book by Nov 30 for 15% Off Service + Free $100 Glow Facial · Never Expires)')) {
+      if (!bannerSrc.includes('(All Gift Cards 20% Off · Book by Nov 30 for 15% Off Service + Free Korean Aroma Glow Facial ($100) · Never Expires)')) {
         throw new Error('PromotionBanner.tsx must render exact $330 Thanksgiving Special promo banner subtitle (EN)');
       }
-      if (!bannerSrc.includes('(기프트카드 전액 20% 할인 · 11/30까지 예약 시 시술 15% 할인 + $100 Glow Facial 무료 증정 · 유효기간 무제한)')) {
+      if (!bannerSrc.includes('(기프트카드 전액 20% 할인 · 11/30까지 예약 시 시술 15% 할인 + Free Korean Aroma Glow Facial ($100) 증정 · 유효기간 무제한)')) {
         throw new Error('PromotionBanner.tsx must render exact $330 Thanksgiving Special promo banner subtitle (KO)');
       }
       if (bannerSrc.includes('$136') || bannerSrc.includes('$300')) {
@@ -3263,20 +3263,28 @@ function runStaticChecks(invariants) {
       if (bannerSrc.includes('hidden lg:inline')) {
         throw new Error('PromotionBanner.tsx must show promo subtitle on both mobile and desktop (no hidden lg:inline)');
       }
-      if (!formSrc.includes('OFF GIFT CARD + 15% OFF SERVICE + FREE $100 FACIAL')) {
+      if (!formSrc.includes('OFF GIFT CARD + 15% OFF SERVICE + Free Korean Aroma Glow Facial ($100)')) {
         throw new Error('GiftCardForm.tsx must render exact Select Stored Value promo subheading (EN)');
       }
-      if (!formSrc.includes('기프트카드 ${discountRate}% 할인 + 시술 15% 할인 + $100 페이셜 무료')) {
+      if (!formSrc.includes('기프트카드 ${discountRate}% 할인 + 시술 15% 할인 + Free Korean Aroma Glow Facial ($100)')) {
         throw new Error('GiftCardForm.tsx must render exact Select Stored Value promo subheading (KO)');
       }
-      if (!formSrc.includes('Buy a $200 Gift Card for $160 + Book by Nov 30 for 15% Off Service & Free $100 Glow Facial ($330 Total Value)')) {
+      if (!formSrc.includes('Buy a $200 Gift Card for $160 + Book by Nov 30 for 15% Off Service & Free Korean Aroma Glow Facial ($100) ($330 Total Value)')) {
         throw new Error('GiftCardForm.tsx must render exact $330 Thanksgiving Special callout body copy (EN)');
       }
-      if (!formSrc.includes('$200 기프트카드를 $160에 구매 + 11/30까지 예약 시 시술 15% 할인 & $100 Glow Facial 무료 증정 ($330 상당 혜택)')) {
+      if (!formSrc.includes('$200 기프트카드를 $160에 구매 + 11/30까지 예약 시 시술 15% 할인 & Free Korean Aroma Glow Facial ($100) 증정 ($330 상당 혜택)')) {
         throw new Error('GiftCardForm.tsx must render exact $330 Thanksgiving Special callout body copy (KO)');
       }
       if (!formSrc.includes('20% OFF + Gift')) {
         throw new Error('GiftCardForm.tsx must render exact 20% OFF + Gift callout pill');
+      }
+      for (const [label, src] of [
+        ['PromotionBanner.tsx', bannerSrc],
+        ['GiftCardForm.tsx', formSrc],
+      ]) {
+        if (/\$100 Glow Facial|FREE \$100 FACIAL|\$100 페이셜 무료/i.test(src)) {
+          throw new Error(`${label} must use unified "Free Korean Aroma Glow Facial ($100)" instead of abbreviated $100 Glow Facial / FREE $100 FACIAL`);
+        }
       }
       if (formSrc.includes('$136') || formSrc.includes('$300')) {
         throw new Error('GiftCardForm.tsx must not contain legacy $136 or $300 promo figures');
@@ -3803,24 +3811,24 @@ function runStaticChecks(invariants) {
     }
   );
 
-  // QA-75: Legacy Korean Aroma Glow Facial removal + Google/Apple Sign-In + Stripe ExpressCheckout wallets guard & dynamic title + Apple Pay domain file
+  // QA-75: Unified Free Korean Aroma Glow Facial ($100) copy & Option-A remnant guard + Google/Apple Sign-In + Stripe ExpressCheckout wallets guard & dynamic title + Apple Pay domain file
   check(
     'QA-75',
-    'Zero legacy Free Korean Aroma Glow Facial copy, Gift Card Step 3 Google/Apple login, ExpressCheckout no deprecated wallets + dynamic title + PaymentElement dedupe, and Apple Pay domain file',
+    'Unified Free Korean Aroma Glow Facial ($100) copy (zero Option-A remnants), Gift Card Step 3 Google/Apple login, ExpressCheckout no deprecated wallets + dynamic title + PaymentElement dedupe, and Apple Pay domain file',
     () => {
-      const promoFiles = [
-        'src/components/GiftCardVoucher.tsx',
-        'src/app/layout.tsx',
-        'src/app/page.tsx',
-        'src/app/api/promotions/route.ts',
-        'src/lib/storage.ts',
-        'src/components/GiftCardHero.tsx',
-        'functions/src/index.ts',
-      ];
-      for (const rel of promoFiles) {
-        const src = readText(rel);
-        if (/Free Korean Aroma Glow Facial|Korean Aroma Glow Facial/i.test(src)) {
-          throw new Error(`${rel} still contains legacy Korean Aroma Glow Facial promo copy`);
+      const bannerSrc = readText('src/components/PromotionBanner.tsx');
+      const formSrc = readText('src/components/GiftCardForm.tsx');
+
+      // Ensure Option-A stripped promo copy remnants do not reappear in banner/form, while allowing unified Free Korean Aroma Glow Facial ($100)
+      for (const [rel, src] of [
+        ['src/components/PromotionBanner.tsx', bannerSrc],
+        ['src/components/GiftCardForm.tsx', formSrc],
+      ]) {
+        if (!src.includes('Free Korean Aroma Glow Facial ($100)')) {
+          throw new Error(`${rel} must include unified "Free Korean Aroma Glow Facial ($100)" promo naming`);
+        }
+        if (/Valid Through Nov 30|OFF ALL GIFT CARDS · NEVER EXPIRES|20% Off All Gift Cards through Nov 30|기프트카드 전액 20% 할인 · 11\/30까지 · 유효기간 무제한|기프트카드 전액 \$\{discountRate\}% 할인 · 유효기간 무제한/.test(src)) {
+          throw new Error(`${rel} still contains Option-A stripped promo copy remnant`);
         }
       }
 
@@ -3831,7 +3839,6 @@ function runStaticChecks(invariants) {
         }
       }
 
-      const formSrc = readText('src/components/GiftCardForm.tsx');
       for (const tok of [
         'giftcard-google-signin',
         'giftcard-apple-signin',

@@ -1084,8 +1084,8 @@ export default function GiftCardForm({
             {discountRate > 0 && (
               <span className="text-[11px] font-bold uppercase tracking-[0.12em] text-[#775a19]">
                 {lang === 'ko'
-                  ? `기프트카드 ${discountRate}% 할인 + 시술 15% 할인 + $100 페이셜 무료`
-                  : `${discountRate}% OFF GIFT CARD + 15% OFF SERVICE + FREE $100 FACIAL`}
+                  ? `기프트카드 ${discountRate}% 할인 + 시술 15% 할인 + Free Korean Aroma Glow Facial ($100)`
+                  : `${discountRate}% OFF GIFT CARD + 15% OFF SERVICE + Free Korean Aroma Glow Facial ($100)`}
               </span>
             )}
           </div>
@@ -1102,8 +1102,8 @@ export default function GiftCardForm({
                 </span>
                 <p className="text-[11px] text-[#424844] mt-0.5">
                   {lang === 'ko'
-                    ? '$200 기프트카드를 $160에 구매 + 11/30까지 예약 시 시술 15% 할인 & $100 Glow Facial 무료 증정 ($330 상당 혜택)'
-                    : 'Buy a $200 Gift Card for $160 + Book by Nov 30 for 15% Off Service & Free $100 Glow Facial ($330 Total Value)'}
+                    ? '$200 기프트카드를 $160에 구매 + 11/30까지 예약 시 시술 15% 할인 & Free Korean Aroma Glow Facial ($100) 증정 ($330 상당 혜택)'
+                    : 'Buy a $200 Gift Card for $160 + Book by Nov 30 for 15% Off Service & Free Korean Aroma Glow Facial ($100) ($330 Total Value)'}
                 </p>
               </div>
             </div>
