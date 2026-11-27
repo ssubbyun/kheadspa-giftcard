@@ -201,6 +201,10 @@ export async function verifySucceededSetupIntent(params: {
   };
 }
 
+// 허용된 결제 수단: Card (Apple Pay & Google Pay 월렛 포함) + Amazon Pay
+// Bank (us_bank_account), Affirm, Klarna, Cash App, Link 등은 명시적으로 제외
+export const ALLOWED_STRIPE_PAYMENT_METHOD_TYPES = ['card', 'amazon_pay'] as const;
+
 // 결제 인텐트 생성 (데모 모드 허용 조건 미충족 시 실제 Stripe API만 사용)
 export async function createStripePaymentIntent(params: {
   amountInDollars: number; // e.g. 160.00
@@ -233,11 +237,10 @@ export async function createStripePaymentIntent(params: {
   const stripeClient = requireStripe();
   const amountCents = Math.round(params.amountInDollars * 100);
 
-  const intent = await stripeClient.paymentIntents.create({
+  const basePayload = {
     amount: amountCents,
     currency: 'usd',
     receipt_email: params.buyerEmail,
-    automatic_payment_methods: { enabled: true },
     metadata: {
       orderType: 'gift_card',
       appEnv: getAppEnv(),
@@ -245,7 +248,31 @@ export async function createStripePaymentIntent(params: {
       chargedAmount: params.amountInDollars.toString(),
       ...params.metadata,
     },
-  });
+  };
+
+  let intent: Stripe.PaymentIntent;
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    intent = await (stripeClient.paymentIntents.create as any)({
+      ...basePayload,
+      payment_method_types: [...ALLOWED_STRIPE_PAYMENT_METHOD_TYPES],
+    });
+  } catch (err: unknown) {
+    const msg = String((err as { message?: string })?.message || err || '');
+    if (
+      msg.includes('amazon_pay') ||
+      msg.includes('payment_method_type') ||
+      msg.includes('payment_method_types')
+    ) {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      intent = await (stripeClient.paymentIntents.create as any)({
+        ...basePayload,
+        payment_method_types: ['card'],
+      });
+    } else {
+      throw err;
+    }
+  }
 
   if (!intent.client_secret) {
     throw new Error('Stripe PaymentIntent client_secret 생성에 실패했습니다.');
@@ -256,6 +283,69 @@ export async function createStripePaymentIntent(params: {
     paymentIntentId: intent.id,
     demoMode: false,
   };
+}
+
+// 기프트 카드 환불 (실제 Stripe PaymentIntent는 Stripe Refunds API 호출, 데모/로컬 카드는 시뮬레이션 환불 ID 반환)
+export async function createStripeRefund(params: {
+  paymentIntentId?: string;
+  amountInDollars: number;
+  giftCardCode: string;
+  staffName?: string;
+  reason?: string;
+}): Promise<{ refundId: string; status: string; demoMode: boolean }> {
+  const pi = (params.paymentIntentId || '').trim();
+  const isDemoOrLocalPi =
+    !pi || pi.startsWith('pi_demo_') || pi.startsWith('pi_test_demo_') || !hasRealStripeSecretKey();
+
+  if (isDemoOrLocalPi) {
+    const ts = Date.now().toString(36);
+    const nonce = crypto.randomBytes(4).toString('hex');
+    return {
+      refundId: `re_demo_${ts}_${nonce}`,
+      status: 'succeeded',
+      demoMode: true,
+    };
+  }
+
+  const stripeClient = requireStripe();
+  const amountCents = Math.round(params.amountInDollars * 100);
+  const idempotencyKey = `gc_refund_${params.giftCardCode}_${amountCents}`;
+
+  try {
+    const refund = await stripeClient.refunds.create(
+      {
+        payment_intent: pi,
+        amount: amountCents,
+        reason: 'requested_by_customer',
+        metadata: {
+          giftCardCode: params.giftCardCode,
+          appEnv: getAppEnv(),
+          staffName: (params.staffName || 'Authorized Staff').slice(0, 80),
+          ...(params.reason ? { staffReason: params.reason.slice(0, 200) } : {}),
+        },
+      },
+      { idempotencyKey }
+    );
+
+    return {
+      refundId: refund.id,
+      status: refund.status || 'succeeded',
+      demoMode: false,
+    };
+  } catch (err: unknown) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code || '')
+        : '';
+    if (code === 'charge_already_refunded') {
+      return {
+        refundId: `re_already_refunded_${pi.slice(-8)}`,
+        status: 'succeeded',
+        demoMode: false,
+      };
+    }
+    throw err;
+  }
 }
 
 // 결제 인텐트 서버 사이드 검증 (실제 Stripe API 또는 HMAC 서명된 데모 인텐트 검증)

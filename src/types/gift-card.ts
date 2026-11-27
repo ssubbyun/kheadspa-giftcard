@@ -110,6 +110,12 @@ export interface GiftCard {
   barcodeDataUrl?: string;
   stripePaymentIntentId?: string;
   promotionId?: string;
+  cancelledBalance?: number; // Unspent face value cancelled on refund
+  refundedAmount?: number; // Actual USD refunded to buyer / Stripe
+  refundedAt?: string;
+  refundReason?: string;
+  refundedBy?: string;
+  stripeRefundId?: string;
   createdAt: string;
   expiresAt: string | null; // null = Unlimited validity (Never expires)
 }

@@ -416,6 +416,12 @@ export function localizeTxSummary(
     }
     return raw;
   }
+  if (transactionType === 'REFUND') {
+    if (!raw || raw === 'Gift Card Refund' || raw === '기프트 카드 환불') {
+      return lang === 'ko' ? '기프트 카드 환불' : 'Gift Card Refund';
+    }
+    return raw;
+  }
   if (
     !raw ||
     raw === '현장 시술 차감' ||

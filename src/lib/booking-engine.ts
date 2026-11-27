@@ -1152,6 +1152,68 @@ export async function getAdminBookingsForDate(params: {
   };
 }
 
+export async function getAdminBookingsForDateRange(params: {
+  dateKeys: string[];
+  branchId?: BranchId;
+}): Promise<{ bookings: BookingRecord[]; blocks: RoomBlockRecord[] }> {
+  const uniqueDateKeys = Array.from(new Set(params.dateKeys)).sort();
+  if (uniqueDateKeys.length === 0) {
+    return { bookings: [], blocks: [] };
+  }
+
+  const env = getAppEnv();
+  if (isFirebaseConfigured() && db) {
+    // PITFALL-003: Use parallel single-field equality queries per dateKey (zero composite index dependency)
+    const perDayResults = await Promise.all(
+      uniqueDateKeys.map(async (dk) => {
+        const [bSnap, blkSnap] = await Promise.all([
+          db!.collection('bookings').where('dateKey', '==', dk).get(),
+          db!.collection('booking_room_blocks').where('dateKey', '==', dk).get(),
+        ]);
+        return {
+          bookings: bSnap.docs
+            .map((d) => d.data() as BookingRecord)
+            .filter((b) => b.env === env && (!params.branchId || b.branchId === params.branchId)),
+          blocks: blkSnap.docs
+            .map((d) => d.data() as RoomBlockRecord)
+            .filter(
+              (blk) => blk.env === env && (!params.branchId || blk.branchId === params.branchId)
+            ),
+        };
+      })
+    );
+
+    const bookings = perDayResults
+      .flatMap((r) => r.bookings)
+      .sort((a, b) => a.dateKey.localeCompare(b.dateKey) || a.startMin - b.startMin);
+    const blocks = perDayResults
+      .flatMap((r) => r.blocks)
+      .sort((a, b) => a.dateKey.localeCompare(b.dateKey) || a.startMin - b.startMin);
+    return { bookings, blocks };
+  }
+
+  const dateSet = new Set(uniqueDateKeys);
+  const store = readLocalStore();
+  return {
+    bookings: store.bookings
+      .filter(
+        (b) =>
+          b.env === env &&
+          dateSet.has(b.dateKey) &&
+          (!params.branchId || b.branchId === params.branchId)
+      )
+      .sort((a, b) => a.dateKey.localeCompare(b.dateKey) || a.startMin - b.startMin),
+    blocks: store.blocks
+      .filter(
+        (blk) =>
+          blk.env === env &&
+          dateSet.has(blk.dateKey) &&
+          (!params.branchId || blk.branchId === params.branchId)
+      )
+      .sort((a, b) => a.dateKey.localeCompare(b.dateKey) || a.startMin - b.startMin),
+  };
+}
+
 export async function createRoomBlock(params: {
   branchId: BranchId;
   roomId: string;

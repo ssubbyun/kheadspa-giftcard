@@ -37,7 +37,7 @@ import {
   sanitizeGiftMessage,
   sanitizeScheduledDate,
 } from '../../src/lib/gift-card-fulfillment';
-import { handleListGiftCardSales } from '../../src/lib/gift-card-sales';
+import { handleListGiftCardSales, handleRefundGiftCard } from '../../src/lib/gift-card-sales';
 import {
   handleAdminBookings,
   handleCancelBookingCustomer,
@@ -689,6 +689,30 @@ export const api = onRequest({ region: 'us-central1', invoker: 'public' }, async
     return;
   }
 
+  // 6.6. POST /api/gift-cards/refund (Staff POS Gift Card Refund)
+  if (route === '/api/gift-cards/refund' && method === 'POST') {
+    const auth = verifyStaffPin(req.headers);
+    if (!auth.authorized) {
+      if (auth.retryAfterSec) {
+        res.set('Retry-After', String(auth.retryAfterSec));
+      }
+      res.status(auth.status || 401).json({
+        error: auth.error || '직원 인증에 실패했습니다.',
+      });
+      return;
+    }
+
+    const payload = (parseJsonBody(req.body) || {}) as Record<string, unknown>;
+    const result = await handleRefundGiftCard({
+      code: payload.code,
+      refundAmount: payload.refundAmount,
+      staffName: payload.staffName,
+      reason: payload.reason,
+    });
+    res.status(result.status).json(result.body);
+    return;
+  }
+
   // 7. Booking System Endpoints (/api/bookings/**)
   if (route === '/api/bookings/availability' && method === 'GET') {
     const result = await handleGetAvailability({
@@ -759,6 +783,8 @@ export const api = onRequest({ region: 'us-central1', invoker: 'public' }, async
     const result = await handleAdminBookings({
       method: method as 'GET' | 'POST' | 'PATCH' | 'DELETE',
       dateKey: typeof req.query.date === 'string' ? req.query.date : null,
+      startDateKey: typeof req.query.startDate === 'string' ? req.query.startDate : null,
+      endDateKey: typeof req.query.endDate === 'string' ? req.query.endDate : null,
       branchId: typeof req.query.branchId === 'string' ? req.query.branchId : null,
       body,
     });

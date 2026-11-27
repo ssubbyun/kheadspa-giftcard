@@ -21,6 +21,7 @@ import {
   getGiftCardFromFirebase,
   getTransactionsFromFirebase,
   redeemInFirebase,
+  refundInFirebase,
   updateGiftCardMetadataInFirebase,
   getPendingScheduledCardsFromFirebase,
   listGiftCardsFromFirebase,
@@ -684,6 +685,98 @@ export async function redeemGiftCardAsync(params: {
     message: `성공적으로 $${params.redeemAmount.toFixed(2)} 차감되었습니다.`,
     card,
     remainingBalance: balanceAfter,
+  };
+}
+
+// 3-B. 기프트 카드 환불 (Firebase 설정 시 오직 Firestore 트랜잭션만 사용, 로컬 Fallback 금지)
+export async function refundGiftCardAsync(params: {
+  code: string;
+  refundAmount: number;
+  staffName: string;
+  reason?: string;
+  stripeRefundId?: string;
+}): Promise<{
+  success: boolean;
+  message: string;
+  card?: GiftCard;
+  refundedAmount?: number;
+  cancelledBalance?: number;
+}> {
+  const normalizedCode = normalizeGiftCardCode(params.code);
+
+  const envCheck = validateCodeEnvironmentMatch(normalizedCode);
+  if (!envCheck.allowed) {
+    return {
+      success: false,
+      message: envCheck.reason || '현재 서버 환경과 일치하지 않는 기프트 카드입니다.',
+    };
+  }
+
+  if (!isValidDollarCents(params.refundAmount, 0.01, 10000)) {
+    return {
+      success: false,
+      message: '올바른 환불 금액을 입력해 주세요 (최소 $0.01, 소수점 둘째 자리까지).',
+    };
+  }
+
+  if (isFirebaseConfigured()) {
+    return await refundInFirebase({
+      ...params,
+      code: normalizedCode,
+    });
+  }
+
+  const { card } = await getGiftCardByCodeAsync(normalizedCode);
+  if (!card) {
+    return { success: false, message: '기프트 카드를 찾을 수 없습니다. 번호를 다시 확인해 주세요.' };
+  }
+
+  if (card.status === 'CANCELLED' || card.refundedAt) {
+    return { success: false, message: '이미 환불 또는 취소 처리된 기프트 카드입니다.' };
+  }
+
+  if (card.currentBalance <= 0) {
+    return { success: false, message: '잔액이 $0.00인 기프트 카드는 환불할 수 없습니다.' };
+  }
+
+  const nowIso = new Date().toISOString();
+  const cancelledBalance = Math.round(card.currentBalance * 100) / 100;
+  const refundAmount = Math.round(params.refundAmount * 100) / 100;
+  const cleanReason = (params.reason || '').trim().slice(0, 200) || undefined;
+  const cleanStaff = (params.staffName || '').trim() || 'Authorized Staff';
+
+  card.currentBalance = 0;
+  card.status = 'CANCELLED';
+  card.cancelledBalance = cancelledBalance;
+  card.refundedAmount = refundAmount;
+  card.refundedAt = nowIso;
+  card.refundReason = cleanReason;
+  card.refundedBy = cleanStaff;
+  card.stripeRefundId = params.stripeRefundId;
+
+  const refundTx: GiftCardTransaction = {
+    id: `tx-ref-${Date.now()}`,
+    giftCardId: card.id,
+    transactionType: 'REFUND',
+    amount: -cancelledBalance,
+    balanceBefore: cancelledBalance,
+    balanceAfter: 0,
+    staffName: cleanStaff,
+    staffNote: cleanReason
+      ? `Gift Card Refund ($${refundAmount.toFixed(2)}) — ${cleanReason}`
+      : `Gift Card Refund ($${refundAmount.toFixed(2)})`,
+    createdAt: nowIso,
+  };
+
+  localStore.transactions.push(refundTx);
+  saveStoreStrict(localStore);
+
+  return {
+    success: true,
+    message: `성공적으로 $${refundAmount.toFixed(2)} 환불 처리되었습니다.`,
+    card,
+    refundedAmount: refundAmount,
+    cancelledBalance,
   };
 }
 

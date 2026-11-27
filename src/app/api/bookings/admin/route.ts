@@ -28,6 +28,8 @@ export async function GET(request: NextRequest) {
   const res = await handleAdminBookings({
     method: 'GET',
     dateKey: searchParams.get('date'),
+    startDateKey: searchParams.get('startDate'),
+    endDateKey: searchParams.get('endDate'),
     branchId: searchParams.get('branchId'),
   });
   return NextResponse.json(res.body, {

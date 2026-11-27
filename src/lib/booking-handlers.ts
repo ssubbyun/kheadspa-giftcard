@@ -25,6 +25,7 @@ import {
   createRoomBlock,
   deleteRoomBlock,
   getAdminBookingsForDate,
+  getAdminBookingsForDateRange,
   getAvailabilityForDate,
   getBookingById,
   getCompanionBookingsForPrimary,
@@ -753,43 +754,98 @@ export async function handleCancelBookingCustomer(payload: {
   }
 }
 
+function enumerateDateRangeKeys(startDateKey: string, endDateKey: string): string[] {
+  const sm = /^(\d{4})-(\d{2})-(\d{2})$/.exec(startDateKey);
+  const em = /^(\d{4})-(\d{2})-(\d{2})$/.exec(endDateKey);
+  if (!sm || !em) return [];
+  const startUtc = Date.UTC(Number(sm[1]), Number(sm[2]) - 1, Number(sm[3]), 12, 0, 0);
+  const endUtc = Date.UTC(Number(em[1]), Number(em[2]) - 1, Number(em[3]), 12, 0, 0);
+  if (endUtc < startUtc) return [];
+  const diffDays = Math.round((endUtc - startUtc) / (24 * 60 * 60 * 1000));
+  if (diffDays > 13) return [];
+  const keys: string[] = [];
+  for (let i = 0; i <= diffDays; i += 1) {
+    keys.push(new Date(startUtc + i * 24 * 60 * 60 * 1000).toISOString().slice(0, 10));
+  }
+  return keys;
+}
+
+function summarizeBookings(list: BookingRecord[]) {
+  // Policy #4: Top summary counts actual bookings (Primary only, 1 for Two = 1),
+  // while each room column badge counts occupied room slots.
+  const primaryBookings = list.filter((b) => b.bookingRole !== 'companion');
+  const activePrimary = primaryBookings.filter(
+    (b) => b.status === 'CONFIRMED' || b.status === 'COMPLETED'
+  );
+  const activeAll = list.filter((b) => b.status === 'CONFIRMED' || b.status === 'COMPLETED');
+  const totalRevenueCents = activePrimary.reduce((acc, b) => acc + b.subtotalCents, 0);
+  return {
+    totalBookings: primaryBookings.length,
+    activeCount: activePrimary.length,
+    canceledCount: primaryBookings.filter((b) => b.status === 'CANCELED').length,
+    noShowCount: primaryBookings.filter((b) => b.status === 'NO_SHOW').length,
+    occupiedRoomSlots: activeAll.length,
+    totalRevenueCents,
+  };
+}
+
 export async function handleAdminBookings(params: {
   method: 'GET' | 'POST' | 'PATCH' | 'DELETE';
   dateKey?: string | null;
+  startDateKey?: string | null;
+  endDateKey?: string | null;
   branchId?: string | null;
   body?: Record<string, unknown>;
 }): Promise<HandlerResult> {
   if (!isInternalBookingEnabled()) return internalBookingDisabledResult();
   try {
     if (params.method === 'GET') {
+      const branchId = isValidBranchId(params.branchId) ? params.branchId : undefined;
+
+      // Weekly / range mode: ?startDate=YYYY-MM-DD&endDate=YYYY-MM-DD (max 14 days)
+      if (params.startDateKey && params.endDateKey) {
+        if (!isValidDateKey(params.startDateKey) || !isValidDateKey(params.endDateKey)) {
+          return {
+            status: 400,
+            body: { error: '유효한 시작일과 종료일(YYYY-MM-DD)이 필요합니다.' },
+          };
+        }
+        const dateKeys = enumerateDateRangeKeys(params.startDateKey, params.endDateKey);
+        if (dateKeys.length === 0) {
+          return {
+            status: 400,
+            body: { error: '조회 기간은 시작일 이후 최대 14일 이내여야 합니다.' },
+          };
+        }
+        const data = await getAdminBookingsForDateRange({ dateKeys, branchId });
+        const summary = summarizeBookings(data.bookings);
+        const dailySummaries: Record<string, ReturnType<typeof summarizeBookings>> = {};
+        for (const dk of dateKeys) {
+          dailySummaries[dk] = summarizeBookings(data.bookings.filter((b) => b.dateKey === dk));
+        }
+        return {
+          status: 200,
+          body: {
+            startDate: params.startDateKey,
+            endDate: params.endDateKey,
+            dateKeys,
+            ...data,
+            summary,
+            dailySummaries,
+          },
+        };
+      }
+
       const dateKey = params.dateKey;
       if (!isValidDateKey(dateKey)) {
         return { status: 400, body: { error: '유효한 날짜(YYYY-MM-DD)가 필요합니다.' } };
       }
-      const branchId = isValidBranchId(params.branchId) ? params.branchId : undefined;
       const data = await getAdminBookingsForDate({ dateKey, branchId });
-      // Policy #4: Top summary counts actual bookings (Primary only, 1 for Two = 1),
-      // while each room column badge counts occupied room slots.
-      const primaryBookings = data.bookings.filter((b) => b.bookingRole !== 'companion');
-      const activePrimary = primaryBookings.filter(
-        (b) => b.status === 'CONFIRMED' || b.status === 'COMPLETED'
-      );
-      const activeAll = data.bookings.filter(
-        (b) => b.status === 'CONFIRMED' || b.status === 'COMPLETED'
-      );
-      const totalRevenueCents = activePrimary.reduce((acc, b) => acc + b.subtotalCents, 0);
       return {
         status: 200,
         body: {
           ...data,
-          summary: {
-            totalBookings: primaryBookings.length,
-            activeCount: activePrimary.length,
-            canceledCount: primaryBookings.filter((b) => b.status === 'CANCELED').length,
-            noShowCount: primaryBookings.filter((b) => b.status === 'NO_SHOW').length,
-            occupiedRoomSlots: activeAll.length,
-            totalRevenueCents,
-          },
+          summary: summarizeBookings(data.bookings),
         },
       };
     }

@@ -2332,6 +2332,137 @@ async function runTests() {
     }
   });
 
+  // QA-73: Staff POS Gift Card Sales (phone search, usedAmount, Refund workflow & boundaries)
+  await test('QA-73', 'Staff POS Gift Card Sales: buyer/recipient phone digits search, usedAmount calc, atomic Refund & double-refund block', async () => {
+    const prevEnv = process.env.APP_ENV;
+    const prevDemo = process.env.ALLOW_DEMO_CHECKOUT;
+    process.env.APP_ENV = 'staging';
+    process.env.ALLOW_DEMO_CHECKOUT = 'true';
+    try {
+      const pi = await mod.createStripePaymentIntent({
+        amountInDollars: 160,
+        faceValue: 200,
+        buyerEmail: 'refund.buyer@example.com',
+        demoMode: true,
+      });
+      const issued = await mod.issueGiftCardIdempotent({
+        faceValue: 200,
+        paidAmount: 160,
+        buyerName: 'Refund Buyer',
+        buyerEmail: 'refund.buyer@example.com',
+        buyerPhone: '(201) 555-8899',
+        recipientType: 'gift',
+        recipientName: 'Refund Recipient',
+        recipientEmail: 'refund.recipient@example.com',
+        recipientPhone: '(917) 555-3344',
+        message: 'Enjoy your relaxing head spa!',
+        stripePaymentIntentId: pi.paymentIntentId,
+      });
+      const code = issued.card.code;
+
+      // Partial redemption of $50 => usedAmount=$50, currentBalance=$150, maxRefundable=$120 (160 * 150/200)
+      const redeemRes = await mod.redeemGiftCardAsync({
+        code,
+        redeemAmount: 50,
+        location: 'Manhattan',
+        staffName: 'QA Staff',
+        staffNote: 'Partial test',
+      });
+      assert.strictEqual(redeemRes.success, true);
+
+      // Search by formatted buyer phone (digits normalized) & recipient phone
+      const salesByBuyerPhone = await mod.handleListGiftCardSales({ search: '201-555-8899' });
+      assert.strictEqual(salesByBuyerPhone.status, 200);
+      const found = salesByBuyerPhone.body.items.find((i) => i.code === code);
+      assert(found, 'Must find card by formatted buyerPhone digits');
+      assert.strictEqual(found.buyerPhone, '+12015558899');
+      assert.strictEqual(found.recipientPhone, '+19175553344');
+      assert.strictEqual(found.usedAmount, 50);
+      assert.strictEqual(found.currentBalance, 150);
+      assert.strictEqual(found.maxRefundableAmount, 120);
+      assert.strictEqual(found.message, 'Enjoy your relaxing head spa!');
+
+      const salesByRecipientPhone = await mod.handleListGiftCardSales({ search: '9175553344' });
+      assert(salesByRecipientPhone.body.items.some((i) => i.code === code), 'Must find card by recipientPhone digits');
+
+      // Over-max refund rejected
+      const overMax = await mod.handleRefundGiftCard({
+        code,
+        refundAmount: 150,
+        staffName: 'QA Manager',
+      });
+      assert.strictEqual(overMax.status, 400);
+
+      // Valid refund of $120 succeeds, zeroes balance, cancels card, preserves usedAmount=$50
+      const refundOk = await mod.handleRefundGiftCard({
+        code,
+        refundAmount: 120,
+        staffName: 'QA Manager',
+        reason: 'Customer requested partial unused refund',
+      });
+      assert.strictEqual(refundOk.status, 200);
+      assert.strictEqual(refundOk.body.success, true);
+      assert.strictEqual(refundOk.body.refundedAmount, 120);
+      assert.strictEqual(refundOk.body.cancelledBalance, 150);
+      assert.strictEqual(refundOk.body.card.status, 'CANCELLED');
+      assert.strictEqual(refundOk.body.card.currentBalance, 0);
+      assert.strictEqual(refundOk.body.card.usedAmount, 50);
+      assert.strictEqual(refundOk.body.card.maxRefundableAmount, 0);
+      assert(String(refundOk.body.refundId || '').startsWith('re_demo_'));
+
+      // Double refund strictly blocked
+      const doubleRef = await mod.handleRefundGiftCard({
+        code,
+        refundAmount: 10,
+        staffName: 'QA Manager',
+      });
+      assert.strictEqual(doubleRef.status, 400);
+    } finally {
+      if (prevEnv === undefined) delete process.env.APP_ENV;
+      else process.env.APP_ENV = prevEnv;
+      if (prevDemo === undefined) delete process.env.ALLOW_DEMO_CHECKOUT;
+      else process.env.ALLOW_DEMO_CHECKOUT = prevDemo;
+    }
+  });
+
+  // QA-74: Staff POS Room Bookings Weekly Range API (Mon-Sun 7-day range, dailySummaries, branchId filter, validation)
+  await test('QA-74', 'Staff POS Room Bookings Weekly range API returns 7-day Mon-Sun matrix, dailySummaries, branch filter, and rejects >14d range', async () => {
+    const prevEnabled = process.env.NEXT_PUBLIC_INTERNAL_BOOKING_ENABLED;
+    process.env.NEXT_PUBLIC_INTERNAL_BOOKING_ENABLED = 'true';
+    try {
+      const weekRes = await mod.handleAdminBookings({
+        method: 'GET',
+        startDateKey: '2026-12-07',
+        endDateKey: '2026-12-13',
+      });
+      assert.strictEqual(weekRes.status, 200);
+      assert.strictEqual(weekRes.body.dateKeys.length, 7);
+      assert.strictEqual(weekRes.body.dateKeys[0], '2026-12-07');
+      assert.strictEqual(weekRes.body.dateKeys[6], '2026-12-13');
+      assert(weekRes.body.dailySummaries && Object.keys(weekRes.body.dailySummaries).length === 7);
+      assert(typeof weekRes.body.summary.totalRevenueCents === 'number');
+
+      const branchRes = await mod.handleAdminBookings({
+        method: 'GET',
+        startDateKey: '2026-12-07',
+        endDateKey: '2026-12-13',
+        branchId: 'manhattan',
+      });
+      assert.strictEqual(branchRes.status, 200);
+      assert(branchRes.body.bookings.every((b) => b.branchId === 'manhattan'));
+
+      const tooLongRes = await mod.handleAdminBookings({
+        method: 'GET',
+        startDateKey: '2026-12-01',
+        endDateKey: '2026-12-20',
+      });
+      assert.strictEqual(tooLongRes.status, 400);
+    } finally {
+      if (prevEnabled === undefined) delete process.env.NEXT_PUBLIC_INTERNAL_BOOKING_ENABLED;
+      else process.env.NEXT_PUBLIC_INTERNAL_BOOKING_ENABLED = prevEnabled;
+    }
+  });
+
   process.stdout.write(JSON.stringify(results));
 }
 
@@ -3151,8 +3282,8 @@ function runStaticChecks(invariants) {
           !formSrc.includes('shrink-0 whitespace-nowrap tabular-nums">-${formatUsd(discountAmount)}')) {
         throw new Error('GiftCardForm.tsx Order Summary discount row must keep gap-3 and non-wrapping amount spacing for mobile KO');
       }
-      if (!voucherSrc.includes('Korean Aroma Glow Facial') || !voucherSrc.includes('card.initialBalance >= 200')) {
-        throw new Error('GiftCardVoucher.tsx must preserve existing voucher component outside copy-update scope');
+      if (voucherSrc.includes('Korean Aroma Glow Facial') || voucherSrc.includes('Thanksgiving Special Privilege Included')) {
+        throw new Error('GiftCardVoucher.tsx must not contain legacy Korean Aroma Glow Facial privilege banner');
       }
       if (!designsSrc.includes('With Gratitude') || !designsSrc.includes('Give the Gift of Pure Rest')) {
         throw new Error('card-designs.ts must use With Gratitude — Give the Gift of Pure Rest for Thanksgiving card');
@@ -3661,6 +3792,131 @@ function runStaticChecks(invariants) {
         const txt = readText(trackedEnv);
         if (/QUO_API_KEY=\S+/.test(txt)) {
           throw new Error(`Tracked file ${trackedEnv} must not contain a real QUO_API_KEY value`);
+        }
+      }
+    }
+  );
+
+  // QA-75: Legacy promo copy removal + Google/Apple Sign-In + Stripe payment methods cleanup & Mobile Safari check
+  check(
+    'QA-75',
+    'Zero legacy Free Korean Aroma Glow Facial copy, Gift Card Step 3 Google/Apple login, explicit card+amazon_pay Stripe methods, and Apple Pay domain file',
+    () => {
+      const promoFiles = [
+        'src/components/GiftCardVoucher.tsx',
+        'src/app/layout.tsx',
+        'src/app/page.tsx',
+        'src/app/api/promotions/route.ts',
+        'src/lib/storage.ts',
+        'src/components/GiftCardHero.tsx',
+        'functions/src/index.ts',
+      ];
+      for (const rel of promoFiles) {
+        const src = readText(rel);
+        if (/Free Korean Aroma Glow Facial|Korean Aroma Glow Facial/i.test(src)) {
+          throw new Error(`${rel} still contains legacy Korean Aroma Glow Facial promo copy`);
+        }
+      }
+
+      const firebaseClientSrc = readText('src/lib/firebase-client.ts');
+      for (const tok of ["new OAuthProvider('apple.com')", 'signInWithAppleForAuth', 'signInWithGoogleForBooking']) {
+        if (!firebaseClientSrc.includes(tok)) {
+          throw new Error(`src/lib/firebase-client.ts missing ${tok}`);
+        }
+      }
+
+      const formSrc = readText('src/components/GiftCardForm.tsx');
+      for (const tok of [
+        'giftcard-google-signin',
+        'giftcard-apple-signin',
+        'signInWithAppleForAuth',
+        'ExpressCheckoutElement',
+        "paymentMethodOrder: ['apple_pay', 'google_pay', 'amazon_pay', 'card']",
+        "link: 'never'",
+      ]) {
+        if (!formSrc.includes(tok)) {
+          throw new Error(`src/components/GiftCardForm.tsx missing ${tok}`);
+        }
+      }
+
+      const bookingPaySrc = readText('src/components/booking/BookingPaymentStep.tsx');
+      for (const tok of [
+        'ExpressCheckoutElement',
+        "paymentMethodOrder: ['apple_pay', 'google_pay', 'amazon_pay', 'card']",
+        "link: 'never'",
+        "klarna: 'never'",
+      ]) {
+        if (!bookingPaySrc.includes(tok)) {
+          throw new Error(`src/components/booking/BookingPaymentStep.tsx missing ${tok}`);
+        }
+      }
+
+      const stripeSrc = readText('src/lib/stripe.ts');
+      if (stripeSrc.includes('automatic_payment_methods')) {
+        throw new Error('src/lib/stripe.ts must not use automatic_payment_methods (must explicitly restrict to card + amazon_pay)');
+      }
+      if (!stripeSrc.includes("ALLOWED_STRIPE_PAYMENT_METHOD_TYPES = ['card', 'amazon_pay']") || !stripeSrc.includes('createStripeRefund')) {
+        throw new Error('src/lib/stripe.ts must define ALLOWED_STRIPE_PAYMENT_METHOD_TYPES and createStripeRefund');
+      }
+
+      const appleAssocPath = path.join(ROOT_DIR, 'public', '.well-known', 'apple-developer-merchantid-domain-association');
+      if (!fs.existsSync(appleAssocPath) || fs.statSync(appleAssocPath).size < 100) {
+        throw new Error('Apple Pay domain association file missing or empty for Mobile Safari');
+      }
+    }
+  );
+
+  // QA-76: Dual-backend Refund & Weekly Room Bookings parity + Staff POS UI elements
+  check(
+    'QA-76',
+    'Dual-backend /api/gift-cards/refund & /api/bookings/admin range parity, Sales 4 items UI, and Weekly 5-Room x 7-Day calendar UI',
+    () => {
+      const nextRefundRoute = readText('src/app/api/gift-cards/refund/route.ts');
+      const nextAdminRoute = readText('src/app/api/bookings/admin/route.ts');
+      const fnSrc = readText('functions/src/index.ts');
+      const salesUiSrc = readText('src/components/GiftCardSalesHistory.tsx');
+      const calUiSrc = readText('src/components/booking/AdminRoomCalendar.tsx');
+      const engineSrc = readText('src/lib/booking-engine.ts');
+
+      for (const tok of ['verifyStaffAuth', 'no-store', 'handleRefundGiftCard']) {
+        if (!nextRefundRoute.includes(tok)) {
+          throw new Error(`src/app/api/gift-cards/refund/route.ts missing ${tok}`);
+        }
+      }
+      for (const tok of ["'/api/gift-cards/refund'", 'handleRefundGiftCard', 'startDateKey:', 'endDateKey:']) {
+        if (!fnSrc.includes(tok)) {
+          throw new Error(`functions/src/index.ts missing ${tok}`);
+        }
+      }
+      if (!nextAdminRoute.includes("searchParams.get('startDate')") || !nextAdminRoute.includes("searchParams.get('endDate')")) {
+        throw new Error('src/app/api/bookings/admin/route.ts must forward startDate and endDate');
+      }
+      if (!engineSrc.includes('export async function getAdminBookingsForDateRange')) {
+        throw new Error('src/lib/booking-engine.ts missing getAdminBookingsForDateRange');
+      }
+      for (const tok of [
+        'sales-buyer-phone',
+        'sales-used-amount',
+        'sales-refund-btn',
+        'sales-refund-modal',
+        'sales-personal-message',
+        '/api/gift-cards/refund',
+      ]) {
+        if (!salesUiSrc.includes(tok)) {
+          throw new Error(`src/components/GiftCardSalesHistory.tsx missing ${tok}`);
+        }
+      }
+      for (const tok of [
+        'room-view-day',
+        'room-view-week',
+        'weekly-room-calendar',
+        'weekly-summary-bar',
+        'weekly-totals-row',
+        'room-branch-filter',
+        'getMondayWeekDateKeys',
+      ]) {
+        if (!calUiSrc.includes(tok)) {
+          throw new Error(`src/components/booking/AdminRoomCalendar.tsx missing ${tok}`);
         }
       }
     }

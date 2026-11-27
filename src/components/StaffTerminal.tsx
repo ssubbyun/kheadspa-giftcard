@@ -373,6 +373,7 @@ export default function StaffTerminal({ lang, appEnv = 'production' }: StaffTerm
           {staffPin.trim().length >= 4 ? (
             <GiftCardSalesHistory
               staffPin={staffPin.trim()}
+              staffName={staffName.trim() || undefined}
               managerEmail={managerEmail}
               lang={lang}
               onSelectCardForPos={(selectedCode) => {

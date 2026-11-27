@@ -14,7 +14,6 @@ import {
   AlertCircle,
   ArrowDownRight,
   ArrowUpRight,
-  Sparkles,
 } from 'lucide-react';
 import { getCardDesign } from '@/lib/card-designs';
 import {
@@ -276,25 +275,6 @@ export default function GiftCardVoucher({ code, lang, onBack }: GiftCardVoucherP
               </div>
             </div>
           </div>
-
-          {/* 땡스기빙 $200+ 특전 배너 */}
-          {card.initialBalance >= 200 && (
-            <div className="p-4 rounded-2xl bg-[#fff8f5] border border-[#e5c9a8] flex items-center gap-3 text-xs text-[#061910]">
-              <Sparkles className="w-4 h-4 text-[#775a19] shrink-0" />
-              <div>
-                <span className="font-bold text-[#775a19]">
-                  {lang === 'ko'
-                    ? '땡스기빙 스페셜 특전 포함 (Korean Aroma Glow Facial Add-On)'
-                    : 'Thanksgiving Special Privilege Included'}
-                </span>
-                <p className="text-[11px] text-[#424844] mt-0.5">
-                  {lang === 'ko'
-                    ? '$200 이상 기프트 카드 혜택으로 무료 Korean Aroma Glow Facial Add-On이 포함되어 있습니다. 매장 방문 결제 시 바코드와 함께 제시해 주세요.'
-                    : 'Includes a complimentary Korean Aroma Glow Facial Add-On ($200+ card privilege). Present this pass at checkout to redeem.'}
-                </p>
-              </div>
-            </div>
-          )}
 
           {/* 스캔용 고대비 바코드 & QR 패드 */}
           <div className="bg-white rounded-3xl p-6 border border-[#ece0d8] luxury-card-shadow space-y-5">
