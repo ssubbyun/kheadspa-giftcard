@@ -1372,12 +1372,14 @@ async function runTests() {
     const prevEnv = process.env.APP_ENV;
     const prevPubEnv = process.env.NEXT_PUBLIC_APP_ENV;
     const prevFlag = process.env.NEXT_PUBLIC_INTERNAL_BOOKING_ENABLED;
+    const prevDateNow = Date.now;
     try {
       process.env.APP_ENV = 'staging';
       process.env.NEXT_PUBLIC_APP_ENV = 'staging';
       process.env.NEXT_PUBLIC_INTERNAL_BOOKING_ENABLED = 'true';
 
       const fixedNowMs = Date.parse('2026-11-24T17:00:00Z');
+      Date.now = () => fixedNowMs;
       const tgDate = '2026-11-26';
 
       for (const closedBranch of ['manhattan', 'fort-lee', 'norwood']) {
@@ -1451,6 +1453,7 @@ async function runTests() {
       assert.strictEqual(mod.getNextOpenDateKey('fort-lee', '2026-11-25', false), '2026-11-27');
       assert.strictEqual(mod.getNextOpenDateKey('norwood', '2026-11-25', false), '2026-11-27');
     } finally {
+      Date.now = prevDateNow;
       if (prevEnv === undefined) delete process.env.APP_ENV;
       else process.env.APP_ENV = prevEnv;
       if (prevPubEnv === undefined) delete process.env.NEXT_PUBLIC_APP_ENV;
@@ -3232,10 +3235,10 @@ function runStaticChecks(invariants) {
     }
   );
 
-  // QA-47: Thanksgiving Special Promotion Final ($330 Total Value: Pay $160, Get $330 in Spa Care — legacy 15% service / Free $100 Glow Facial copy removed)
+  // QA-47: Thanksgiving Special Promotion Final ($330 Total Value: Pay $160, Get $330 in Spa Care)
   check(
     'QA-47',
-    'Thanksgiving Special Promotion $330 copy (EN+KO, PC+mobile), Order Summary spacing, and zero legacy 15% service / Free $100 Facial copy',
+    'Thanksgiving Special Promotion $330 copy (EN+KO, PC+mobile), Order Summary spacing, and removed + Free Facial & Special Gift row',
     () => {
       const bannerSrc = readText('src/components/PromotionBanner.tsx');
       const formSrc = readText('src/components/GiftCardForm.tsx');
@@ -3248,11 +3251,11 @@ function runStaticChecks(invariants) {
       if (!bannerSrc.includes('추수감사절 스페셜 · $160 결제하고 $330 스파 케어 혜택 (11/30까지)')) {
         throw new Error('PromotionBanner.tsx must render exact $330 Thanksgiving Special promo banner title (KO)');
       }
-      if (!bannerSrc.includes('(All Gift Cards 20% Off · Valid Through Nov 30 · Never Expires)')) {
-        throw new Error('PromotionBanner.tsx must render updated Option-A Thanksgiving Special promo banner subtitle (EN)');
+      if (!bannerSrc.includes('(All Gift Cards 20% Off · Book by Nov 30 for 15% Off Service + Free $100 Glow Facial · Never Expires)')) {
+        throw new Error('PromotionBanner.tsx must render exact $330 Thanksgiving Special promo banner subtitle (EN)');
       }
-      if (!bannerSrc.includes('(기프트카드 전액 20% 할인 · 11/30까지 · 유효기간 무제한)')) {
-        throw new Error('PromotionBanner.tsx must render updated Option-A Thanksgiving Special promo banner subtitle (KO)');
+      if (!bannerSrc.includes('(기프트카드 전액 20% 할인 · 11/30까지 예약 시 시술 15% 할인 + $100 Glow Facial 무료 증정 · 유효기간 무제한)')) {
+        throw new Error('PromotionBanner.tsx must render exact $330 Thanksgiving Special promo banner subtitle (KO)');
       }
       if (bannerSrc.includes('$136') || bannerSrc.includes('$300')) {
         throw new Error('PromotionBanner.tsx must not contain legacy $136 or $300 promo figures');
@@ -3260,25 +3263,20 @@ function runStaticChecks(invariants) {
       if (bannerSrc.includes('hidden lg:inline')) {
         throw new Error('PromotionBanner.tsx must show promo subtitle on both mobile and desktop (no hidden lg:inline)');
       }
-      if (!formSrc.includes('${discountRate}% OFF ALL GIFT CARDS · NEVER EXPIRES')) {
-        throw new Error('GiftCardForm.tsx must render updated Option-A Select Stored Value promo subheading (EN)');
+      if (!formSrc.includes('OFF GIFT CARD + 15% OFF SERVICE + FREE $100 FACIAL')) {
+        throw new Error('GiftCardForm.tsx must render exact Select Stored Value promo subheading (EN)');
       }
-      if (!formSrc.includes('기프트카드 전액 ${discountRate}% 할인 · 유효기간 무제한')) {
-        throw new Error('GiftCardForm.tsx must render updated Option-A Select Stored Value promo subheading (KO)');
+      if (!formSrc.includes('기프트카드 ${discountRate}% 할인 + 시술 15% 할인 + $100 페이셜 무료')) {
+        throw new Error('GiftCardForm.tsx must render exact Select Stored Value promo subheading (KO)');
       }
-      if (!formSrc.includes('Pay $160, Get $330 in Spa Care — 20% Off All Gift Cards through Nov 30 (Never Expires)')) {
-        throw new Error('GiftCardForm.tsx must render updated Option-A $330 Thanksgiving Special callout body copy (EN)');
+      if (!formSrc.includes('Buy a $200 Gift Card for $160 + Book by Nov 30 for 15% Off Service & Free $100 Glow Facial ($330 Total Value)')) {
+        throw new Error('GiftCardForm.tsx must render exact $330 Thanksgiving Special callout body copy (EN)');
       }
-      if (!formSrc.includes('$160 결제하고 $330 스파 케어 혜택 — 11/30까지 기프트카드 전액 20% 할인 (유효기간 무제한)')) {
-        throw new Error('GiftCardForm.tsx must render updated Option-A $330 Thanksgiving Special callout body copy (KO)');
+      if (!formSrc.includes('$200 기프트카드를 $160에 구매 + 11/30까지 예약 시 시술 15% 할인 & $100 Glow Facial 무료 증정 ($330 상당 혜택)')) {
+        throw new Error('GiftCardForm.tsx must render exact $330 Thanksgiving Special callout body copy (KO)');
       }
-      for (const [label, src] of [
-        ['PromotionBanner.tsx', bannerSrc],
-        ['GiftCardForm.tsx', formSrc],
-      ]) {
-        if (/15% Off Service|Free \$100 Glow Facial|FREE \$100 FACIAL|시술 15% 할인|\$100 Glow Facial 무료|\$100 페이셜 무료|20% OFF \+ Gift/i.test(src)) {
-          throw new Error(`${label} must not contain legacy 15% Off Service or Free $100 Glow Facial promo copy`);
-        }
+      if (!formSrc.includes('20% OFF + Gift')) {
+        throw new Error('GiftCardForm.tsx must render exact 20% OFF + Gift callout pill');
       }
       if (formSrc.includes('$136') || formSrc.includes('$300')) {
         throw new Error('GiftCardForm.tsx must not contain legacy $136 or $300 promo figures');
@@ -3805,14 +3803,12 @@ function runStaticChecks(invariants) {
     }
   );
 
-  // QA-75: Legacy promo copy removal + Google/Apple Sign-In + Stripe ExpressCheckout wallets guard & dynamic title + Apple Pay domain file
+  // QA-75: Legacy Korean Aroma Glow Facial removal + Google/Apple Sign-In + Stripe ExpressCheckout wallets guard & dynamic title + Apple Pay domain file
   check(
     'QA-75',
-    'Zero legacy promo copy (banner/form/voucher), Gift Card Step 3 Google/Apple login, ExpressCheckout no deprecated wallets + dynamic title + PaymentElement dedupe, and Apple Pay domain file',
+    'Zero legacy Free Korean Aroma Glow Facial copy, Gift Card Step 3 Google/Apple login, ExpressCheckout no deprecated wallets + dynamic title + PaymentElement dedupe, and Apple Pay domain file',
     () => {
       const promoFiles = [
-        'src/components/PromotionBanner.tsx',
-        'src/components/GiftCardForm.tsx',
         'src/components/GiftCardVoucher.tsx',
         'src/app/layout.tsx',
         'src/app/page.tsx',
@@ -3823,8 +3819,8 @@ function runStaticChecks(invariants) {
       ];
       for (const rel of promoFiles) {
         const src = readText(rel);
-        if (/Free Korean Aroma Glow Facial|Korean Aroma Glow Facial|Free \$100 Glow Facial|FREE \$100 FACIAL|15% Off Service|시술 15% 할인|\$100 Glow Facial 무료|\$100 페이셜 무료|20% OFF \+ Gift/i.test(src)) {
-          throw new Error(`${rel} still contains legacy facial / 15% service promo copy`);
+        if (/Free Korean Aroma Glow Facial|Korean Aroma Glow Facial/i.test(src)) {
+          throw new Error(`${rel} still contains legacy Korean Aroma Glow Facial promo copy`);
         }
       }
 
