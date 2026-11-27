@@ -40,7 +40,9 @@ function StripeInnerForm({
   const stripe = useStripe();
   const elements = useElements();
   const [submitting, setSubmitting] = useState(false);
-  const [expressAvailable, setExpressAvailable] = useState(false);
+  const [availableExpressLabels, setAvailableExpressLabels] = useState<string[]>([]);
+  const expressAvailable = availableExpressLabels.length > 0;
+  const expressMethodSummary = availableExpressLabels.join(' · ');
 
   const handleExpressConfirm = async () => {
     if (!stripe || !elements || disabled) return;
@@ -121,19 +123,17 @@ function StripeInnerForm({
         {expressAvailable && (
           <div className="text-[11px] font-medium text-stone-500 mb-2 px-0.5">
             {lang === 'ko'
-              ? '간편 결제 수단 등록 (Apple Pay · Google Pay · Amazon Pay)'
-              : 'Express Card on File (Apple Pay · Google Pay · Amazon Pay)'}
+              ? `간편 결제 수단 등록 (${expressMethodSummary})`
+              : `Express Card on File (${expressMethodSummary})`}
           </div>
         )}
         <ExpressCheckoutElement
           onReady={({ availablePaymentMethods }) => {
-            const hasAny = Boolean(
-              availablePaymentMethods &&
-                (availablePaymentMethods.applePay ||
-                  availablePaymentMethods.googlePay ||
-                  availablePaymentMethods.amazonPay)
-            );
-            setExpressAvailable(hasAny);
+            const labels: string[] = [];
+            if (availablePaymentMethods?.applePay) labels.push('Apple Pay');
+            if (availablePaymentMethods?.googlePay) labels.push('Google Pay');
+            if (availablePaymentMethods?.amazonPay) labels.push('Amazon Pay');
+            setAvailableExpressLabels(labels);
           }}
           onConfirm={handleExpressConfirm}
           options={{
@@ -145,10 +145,6 @@ function StripeInnerForm({
               link: 'never',
               paypal: 'never',
               klarna: 'never',
-            },
-            wallets: {
-              applePay: 'auto',
-              googlePay: 'auto',
             },
           }}
         />
@@ -175,8 +171,8 @@ function StripeInnerForm({
             },
             paymentMethodOrder: ['apple_pay', 'google_pay', 'amazon_pay', 'card'],
             wallets: {
-              applePay: 'auto',
-              googlePay: 'auto',
+              applePay: 'never',
+              googlePay: 'never',
               link: 'never',
             },
           }}

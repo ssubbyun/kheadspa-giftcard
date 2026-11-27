@@ -3232,10 +3232,10 @@ function runStaticChecks(invariants) {
     }
   );
 
-  // QA-47: Thanksgiving Special Promotion Final ($330 Total Value: Pay $160, Get $330 in Spa Care)
+  // QA-47: Thanksgiving Special Promotion Final ($330 Total Value: Pay $160, Get $330 in Spa Care — legacy 15% service / Free $100 Glow Facial copy removed)
   check(
     'QA-47',
-    'Thanksgiving Special Promotion $330 copy (EN+KO, PC+mobile), Order Summary spacing, and removed + Free Facial & Special Gift row',
+    'Thanksgiving Special Promotion $330 copy (EN+KO, PC+mobile), Order Summary spacing, and zero legacy 15% service / Free $100 Facial copy',
     () => {
       const bannerSrc = readText('src/components/PromotionBanner.tsx');
       const formSrc = readText('src/components/GiftCardForm.tsx');
@@ -3248,11 +3248,11 @@ function runStaticChecks(invariants) {
       if (!bannerSrc.includes('추수감사절 스페셜 · $160 결제하고 $330 스파 케어 혜택 (11/30까지)')) {
         throw new Error('PromotionBanner.tsx must render exact $330 Thanksgiving Special promo banner title (KO)');
       }
-      if (!bannerSrc.includes('(All Gift Cards 20% Off · Book by Nov 30 for 15% Off Service + Free $100 Glow Facial · Never Expires)')) {
-        throw new Error('PromotionBanner.tsx must render exact $330 Thanksgiving Special promo banner subtitle (EN)');
+      if (!bannerSrc.includes('(All Gift Cards 20% Off · Valid Through Nov 30 · Never Expires)')) {
+        throw new Error('PromotionBanner.tsx must render updated Option-A Thanksgiving Special promo banner subtitle (EN)');
       }
-      if (!bannerSrc.includes('(기프트카드 전액 20% 할인 · 11/30까지 예약 시 시술 15% 할인 + $100 Glow Facial 무료 증정 · 유효기간 무제한)')) {
-        throw new Error('PromotionBanner.tsx must render exact $330 Thanksgiving Special promo banner subtitle (KO)');
+      if (!bannerSrc.includes('(기프트카드 전액 20% 할인 · 11/30까지 · 유효기간 무제한)')) {
+        throw new Error('PromotionBanner.tsx must render updated Option-A Thanksgiving Special promo banner subtitle (KO)');
       }
       if (bannerSrc.includes('$136') || bannerSrc.includes('$300')) {
         throw new Error('PromotionBanner.tsx must not contain legacy $136 or $300 promo figures');
@@ -3260,17 +3260,25 @@ function runStaticChecks(invariants) {
       if (bannerSrc.includes('hidden lg:inline')) {
         throw new Error('PromotionBanner.tsx must show promo subtitle on both mobile and desktop (no hidden lg:inline)');
       }
-      if (!formSrc.includes('OFF GIFT CARD + 15% OFF SERVICE + FREE $100 FACIAL')) {
-        throw new Error('GiftCardForm.tsx must render exact Select Stored Value promo subheading (EN)');
+      if (!formSrc.includes('${discountRate}% OFF ALL GIFT CARDS · NEVER EXPIRES')) {
+        throw new Error('GiftCardForm.tsx must render updated Option-A Select Stored Value promo subheading (EN)');
       }
-      if (!formSrc.includes('기프트카드 ${discountRate}% 할인 + 시술 15% 할인 + $100 페이셜 무료')) {
-        throw new Error('GiftCardForm.tsx must render exact Select Stored Value promo subheading (KO)');
+      if (!formSrc.includes('기프트카드 전액 ${discountRate}% 할인 · 유효기간 무제한')) {
+        throw new Error('GiftCardForm.tsx must render updated Option-A Select Stored Value promo subheading (KO)');
       }
-      if (!formSrc.includes('Buy a $200 Gift Card for $160 + Book by Nov 30 for 15% Off Service & Free $100 Glow Facial ($330 Total Value)')) {
-        throw new Error('GiftCardForm.tsx must render exact $330 Thanksgiving Special callout body copy (EN)');
+      if (!formSrc.includes('Pay $160, Get $330 in Spa Care — 20% Off All Gift Cards through Nov 30 (Never Expires)')) {
+        throw new Error('GiftCardForm.tsx must render updated Option-A $330 Thanksgiving Special callout body copy (EN)');
       }
-      if (!formSrc.includes('$200 기프트카드를 $160에 구매 + 11/30까지 예약 시 시술 15% 할인 & $100 Glow Facial 무료 증정 ($330 상당 혜택)')) {
-        throw new Error('GiftCardForm.tsx must render exact $330 Thanksgiving Special callout body copy (KO)');
+      if (!formSrc.includes('$160 결제하고 $330 스파 케어 혜택 — 11/30까지 기프트카드 전액 20% 할인 (유효기간 무제한)')) {
+        throw new Error('GiftCardForm.tsx must render updated Option-A $330 Thanksgiving Special callout body copy (KO)');
+      }
+      for (const [label, src] of [
+        ['PromotionBanner.tsx', bannerSrc],
+        ['GiftCardForm.tsx', formSrc],
+      ]) {
+        if (/15% Off Service|Free \$100 Glow Facial|FREE \$100 FACIAL|시술 15% 할인|\$100 Glow Facial 무료|\$100 페이셜 무료|20% OFF \+ Gift/i.test(src)) {
+          throw new Error(`${label} must not contain legacy 15% Off Service or Free $100 Glow Facial promo copy`);
+        }
       }
       if (formSrc.includes('$136') || formSrc.includes('$300')) {
         throw new Error('GiftCardForm.tsx must not contain legacy $136 or $300 promo figures');
@@ -3797,12 +3805,14 @@ function runStaticChecks(invariants) {
     }
   );
 
-  // QA-75: Legacy promo copy removal + Google/Apple Sign-In + Stripe payment methods cleanup & Mobile Safari check
+  // QA-75: Legacy promo copy removal + Google/Apple Sign-In + Stripe ExpressCheckout wallets guard & dynamic title + Apple Pay domain file
   check(
     'QA-75',
-    'Zero legacy Free Korean Aroma Glow Facial copy, Gift Card Step 3 Google/Apple login, explicit card+amazon_pay Stripe methods, and Apple Pay domain file',
+    'Zero legacy promo copy (banner/form/voucher), Gift Card Step 3 Google/Apple login, ExpressCheckout no deprecated wallets + dynamic title + PaymentElement dedupe, and Apple Pay domain file',
     () => {
       const promoFiles = [
+        'src/components/PromotionBanner.tsx',
+        'src/components/GiftCardForm.tsx',
         'src/components/GiftCardVoucher.tsx',
         'src/app/layout.tsx',
         'src/app/page.tsx',
@@ -3813,8 +3823,8 @@ function runStaticChecks(invariants) {
       ];
       for (const rel of promoFiles) {
         const src = readText(rel);
-        if (/Free Korean Aroma Glow Facial|Korean Aroma Glow Facial/i.test(src)) {
-          throw new Error(`${rel} still contains legacy Korean Aroma Glow Facial promo copy`);
+        if (/Free Korean Aroma Glow Facial|Korean Aroma Glow Facial|Free \$100 Glow Facial|FREE \$100 FACIAL|15% Off Service|시술 15% 할인|\$100 Glow Facial 무료|\$100 페이셜 무료|20% OFF \+ Gift/i.test(src)) {
+          throw new Error(`${rel} still contains legacy facial / 15% service promo copy`);
         }
       }
 
@@ -3831,6 +3841,8 @@ function runStaticChecks(invariants) {
         'giftcard-apple-signin',
         'signInWithAppleForAuth',
         'ExpressCheckoutElement',
+        'availableExpressLabels',
+        'expressMethodSummary',
         "paymentMethodOrder: ['apple_pay', 'google_pay', 'amazon_pay', 'card']",
         "link: 'never'",
       ]) {
@@ -3838,16 +3850,49 @@ function runStaticChecks(invariants) {
           throw new Error(`src/components/GiftCardForm.tsx missing ${tok}`);
         }
       }
+      if (formSrc.includes('Express Checkout (Apple Pay · Google Pay · Amazon Pay)') || formSrc.includes('간편 결제 (Apple Pay · Google Pay · Amazon Pay)')) {
+        throw new Error('src/components/GiftCardForm.tsx must use dynamic Express Checkout title instead of hardcoded method list');
+      }
 
       const bookingPaySrc = readText('src/components/booking/BookingPaymentStep.tsx');
       for (const tok of [
         'ExpressCheckoutElement',
+        'availableExpressLabels',
+        'expressMethodSummary',
         "paymentMethodOrder: ['apple_pay', 'google_pay', 'amazon_pay', 'card']",
         "link: 'never'",
         "klarna: 'never'",
       ]) {
         if (!bookingPaySrc.includes(tok)) {
           throw new Error(`src/components/booking/BookingPaymentStep.tsx missing ${tok}`);
+        }
+      }
+      if (bookingPaySrc.includes('Express Card on File (Apple Pay · Google Pay · Amazon Pay)') || bookingPaySrc.includes('간편 결제 수단 등록 (Apple Pay · Google Pay · Amazon Pay)')) {
+        throw new Error('src/components/booking/BookingPaymentStep.tsx must use dynamic Express Card on File title instead of hardcoded method list');
+      }
+
+      // Prevent deprecated `wallets` option in ExpressCheckoutElement (Stripe v3 overwrites paymentMethods & drops link: 'never')
+      // and ensure lower PaymentElement hides duplicate wallets (applePay/googlePay/link: 'never').
+      for (const [rel, src] of [
+        ['src/components/GiftCardForm.tsx', formSrc],
+        ['src/components/booking/BookingPaymentStep.tsx', bookingPaySrc],
+      ]) {
+        const expressMatch = src.match(/<ExpressCheckoutElement[\s\S]*?\/>/);
+        if (!expressMatch) {
+          throw new Error(`${rel} missing <ExpressCheckoutElement ... /> block`);
+        }
+        if (/\bwallets\s*:/.test(expressMatch[0])) {
+          throw new Error(`${rel} ExpressCheckoutElement must NOT pass deprecated wallets option (overwrites paymentMethods and drops link:'never')`);
+        }
+        if (!expressMatch[0].includes("link: 'never'") || !expressMatch[0].includes("paypal: 'never'") || !expressMatch[0].includes("klarna: 'never'")) {
+          throw new Error(`${rel} ExpressCheckoutElement must explicitly set link/paypal/klarna: 'never' in paymentMethods`);
+        }
+        const payElMatch = src.match(/<PaymentElement[\s\S]*?\/>/);
+        if (!payElMatch) {
+          throw new Error(`${rel} missing <PaymentElement ... /> block`);
+        }
+        if (!payElMatch[0].includes("applePay: 'never'") || !payElMatch[0].includes("googlePay: 'never'") || !payElMatch[0].includes("link: 'never'")) {
+          throw new Error(`${rel} PaymentElement must hide duplicate wallets with applePay:'never', googlePay:'never', link:'never'`);
         }
       }
 

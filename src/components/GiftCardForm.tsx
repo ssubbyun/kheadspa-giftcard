@@ -245,7 +245,9 @@ function StripeCheckoutStep({
   const elements = useElements();
   const [isConfirming, setIsConfirming] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [expressAvailable, setExpressAvailable] = useState(false);
+  const [availableExpressLabels, setAvailableExpressLabels] = useState<string[]>([]);
+  const expressAvailable = availableExpressLabels.length > 0;
+  const expressMethodSummary = availableExpressLabels.join(' · ');
 
   const finalizePaymentAndIssue = async (resolvedPaymentIntentId: string) => {
     const issued = await issueGiftCardFromCheckout(
@@ -381,19 +383,17 @@ function StripeCheckoutStep({
         {expressAvailable && (
           <div className="text-[11px] font-semibold text-[#5c6560]">
             {lang === 'ko'
-              ? '간편 결제 (Apple Pay · Google Pay · Amazon Pay)'
-              : 'Express Checkout (Apple Pay · Google Pay · Amazon Pay)'}
+              ? `간편 결제 (${expressMethodSummary})`
+              : `Express Checkout (${expressMethodSummary})`}
           </div>
         )}
         <ExpressCheckoutElement
           onReady={({ availablePaymentMethods }) => {
-            const hasAny = Boolean(
-              availablePaymentMethods &&
-                (availablePaymentMethods.applePay ||
-                  availablePaymentMethods.googlePay ||
-                  availablePaymentMethods.amazonPay)
-            );
-            setExpressAvailable(hasAny);
+            const labels: string[] = [];
+            if (availablePaymentMethods?.applePay) labels.push('Apple Pay');
+            if (availablePaymentMethods?.googlePay) labels.push('Google Pay');
+            if (availablePaymentMethods?.amazonPay) labels.push('Amazon Pay');
+            setAvailableExpressLabels(labels);
           }}
           onConfirm={handleExpressConfirm}
           options={{
@@ -405,10 +405,6 @@ function StripeCheckoutStep({
               link: 'never',
               paypal: 'never',
               klarna: 'never',
-            },
-            wallets: {
-              applePay: 'auto',
-              googlePay: 'auto',
             },
           }}
         />
@@ -435,8 +431,8 @@ function StripeCheckoutStep({
             },
             paymentMethodOrder: ['apple_pay', 'google_pay', 'amazon_pay', 'card'],
             wallets: {
-              applePay: 'auto',
-              googlePay: 'auto',
+              applePay: 'never',
+              googlePay: 'never',
               link: 'never',
             },
             defaultValues: {
@@ -1088,8 +1084,8 @@ export default function GiftCardForm({
             {discountRate > 0 && (
               <span className="text-[11px] font-bold uppercase tracking-[0.12em] text-[#775a19]">
                 {lang === 'ko'
-                  ? `기프트카드 ${discountRate}% 할인 + 시술 15% 할인 + $100 페이셜 무료`
-                  : `${discountRate}% OFF GIFT CARD + 15% OFF SERVICE + FREE $100 FACIAL`}
+                  ? `기프트카드 전액 ${discountRate}% 할인 · 유효기간 무제한`
+                  : `${discountRate}% OFF ALL GIFT CARDS · NEVER EXPIRES`}
               </span>
             )}
           </div>
@@ -1106,13 +1102,13 @@ export default function GiftCardForm({
                 </span>
                 <p className="text-[11px] text-[#424844] mt-0.5">
                   {lang === 'ko'
-                    ? '$200 기프트카드를 $160에 구매 + 11/30까지 예약 시 시술 15% 할인 & $100 Glow Facial 무료 증정 ($330 상당 혜택)'
-                    : 'Buy a $200 Gift Card for $160 + Book by Nov 30 for 15% Off Service & Free $100 Glow Facial ($330 Total Value)'}
+                    ? '$160 결제하고 $330 스파 케어 혜택 — 11/30까지 기프트카드 전액 20% 할인 (유효기간 무제한)'
+                    : 'Pay $160, Get $330 in Spa Care — 20% Off All Gift Cards through Nov 30 (Never Expires)'}
                 </p>
               </div>
             </div>
             <span className="px-2.5 py-1 rounded-full bg-[#ffdea5] text-[#261900] text-[10px] font-bold uppercase tracking-wider shrink-0 hidden sm:inline-block">
-              20% OFF + Gift
+              {discountRate > 0 ? `${discountRate}% OFF` : '20% OFF'}
             </span>
           </div>
 

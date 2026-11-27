@@ -265,6 +265,15 @@
 
 ---
 
+## PITFALL-024: `ExpressCheckoutElement`에 deprecated `wallets` 옵션 병기 시 `paymentMethods.link: 'never'` 런타임 증발
+- **증상**: `ExpressCheckoutElement`에 `paymentMethods: { ..., link: 'never', paypal: 'never', klarna: 'never' }`를 명시했는데도 실제 결제창에 Stripe `Link` 버튼이 노출됨.
+- **근본 원인**: `ExpressCheckoutElement` 옵션에 deprecated `wallets: { applePay: 'auto', googlePay: 'auto' }`를 함께 전달하면 `js.stripe.com/v3` 정규화 로직이 `paymentMethods` 객체 전체를 `wallets` 결과로 통째로 덮어써 `link: 'never'`·`paypal: 'never'`·`klarna: 'never'` 설정이 기본값 `'auto'`로 초기화됨.
+- **절대 금지**: `ExpressCheckoutElement` 옵션에 `wallets` 키 추가 또는 `paymentMethods`와 병기 금지. 상단 Express Checkout과 하단 `PaymentElement`에 월렛을 중복 `'auto'`로 노출하거나 가용 수단 확인 없이 고정 제목 하드코딩 금지.
+- **올바른 패턴**: `ExpressCheckoutElement`에는 `paymentMethods`만 단일 지정(`link: 'never'`, `paypal: 'never'`, `klarna: 'never'`)하고 `onReady({ availablePaymentMethods })`의 실제 노출 수단으로 동적 제목을 렌더링하며, 하단 `PaymentElement`는 `wallets: { applePay: 'never', googlePay: 'never', link: 'never' }`로 중복 월렛을 숨김.
+- **회귀 테스트 ID**: `QA-75`
+
+---
+
 ## 신규 버그 사후 기록 템플릿 (Postmortem Template)
 새로운 버그를 해결할 때마다 아래 형식으로 이 파일에 추가하고 대응하는 회귀 테스트를 `run-qa-suite.mjs`에 등록하세요:
 
