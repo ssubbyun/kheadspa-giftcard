@@ -4304,6 +4304,36 @@ function runStaticChecks(invariants) {
     }
   );
 
+  // QA-79: Gift card header links to official homepage (https://kheadspawellness.com) across mobile & desktop
+  check(
+    'QA-79',
+    'Gift card Header brand logo & desktop Main Site button link to https://kheadspawellness.com with mobile overflow protection',
+    () => {
+      const headerSrc = readText('src/components/Header.tsx');
+      for (const tok of [
+        "const OFFICIAL_HOME_URL = 'https://kheadspawellness.com';",
+        'href={OFFICIAL_HOME_URL}',
+        'data-testid="header-home-logo"',
+        'data-testid="header-home-link"',
+        '← Main Site',
+        '← 공식 홈페이지',
+        'Main Site',
+        '공식 홈',
+        'overflow-x-clip',
+        'min-w-0',
+        'truncate',
+      ]) {
+        if (!headerSrc.includes(tok)) {
+          throw new Error(`src/components/Header.tsx missing ${tok}`);
+        }
+      }
+      const hrefMatches = headerSrc.match(/href=\{OFFICIAL_HOME_URL\}/g) || [];
+      if (hrefMatches.length < 2) {
+        throw new Error('src/components/Header.tsx must bind OFFICIAL_HOME_URL to both brand logo and Main Site button');
+      }
+    }
+  );
+
   return results;
 }
 
