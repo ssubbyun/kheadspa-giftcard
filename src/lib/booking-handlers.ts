@@ -3,12 +3,16 @@ import {
   BRANCHES,
   DEFAULT_TURNOVER_BUFFER_MIN,
   OPENING_PROMO_CONFIG,
+  SLOT_INTERVAL_MIN,
   STUDIO_CONTACT_PHONE_DISPLAY,
   STUDIO_CONTACT_PHONE_E164,
+  getBranchHoursForDate,
   getBranchHoursNoticeForDate,
   getBranchRoomsForDate,
   getNyTodayDateKey,
   getRequiredRoomsForServices,
+  getSameDayEarliestStartMin,
+  getSameDayMinLeadMinutes,
   getServicesForBranch,
   isBranchClosedOnDate,
   isForTwoServiceSelection,
@@ -110,13 +114,16 @@ function sanitizeBookingForCustomer(b: BookingRecord) {
   };
 }
 
-export async function handleGetAvailability(query: {
-  branchId?: string | null;
-  date?: string | null;
-  durationMin?: string | null;
-  requiredRooms?: string | null;
-  serviceIds?: string | null;
-}): Promise<HandlerResult> {
+export async function handleGetAvailability(
+  query: {
+    branchId?: string | null;
+    date?: string | null;
+    durationMin?: string | null;
+    requiredRooms?: string | null;
+    serviceIds?: string | null;
+  },
+  options?: { nowMs?: number }
+): Promise<HandlerResult> {
   if (!isInternalBookingEnabled()) return internalBookingDisabledResult();
   try {
     const branchId = query.branchId;
@@ -144,6 +151,7 @@ export async function handleGetAvailability(query: {
       requiredRooms: Number.isFinite(parsedRequiredRooms) ? parsedRequiredRooms : 1,
       serviceIds,
       allowSameDay: false,
+      nowMs: options?.nowMs,
     });
     return {
       status: 200,
@@ -204,26 +212,40 @@ export async function handleEmailOtp(payload: {
   }
 }
 
-export async function handleCreateBookingPaymentIntent(payload: {
-  branchId?: unknown;
-  dateKey?: unknown;
-  serviceIds?: unknown;
-  blowoutOption?: 'none' | 'short-medium' | 'long';
-  customerEmail?: string;
-  customerName?: string;
-  giftCardCode?: string;
-  demoMode?: boolean;
-}): Promise<HandlerResult> {
+export async function handleCreateBookingPaymentIntent(
+  payload: {
+    branchId?: unknown;
+    dateKey?: unknown;
+    startMin?: unknown;
+    serviceIds?: unknown;
+    blowoutOption?: 'none' | 'short-medium' | 'long';
+    customerEmail?: string;
+    customerName?: string;
+    giftCardCode?: string;
+    demoMode?: boolean;
+  },
+  options?: { nowMs?: number }
+): Promise<HandlerResult> {
   if (!isInternalBookingEnabled()) return internalBookingDisabledResult();
   try {
     if (!isValidBranchId(payload.branchId)) {
       return { status: 400, body: { error: '유효하지 않은 지점입니다.' } };
     }
+    const nowMs = options?.nowMs ?? Date.now();
+    const todayKey = getNyTodayDateKey(nowMs);
+    let parsedStartMin: number | null = null;
+    if (payload.startMin !== undefined && payload.startMin !== null && payload.startMin !== '') {
+      const candidate = Number(payload.startMin);
+      if (!Number.isFinite(candidate) || candidate < 0 || candidate > 1440) {
+        return { status: 400, body: { error: '유효하지 않은 예약 시간입니다.' } };
+      }
+      parsedStartMin = candidate;
+    }
+    let sameDayEarliestStartMin: number | null = null;
     if (payload.dateKey !== undefined && payload.dateKey !== null && payload.dateKey !== '') {
       if (!isValidDateKey(payload.dateKey)) {
         return { status: 400, body: { error: '유효하지 않은 날짜입니다.' } };
       }
-      const todayKey = getNyTodayDateKey();
       if (payload.dateKey < todayKey) {
         return {
           status: 400,
@@ -249,15 +271,34 @@ export async function handleCreateBookingPaymentIntent(payload: {
         };
       }
       if (payload.dateKey === todayKey) {
-        return {
-          status: 400,
-          body: {
-            error: `당일 예약은 온라인으로 진행할 수 없습니다. ${STUDIO_CONTACT_PHONE_DISPLAY}로 전화 또는 문자 문의해 주세요.`,
-            code: 'SAME_DAY_BOOKING_BLOCKED',
-            contactPhoneDisplay: STUDIO_CONTACT_PHONE_DISPLAY,
-            contactPhoneE164: STUDIO_CONTACT_PHONE_E164,
-          },
-        };
+        sameDayEarliestStartMin = getSameDayEarliestStartMin(payload.branchId, nowMs);
+        if (sameDayEarliestStartMin === null) {
+          return {
+            status: 400,
+            body: {
+              error: `당일 예약은 온라인으로 진행할 수 없습니다. ${STUDIO_CONTACT_PHONE_DISPLAY}로 전화 또는 문자 문의해 주세요.`,
+              code: 'SAME_DAY_BOOKING_BLOCKED',
+              contactPhoneDisplay: STUDIO_CONTACT_PHONE_DISPLAY,
+              contactPhoneE164: STUDIO_CONTACT_PHONE_E164,
+            },
+          };
+        }
+        if (parsedStartMin !== null && parsedStartMin < sameDayEarliestStartMin) {
+          const branch = BRANCHES[payload.branchId];
+          const minLeadMin = getSameDayMinLeadMinutes(payload.branchId) ?? 180;
+          const minLeadHours = Math.round(minLeadMin / 60);
+          return {
+            status: 400,
+            body: {
+              error: `${branch.nameKo} 당일 예약은 현재 시각(ET) 기준 최소 ${minLeadHours}시간 이후 시간대부터 가능합니다. 긴급 당일 문의는 ${STUDIO_CONTACT_PHONE_DISPLAY}로 전화 또는 문자 문의해 주세요.`,
+              code: 'SAME_DAY_LEAD_TIME_REQUIRED',
+              sameDayMinLeadMin: minLeadMin,
+              sameDayEarliestStartMin,
+              contactPhoneDisplay: STUDIO_CONTACT_PHONE_DISPLAY,
+              contactPhoneE164: STUDIO_CONTACT_PHONE_E164,
+            },
+          };
+        }
       }
     }
     const serviceIds = Array.isArray(payload.serviceIds)
@@ -267,8 +308,48 @@ export async function handleCreateBookingPaymentIntent(payload: {
       branchId: payload.branchId,
       serviceIds,
       blowoutOption: payload.blowoutOption,
+      nowMs,
     });
     if (isValidDateKey(payload.dateKey)) {
+      const hours = getBranchHoursForDate(payload.branchId, payload.dateKey);
+      if (hours) {
+        if (
+          parsedStartMin !== null &&
+          (parsedStartMin < hours.openMin || parsedStartMin + pricing.durationMin > hours.closeMin)
+        ) {
+          return {
+            status: 400,
+            body: {
+              error: '지점 영업시간을 벗어난 시간입니다.',
+              code: 'OUTSIDE_BUSINESS_HOURS',
+            },
+          };
+        }
+        if (payload.dateKey === todayKey && sameDayEarliestStartMin !== null) {
+          const maxStartMin = hours.closeMin - pricing.durationMin;
+          const alignedMaxStartMin =
+            maxStartMin >= hours.openMin
+              ? hours.openMin +
+                Math.floor((maxStartMin - hours.openMin) / SLOT_INTERVAL_MIN) * SLOT_INTERVAL_MIN
+              : -1;
+          if (alignedMaxStartMin < hours.openMin || sameDayEarliestStartMin > alignedMaxStartMin) {
+            const branch = BRANCHES[payload.branchId];
+            const minLeadMin = getSameDayMinLeadMinutes(payload.branchId) ?? 180;
+            const minLeadHours = Math.round(minLeadMin / 60);
+            return {
+              status: 400,
+              body: {
+                error: `${branch.nameKo} 당일 예약은 현재 시각(ET) 기준 최소 ${minLeadHours}시간 이후 시간대부터 가능합니다. 오늘은 예약 가능한 잔여 시간대가 없습니다.`,
+                code: 'SAME_DAY_LEAD_TIME_REQUIRED',
+                sameDayMinLeadMin: minLeadMin,
+                sameDayEarliestStartMin,
+                contactPhoneDisplay: STUDIO_CONTACT_PHONE_DISPLAY,
+                contactPhoneE164: STUDIO_CONTACT_PHONE_E164,
+              },
+            };
+          }
+        }
+      }
       const requiredRooms = getRequiredRoomsForServices(payload.branchId, serviceIds);
       const activeDateRooms = getBranchRoomsForDate(payload.branchId, payload.dateKey);
       if (activeDateRooms.length < requiredRooms) {
@@ -368,7 +449,8 @@ export async function handleConfirmBooking(
     idempotencyKey?: string;
     notes?: string;
   },
-  clientIp?: string
+  clientIp?: string,
+  options?: { nowMs?: number }
 ): Promise<HandlerResult> {
   if (!isInternalBookingEnabled()) return internalBookingDisabledResult();
   try {
@@ -378,7 +460,8 @@ export async function handleConfirmBooking(
     if (!isValidDateKey(payload.dateKey)) {
       return { status: 400, body: { error: '유효하지 않은 날짜입니다.' } };
     }
-    const todayKey = getNyTodayDateKey();
+    const nowMs = options?.nowMs ?? Date.now();
+    const todayKey = getNyTodayDateKey(nowMs);
     if (payload.dateKey < todayKey) {
       return {
         status: 400,
@@ -403,18 +486,40 @@ export async function handleConfirmBooking(
         },
       };
     }
-    if (payload.dateKey === todayKey) {
-      return {
-        status: 400,
-        body: {
-          error: `당일 예약은 온라인으로 진행할 수 없습니다. ${STUDIO_CONTACT_PHONE_DISPLAY}로 전화 또는 문자 문의해 주세요.`,
-          code: 'SAME_DAY_BOOKING_BLOCKED',
-          contactPhoneDisplay: STUDIO_CONTACT_PHONE_DISPLAY,
-          contactPhoneE164: STUDIO_CONTACT_PHONE_E164,
-        },
-      };
-    }
     const startMin = Number(payload.startMin);
+    if (payload.dateKey === todayKey) {
+      const earliestStartMin = getSameDayEarliestStartMin(payload.branchId, nowMs);
+      if (earliestStartMin === null) {
+        return {
+          status: 400,
+          body: {
+            error: `당일 예약은 온라인으로 진행할 수 없습니다. ${STUDIO_CONTACT_PHONE_DISPLAY}로 전화 또는 문자 문의해 주세요.`,
+            code: 'SAME_DAY_BOOKING_BLOCKED',
+            contactPhoneDisplay: STUDIO_CONTACT_PHONE_DISPLAY,
+            contactPhoneE164: STUDIO_CONTACT_PHONE_E164,
+          },
+        };
+      }
+      if (!Number.isFinite(startMin) || startMin < 0 || startMin > 1440) {
+        return { status: 400, body: { error: '유효하지 않은 예약 시간입니다.' } };
+      }
+      if (startMin < earliestStartMin) {
+        const branch = BRANCHES[payload.branchId];
+        const minLeadMin = getSameDayMinLeadMinutes(payload.branchId) ?? 180;
+        const minLeadHours = Math.round(minLeadMin / 60);
+        return {
+          status: 400,
+          body: {
+            error: `${branch.nameKo} 당일 예약은 현재 시각(ET) 기준 최소 ${minLeadHours}시간 이후 시간대부터 가능합니다. 긴급 당일 문의는 ${STUDIO_CONTACT_PHONE_DISPLAY}로 전화 또는 문자 문의해 주세요.`,
+            code: 'SAME_DAY_LEAD_TIME_REQUIRED',
+            sameDayMinLeadMin: minLeadMin,
+            sameDayEarliestStartMin: earliestStartMin,
+            contactPhoneDisplay: STUDIO_CONTACT_PHONE_DISPLAY,
+            contactPhoneE164: STUDIO_CONTACT_PHONE_E164,
+          },
+        };
+      }
+    }
     if (!Number.isFinite(startMin) || startMin < 0 || startMin > 1440) {
       return { status: 400, body: { error: '유효하지 않은 예약 시간입니다.' } };
     }
@@ -539,6 +644,7 @@ export async function handleConfirmBooking(
       branchId: payload.branchId,
       serviceIds,
       blowoutOption: payload.blowoutOption,
+      nowMs,
     });
 
     let giftCardAppliedCents = 0;
@@ -631,6 +737,7 @@ export async function handleConfirmBooking(
       policyAcceptedAtIso: nowIso,
       notes: payload.notes,
       allowSameDay: false,
+      nowMs,
     });
 
     const locationMap: Record<BranchId, 'Manhattan' | 'Norwood' | 'Fort Lee'> = {

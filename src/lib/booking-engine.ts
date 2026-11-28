@@ -33,6 +33,8 @@ import {
   getNyCurrentMinutes,
   getNyTodayDateKey,
   getRequiredRoomsForServices,
+  getSameDayEarliestStartMin,
+  getSameDayMinLeadMinutes,
   getSlotKeysForRange,
   getSlotPeriod,
   isForTwoServiceSelection,
@@ -282,6 +284,8 @@ export async function getAvailabilityForDate(params: {
   slots: AvailabilitySlot[];
   closed: boolean;
   sameDayBlocked: boolean;
+  sameDayMinLeadMin: number | null;
+  sameDayEarliestStartMin: number | null;
   requiredRooms: number;
   activeRoomsCount: number;
   dateOverride: BranchDateOverride | null;
@@ -300,6 +304,7 @@ export async function getAvailabilityForDate(params: {
   const allBranchRooms = getBranchRooms(branchId);
   const rooms = getBranchRoomsForDate(branchId, dateKey);
   const dateOverride = getBranchDateOverride(branchId, dateKey);
+  const sameDayMinLeadMin = getSameDayMinLeadMinutes(branchId);
   if (
     Array.isArray(params.serviceIds) &&
     params.serviceIds.length > 0 &&
@@ -325,6 +330,8 @@ export async function getAvailabilityForDate(params: {
       slots: [],
       closed: true,
       sameDayBlocked: false,
+      sameDayMinLeadMin,
+      sameDayEarliestStartMin: null,
       requiredRooms: resolvedRequiredRooms,
       activeRoomsCount: 0,
       dateOverride,
@@ -339,14 +346,18 @@ export async function getAvailabilityForDate(params: {
   const isToday = dateKey === todayKey;
   const isPastDate = dateKey < todayKey;
   const allowSameDay = Boolean(params.allowSameDay);
+  const sameDayEarliestStartMin =
+    isToday && !allowSameDay ? getSameDayEarliestStartMin(branchId, nowMs) : null;
 
-  if (isToday && !allowSameDay) {
+  if (isToday && !allowSameDay && sameDayEarliestStartMin === null) {
     return {
       branchId,
       dateKey,
       slots: [],
       closed: false,
       sameDayBlocked: true,
+      sameDayMinLeadMin: null,
+      sameDayEarliestStartMin: null,
       requiredRooms: resolvedRequiredRooms,
       activeRoomsCount: rooms.length,
       dateOverride,
@@ -371,10 +382,22 @@ export async function getAvailabilityForDate(params: {
     startMin + durationMin <= hours.closeMin;
     startMin += SLOT_INTERVAL_MIN
   ) {
+    // For same-day online bookings on branches with lead-time rules (e.g. Manhattan 3h),
+    // do not expose past slots or slots within the minimum lead-time window.
+    if (isToday && !allowSameDay && sameDayEarliestStartMin !== null && startMin < sameDayEarliestStartMin) {
+      continue;
+    }
+
     const occupiedEndMin = startMin + durationMin + bufferMin;
     let availableRoomsCount = 0;
 
-    if (!isPastDate && (!isToday || startMin > currentNyMin + 15)) {
+    const meetsSameDayTime =
+      !isToday ||
+      (allowSameDay
+        ? startMin > currentNyMin + 15
+        : sameDayEarliestStartMin !== null && startMin >= sameDayEarliestStartMin);
+
+    if (!isPastDate && meetsSameDayTime) {
       for (const room of rooms) {
         const hasBookingConflict = activeBookings.some(
           (b) =>
@@ -407,6 +430,8 @@ export async function getAvailabilityForDate(params: {
     slots,
     closed: false,
     sameDayBlocked: false,
+    sameDayMinLeadMin,
+    sameDayEarliestStartMin,
     requiredRooms: resolvedRequiredRooms,
     activeRoomsCount: rooms.length,
     dateOverride,
@@ -450,7 +475,8 @@ export async function createConfirmedBooking(params: {
 }> {
   const env = getAppEnv();
   const branch = BRANCHES[params.branchId];
-  const todayKey = getNyTodayDateKey(params.nowMs);
+  const nowMs = params.nowMs ?? Date.now();
+  const todayKey = getNyTodayDateKey(nowMs);
   if (!params.allowSameDay && params.dateKey < todayKey) {
     const err = new Error('지난 날짜는 예약할 수 없습니다.');
     (err as Error & { code?: string }).code = 'PAST_DATE_BLOCKED';
@@ -466,11 +492,23 @@ export async function createConfirmedBooking(params: {
   }
 
   if (!params.allowSameDay && params.dateKey === todayKey) {
-    const err = new Error(
-      `당일 예약은 온라인으로 진행할 수 없습니다. ${STUDIO_CONTACT_PHONE_DISPLAY}로 전화 또는 문자 문의해 주세요.`
-    );
-    (err as Error & { code?: string }).code = 'SAME_DAY_BOOKING_BLOCKED';
-    throw err;
+    const earliestStartMin = getSameDayEarliestStartMin(params.branchId, nowMs);
+    if (earliestStartMin === null) {
+      const err = new Error(
+        `당일 예약은 온라인으로 진행할 수 없습니다. ${STUDIO_CONTACT_PHONE_DISPLAY}로 전화 또는 문자 문의해 주세요.`
+      );
+      (err as Error & { code?: string }).code = 'SAME_DAY_BOOKING_BLOCKED';
+      throw err;
+    }
+    if (params.startMin < earliestStartMin) {
+      const minLeadMin = getSameDayMinLeadMinutes(params.branchId) ?? 180;
+      const minLeadHours = Math.round(minLeadMin / 60);
+      const err = new Error(
+        `${branch.nameKo} 당일 예약은 현재 시각(ET) 기준 최소 ${minLeadHours}시간 이후 시간대부터 가능합니다. 긴급 당일 문의는 ${STUDIO_CONTACT_PHONE_DISPLAY}로 전화 또는 문자 문의해 주세요.`
+      );
+      (err as Error & { code?: string }).code = 'SAME_DAY_LEAD_TIME_REQUIRED';
+      throw err;
+    }
   }
 
   const pricing = calculateBookingPricing({

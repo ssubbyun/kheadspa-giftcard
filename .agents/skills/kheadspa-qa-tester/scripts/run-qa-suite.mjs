@@ -2466,6 +2466,297 @@ async function runTests() {
     }
   });
 
+  await test('QA-77', 'Manhattan allows same-day online bookings >=3h from America/New_York now (hiding & rejecting <3h/past slots) while Fort Lee & Norwood stay blocked', async () => {
+    const prevEnv = process.env.APP_ENV;
+    const prevPubEnv = process.env.NEXT_PUBLIC_APP_ENV;
+    const prevFlag = process.env.NEXT_PUBLIC_INTERNAL_BOOKING_ENABLED;
+    const prevDemo = process.env.ALLOW_DEMO_CHECKOUT;
+    // 2026-11-28 is Saturday (EST = UTC-5): Manhattan open 10:00 AM-6:00 PM, Fort Lee & Norwood open 9:00 AM-6:00 PM
+    const satOpenDate = '2026-11-28';
+    const sunClosedDate = '2026-11-29';
+    const at1000ExactMs = Date.parse('2026-11-28T15:00:00.000Z'); // 10:00:00.000 AM ET -> earliest = 780 (1:00 PM)
+    const at100001Ms = Date.parse('2026-11-28T15:00:01.000Z');    // 10:00:01.000 AM ET -> earliest = 781 (1:00 PM blocked, 1:15 PM allowed)
+    const at1401Ms = Date.parse('2026-11-28T19:01:00.000Z');      // 2:01:00 PM ET -> earliest = 1021 (> 1020 last 60m start -> 0 slots)
+    const sunNoonMs = Date.parse('2026-11-29T17:00:00.000Z');     // Sunday 12:00 PM ET (Manhattan closed)
+    try {
+      process.env.APP_ENV = 'staging';
+      process.env.NEXT_PUBLIC_APP_ENV = 'staging';
+      process.env.NEXT_PUBLIC_INTERNAL_BOOKING_ENABLED = 'true';
+      process.env.ALLOW_DEMO_CHECKOUT = 'true';
+
+      assert.strictEqual(mod.isSameDayOnlineBookingAllowed('manhattan'), true);
+      assert.strictEqual(mod.getSameDayMinLeadMinutes('manhattan'), 180);
+      assert.strictEqual(mod.isSameDayOnlineBookingAllowed('fort-lee'), false);
+      assert.strictEqual(mod.isSameDayOnlineBookingAllowed('norwood'), false);
+
+      // 1. Manhattan at 10:00:00 AM ET: 1:00 PM (780) is earliest exposed & bookable; 12:45 PM (765) & past slots omitted
+      const mhAvailExact = await mod.handleGetAvailability(
+        { branchId: 'manhattan', date: satOpenDate, durationMin: '60', serviceIds: 'service-stillness-ritual' },
+        { nowMs: at1000ExactMs }
+      );
+      assert.strictEqual(mhAvailExact.status, 200);
+      assert.strictEqual(mhAvailExact.body.closed, false);
+      assert.strictEqual(mhAvailExact.body.sameDayBlocked, false);
+      assert.strictEqual(mhAvailExact.body.sameDayMinLeadMin, 180);
+      assert.strictEqual(mhAvailExact.body.sameDayEarliestStartMin, 780);
+      assert.ok(mhAvailExact.body.slots.length > 0, 'Manhattan should expose >=3h slots at 10:00 AM ET');
+      assert.strictEqual(mhAvailExact.body.slots[0].startMin, 780, 'First exposed slot at 10:00:00 AM ET must be 1:00 PM (780)');
+      assert.strictEqual(mhAvailExact.body.slots[mhAvailExact.body.slots.length - 1].startMin, 1020, 'Last 60m slot before 6:00 PM close must be 5:00 PM (1020)');
+      assert.ok(mhAvailExact.body.slots.every((s) => s.startMin >= 780), 'No slot < 3h may be exposed');
+
+      // 2. Manhattan at 10:00:01 AM ET: 1:00 PM (780) is 2h59m59s away -> omitted & rejected; 1:15 PM (795) is first exposed
+      const mhAvailPlus1s = await mod.handleGetAvailability(
+        { branchId: 'manhattan', date: satOpenDate, durationMin: '60', serviceIds: 'service-stillness-ritual' },
+        { nowMs: at100001Ms }
+      );
+      assert.strictEqual(mhAvailPlus1s.status, 200);
+      assert.strictEqual(mhAvailPlus1s.body.sameDayEarliestStartMin, 781);
+      assert.strictEqual(mhAvailPlus1s.body.slots[0].startMin, 795, 'At 10:00:01 AM ET, 1:00 PM (780) must be omitted and 1:15 PM (795) must be first');
+
+      // 3. PaymentIntent & Confirm handler boundary enforcement at 10:00:00 AM ET (765 blocked, 780 allowed)
+      const piUnder3h = await mod.handleCreateBookingPaymentIntent(
+        {
+          branchId: 'manhattan',
+          dateKey: satOpenDate,
+          startMin: 765,
+          serviceIds: ['service-stillness-ritual'],
+          customerEmail: 'mh-under3h@example.com',
+          demoMode: true,
+        },
+        { nowMs: at1000ExactMs }
+      );
+      assert.strictEqual(piUnder3h.status, 400);
+      assert.strictEqual(piUnder3h.body.code, 'SAME_DAY_LEAD_TIME_REQUIRED');
+
+      const piAt3h = await mod.handleCreateBookingPaymentIntent(
+        {
+          branchId: 'manhattan',
+          dateKey: satOpenDate,
+          startMin: 780,
+          serviceIds: ['service-stillness-ritual'],
+          customerEmail: 'mh-at3h@example.com',
+          demoMode: true,
+        },
+        { nowMs: at1000ExactMs }
+      );
+      assert.strictEqual(piAt3h.status, 200);
+      assert.ok(piAt3h.body.setupIntentId);
+
+      const confirmUnder3h = await mod.handleConfirmBooking(
+        {
+          branchId: 'manhattan',
+          dateKey: satOpenDate,
+          startMin: 765,
+          serviceIds: ['service-stillness-ritual'],
+          customerName: 'MH Under 3h',
+          customerEmail: 'mh-under3h@example.com',
+          customerPhone: '5513054770',
+        },
+        '127.0.0.1',
+        { nowMs: at1000ExactMs }
+      );
+      assert.strictEqual(confirmUnder3h.status, 400);
+      assert.strictEqual(confirmUnder3h.body.code, 'SAME_DAY_LEAD_TIME_REQUIRED');
+
+      // At 10:00:01 AM ET, startMin=780 (1:00 PM) is now 2h59m59s away -> rejected by handler and engine
+      const confirmAt3hMinus1s = await mod.handleConfirmBooking(
+        {
+          branchId: 'manhattan',
+          dateKey: satOpenDate,
+          startMin: 780,
+          serviceIds: ['service-stillness-ritual'],
+          customerName: 'MH 2h59m59s',
+          customerEmail: 'mh-259@example.com',
+          customerPhone: '5513054770',
+        },
+        '127.0.0.1',
+        { nowMs: at100001Ms }
+      );
+      assert.strictEqual(confirmAt3hMinus1s.status, 400);
+      assert.strictEqual(confirmAt3hMinus1s.body.code, 'SAME_DAY_LEAD_TIME_REQUIRED');
+
+      // Engine createConfirmedBooking rejects 765 (<3h) and succeeds for 780 (exact 3h) at 10:00:00 AM ET
+      let engineRejectedCode = '';
+      try {
+        await mod.createConfirmedBooking({
+          branchId: 'manhattan',
+          dateKey: satOpenDate,
+          startMin: 765,
+          serviceIds: ['service-stillness-ritual'],
+          customerName: 'MH Engine Under 3h',
+          customerEmail: 'mh-eng-under@example.com',
+          customerPhone: '5513054770',
+          emailVerified: true,
+          intake: {
+            formVersion: 'v2-10q',
+            answers: {},
+            consentElectronic: true,
+            signatureDataUrl: 'data:image/png;base64,TEST',
+            signedAtIso: new Date().toISOString(),
+          },
+          paymentMethod: 'demo',
+          totalChargedCents: 0,
+          idempotencyKey: 'qa77_mh_under_' + Date.now(),
+          policyAcceptedAtIso: new Date().toISOString(),
+          nowMs: at1000ExactMs,
+        });
+      } catch (err) {
+        engineRejectedCode = err.code || '';
+      }
+      assert.strictEqual(engineRejectedCode, 'SAME_DAY_LEAD_TIME_REQUIRED');
+
+      const mhAllowedBooking = await mod.createConfirmedBooking({
+        branchId: 'manhattan',
+        dateKey: satOpenDate,
+        startMin: 780,
+        serviceIds: ['service-stillness-ritual'],
+        customerName: 'MH Engine Exact 3h',
+        customerEmail: 'mh-eng-ok@example.com',
+        customerPhone: '5513054770',
+        emailVerified: true,
+        intake: {
+          formVersion: 'v2-10q',
+          answers: {},
+          consentElectronic: true,
+          signatureDataUrl: 'data:image/png;base64,TEST',
+          signedAtIso: new Date().toISOString(),
+        },
+        paymentMethod: 'demo',
+        totalChargedCents: 0,
+        idempotencyKey: 'qa77_mh_ok_' + Date.now(),
+        policyAcceptedAtIso: new Date().toISOString(),
+        nowMs: at1000ExactMs,
+      });
+      assert.strictEqual(mhAllowedBooking.booking.branchId, 'manhattan');
+      assert.strictEqual(mhAllowedBooking.booking.dateKey, satOpenDate);
+      assert.strictEqual(mhAllowedBooking.booking.startMin, 780);
+
+      // Admin walk-in (allowSameDay: true) on Manhattan <3h stays allowed
+      const mhAdminWalkin = await mod.createConfirmedBooking({
+        branchId: 'manhattan',
+        dateKey: satOpenDate,
+        startMin: 630,
+        serviceIds: ['service-stillness-ritual'],
+        customerName: 'MH Walk-in',
+        customerEmail: 'mh-walkin@example.com',
+        customerPhone: '5513054770',
+        emailVerified: true,
+        intake: {
+          formVersion: 'v2-10q',
+          answers: {},
+          consentElectronic: true,
+          signatureDataUrl: 'data:image/png;base64,TEST',
+          signedAtIso: new Date().toISOString(),
+        },
+        paymentMethod: 'onsite',
+        totalChargedCents: 0,
+        idempotencyKey: 'qa77_mh_walkin_' + Date.now(),
+        policyAcceptedAtIso: new Date().toISOString(),
+        allowSameDay: true,
+        nowMs: at1000ExactMs,
+      });
+      assert.strictEqual(mhAdminWalkin.booking.startMin, 630);
+
+      // 4. Manhattan after same-day cutoff (2:01 PM ET for 60m service before 6:00 PM close -> 0 slots)
+      const mhLateAvail = await mod.handleGetAvailability(
+        { branchId: 'manhattan', date: satOpenDate, durationMin: '60', serviceIds: 'service-stillness-ritual' },
+        { nowMs: at1401Ms }
+      );
+      assert.strictEqual(mhLateAvail.status, 200);
+      assert.strictEqual(mhLateAvail.body.closed, false);
+      assert.strictEqual(mhLateAvail.body.sameDayBlocked, false);
+      assert.strictEqual(mhLateAvail.body.slots.length, 0);
+
+      const piLate = await mod.handleCreateBookingPaymentIntent(
+        {
+          branchId: 'manhattan',
+          dateKey: satOpenDate,
+          serviceIds: ['service-stillness-ritual'],
+          customerEmail: 'mh-late@example.com',
+          demoMode: true,
+        },
+        { nowMs: at1401Ms }
+      );
+      assert.strictEqual(piLate.status, 400);
+      assert.strictEqual(piLate.body.code, 'SAME_DAY_LEAD_TIME_REQUIRED');
+
+      // 5. Manhattan on CLOSED day (Sunday) stays BRANCH_CLOSED_DAY
+      const mhClosedAvail = await mod.handleGetAvailability(
+        { branchId: 'manhattan', date: sunClosedDate, durationMin: '60' },
+        { nowMs: sunNoonMs }
+      );
+      assert.strictEqual(mhClosedAvail.status, 200);
+      assert.strictEqual(mhClosedAvail.body.closed, true);
+      assert.strictEqual(mhClosedAvail.body.slots.length, 0);
+
+      const mhClosedConfirm = await mod.handleConfirmBooking(
+        {
+          branchId: 'manhattan',
+          dateKey: sunClosedDate,
+          startMin: 900,
+          serviceIds: ['service-stillness-ritual'],
+          customerName: 'MH Closed Sun',
+          customerEmail: 'mh-sun@example.com',
+          customerPhone: '5513054770',
+        },
+        '127.0.0.1',
+        { nowMs: sunNoonMs }
+      );
+      assert.strictEqual(mhClosedConfirm.status, 400);
+      assert.strictEqual(mhClosedConfirm.body.code, 'BRANCH_CLOSED_DAY');
+
+      // 6. Fort Lee & Norwood remain strictly blocked on same-day even at 10:00 AM ET for 3:00 PM (5h away)
+      for (const blockedBranch of ['fort-lee', 'norwood']) {
+        const avail = await mod.handleGetAvailability(
+          { branchId: blockedBranch, date: satOpenDate, durationMin: '60', serviceIds: 'service-stillness-ritual' },
+          { nowMs: at1000ExactMs }
+        );
+        assert.strictEqual(avail.status, 200);
+        assert.strictEqual(avail.body.sameDayBlocked, true, blockedBranch + ' must remain sameDayBlocked: true');
+        assert.strictEqual(avail.body.slots.length, 0, blockedBranch + ' must return 0 same-day slots');
+
+        const piBlocked = await mod.handleCreateBookingPaymentIntent(
+          {
+            branchId: blockedBranch,
+            dateKey: satOpenDate,
+            startMin: 900,
+            serviceIds: ['service-stillness-ritual'],
+            customerEmail: blockedBranch + '@example.com',
+            demoMode: true,
+          },
+          { nowMs: at1000ExactMs }
+        );
+        assert.strictEqual(piBlocked.status, 400);
+        assert.strictEqual(piBlocked.body.code, 'SAME_DAY_BOOKING_BLOCKED');
+
+        const confirmBlocked = await mod.handleConfirmBooking(
+          {
+            branchId: blockedBranch,
+            dateKey: satOpenDate,
+            startMin: 900,
+            serviceIds: ['service-stillness-ritual'],
+            customerName: 'Blocked Guest',
+            customerEmail: blockedBranch + '@example.com',
+            customerPhone: '5513054770',
+          },
+          '127.0.0.1',
+          { nowMs: at1000ExactMs }
+        );
+        assert.strictEqual(confirmBlocked.status, 400);
+        assert.strictEqual(confirmBlocked.body.code, 'SAME_DAY_BOOKING_BLOCKED');
+      }
+    } finally {
+      if (prevEnv === undefined) delete process.env.APP_ENV;
+      else process.env.APP_ENV = prevEnv;
+      if (prevPubEnv === undefined) delete process.env.NEXT_PUBLIC_APP_ENV;
+      else process.env.NEXT_PUBLIC_APP_ENV = prevPubEnv;
+      if (prevFlag === undefined) delete process.env.NEXT_PUBLIC_INTERNAL_BOOKING_ENABLED;
+      else process.env.NEXT_PUBLIC_INTERNAL_BOOKING_ENABLED = prevFlag;
+      if (prevDemo === undefined) delete process.env.ALLOW_DEMO_CHECKOUT;
+      else process.env.ALLOW_DEMO_CHECKOUT = prevDemo;
+    }
+  });
+
   process.stdout.write(JSON.stringify(results));
 }
 
@@ -3568,14 +3859,17 @@ function runStaticChecks(invariants) {
         'const isAvailabilityForActiveDate = !slotsLoading && availabilityDateKey === activeDate;',
         'const effectiveSameDayBlocked = isAvailabilityForActiveDate && sameDayBlocked;',
         'const effectiveClosedDay = isAvailabilityForActiveDate && closedDay;',
-        'isSameDaySelected || effectiveSameDayBlocked',
+        'isSameDayBlockedForBranch || effectiveSameDayBlocked',
         'if (isClosedChip || dk === activeDate) return;',
       ]) {
         if (!bookingClientSrc.includes(token)) {
           throw new Error(`BookingClient.tsx missing stale-date-state guard token: ${token}`);
         }
       }
-      if (bookingClientSrc.includes('isSameDaySelected || sameDayBlocked')) {
+      if (
+        bookingClientSrc.includes('isSameDaySelected || sameDayBlocked') ||
+        bookingClientSrc.includes('isSameDayBlockedForBranch || sameDayBlocked')
+      ) {
         throw new Error('BookingClient.tsx must use effectiveSameDayBlocked instead of unguarded sameDayBlocked');
       }
     }
@@ -3966,6 +4260,46 @@ function runStaticChecks(invariants) {
         if (!calUiSrc.includes(tok)) {
           throw new Error(`src/components/booking/AdminRoomCalendar.tsx missing ${tok}`);
         }
+      }
+    }
+  );
+
+  // QA-78: Manhattan 3h Same-Day UI & PaymentIntent startMin parity
+  check(
+    'QA-78',
+    'Manhattan 3h same-day Step 2 UI, lead-time/no-slots notices, and PaymentIntent startMin forwarding parity',
+    () => {
+      const bookingClientSrc = readText('src/components/booking/BookingClient.tsx');
+      const paymentStepSrc = readText('src/components/booking/BookingPaymentStep.tsx');
+      const catalogSrc = readText('src/lib/booking-catalog.ts');
+      const handlersSrc = readText('src/lib/booking-handlers.ts');
+
+      for (const tok of [
+        'SAME_DAY_MIN_LEAD_MINUTES_BY_BRANCH',
+        'manhattan: 180',
+        'getSameDayEarliestStartMin',
+        'isSameDayOnlineBookingAllowed',
+      ]) {
+        if (!catalogSrc.includes(tok)) {
+          throw new Error(`src/lib/booking-catalog.ts missing ${tok}`);
+        }
+      }
+      for (const tok of [
+        'isSameDayOnlineBookingAllowed',
+        'same-day-lead-notice',
+        'same-day-no-slots-notice',
+        'SAME_DAY_LEAD_TIME_REQUIRED',
+        'startMin={selectedStartMin ?? undefined}',
+      ]) {
+        if (!bookingClientSrc.includes(tok)) {
+          throw new Error(`src/components/booking/BookingClient.tsx missing ${tok}`);
+        }
+      }
+      if (!paymentStepSrc.includes('startMin?: number;') || !paymentStepSrc.includes('startMin,')) {
+        throw new Error('src/components/booking/BookingPaymentStep.tsx must forward startMin to /api/bookings/create-payment-intent');
+      }
+      if (!handlersSrc.includes('SAME_DAY_LEAD_TIME_REQUIRED')) {
+        throw new Error('src/lib/booking-handlers.ts must enforce SAME_DAY_LEAD_TIME_REQUIRED');
       }
     }
   );

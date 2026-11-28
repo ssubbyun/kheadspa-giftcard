@@ -203,6 +203,7 @@ interface BookingPaymentStepProps {
   lang: 'ko' | 'en';
   branchId: string;
   dateKey?: string;
+  startMin?: number;
   serviceIds: string[];
   blowoutOption: 'none' | 'short-medium' | 'long';
   customerEmail: string;
@@ -224,6 +225,7 @@ export default function BookingPaymentStep({
   lang,
   branchId,
   dateKey,
+  startMin,
   serviceIds,
   blowoutOption,
   customerEmail,
@@ -257,6 +259,7 @@ export default function BookingPaymentStep({
         body: JSON.stringify({
           branchId,
           dateKey,
+          startMin,
           serviceIds,
           blowoutOption,
           customerEmail,
