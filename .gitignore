@@ -62,3 +62,7 @@ scripts/stitch_gen_res.json
 
 .pickle-hub/
 .agents/plugins/pickle-work-hub/
+
+# voice-bridge (Cloud Run service)
+voice-bridge/node_modules/
+voice-bridge/dist/

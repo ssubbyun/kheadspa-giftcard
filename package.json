@@ -23,7 +23,10 @@
     "dev:main": "pnpm --dir main-site run dev",
     "build:main": "pnpm --dir main-site run build",
     "deploy:main:staging": "pnpm --dir main-site run deploy:staging",
-    "deploy:main:prod": "pnpm --dir main-site run deploy:prod"
+    "deploy:main:prod": "pnpm --dir main-site run deploy:prod",
+    "dev:voice": "pnpm --dir voice-bridge run dev",
+    "build:voice": "pnpm --dir voice-bridge run build",
+    "test:voice": "pnpm --dir voice-bridge run test"
   },
   "dependencies": {
     "@stripe/react-stripe-js": "^7.1.0",

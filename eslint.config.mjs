@@ -20,6 +20,7 @@ const eslintConfig = defineConfig([
     ".agents/reports/**",
     ".agents/skills/clone-any-website/**",
     "main-site/**",
+    "voice-bridge/**",
   ]),
 ]);
 
