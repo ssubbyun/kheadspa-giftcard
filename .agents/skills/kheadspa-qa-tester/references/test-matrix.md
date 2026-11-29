@@ -54,3 +54,5 @@
 | `QA-74` | Phase 2 3종 분할결제(Tap to Pay+현금+기프트카드) & 정합성 가드 | `TENDER_TOTAL_MISMATCH`(`400`), 센트 미만 소수점 차단, 변조 PI 차단, 기프트카드 잔액 원자적 차감 및 이중결제 `409 ORDER_ALREADY_PAID` 검증 | 분할결제 정합성·원자적 차감 100% 통과 |
 | `QA-75` | Phase 2 겸용 Stripe Terminal (Wi-Fi 단말기 + Tap to Pay) & 운영 데모 차단 | 스테이징 리더 조회(`readers`), `pst_demo_` 토큰 발급, `card_terminal` PI 생성 및 `APP_ENV=production` 데모 차단 검증 | 단말기·Tap to Pay 백엔드 및 운영 차단 100% 통과 |
 | `QA-76` | Phase 2 이중 백엔드 동기화 & React 19/Next 16 안전성 | 신규 CRM/POS/Terminal 8개 API의 Next.js↔Functions 동기화, `no-store` 헤더, `AdminShell` 패널 마운트 및 프리렌더 안전성 검증 | 정적 불변 조건 및 UI 통합 100% 통과 |
+| `QA-77` | Capacitor Tap to Pay 브릿지 & 지점별 Terminal Location 매핑 | 모의 `@capacitor-community/stripe-terminal` SDK 라이프사이클, 운영 시뮬레이터 차단, `STRIPE_TERMINAL_LOCATION_*` (`tml_...`) 자동 해석 및 오형식 거부 | 라이프사이클·차단·매핑 모두 일치 |
+| `QA-78` | `mobile-pos/` Capacitor 8 래퍼 격리·네이티브 권한 템플릿 정합성 | 루트 `tsconfig.json`/`eslint.config.mjs` 격리(`PITFALL-013`), `capacitor.config.ts`, iOS ProximityReader Entitlement, Android NFC 권한, SSR 안전 스냅샷 검증 | 정적 불변 조건 100% 통과 |

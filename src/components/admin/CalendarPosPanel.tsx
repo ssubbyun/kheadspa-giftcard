@@ -21,6 +21,12 @@ import {
   POS_RETAIL_PRODUCTS,
   POS_TAX_POLICIES_BY_BRANCH,
 } from '@/lib/pos-catalog';
+import {
+  getNativeTerminalServerSnapshot,
+  getNativeTerminalSnapshot,
+  resolveActiveNativeTerminalBridge,
+  subscribeNativeTerminalBridge,
+} from '@/lib/native-terminal-bridge';
 import type {
   AdminClientView,
   AdminLocationSummary,
@@ -31,27 +37,6 @@ import type {
   PosTenderMethod,
 } from '@/types/admin';
 import type { BookingRecord, BranchId } from '@/types/booking';
-
-interface NativeTerminalBridge {
-  supportsTapToPay?: boolean;
-  collectTapToPay?: (params: {
-    clientSecret: string;
-    connectionTokenSecret: string;
-    amountCents: number;
-  }) => Promise<{ paymentIntentId: string; cardBrand?: string; cardLast4?: string }>;
-}
-
-function subscribeNoop() {
-  return () => {};
-}
-
-function getNativeTapToPaySnapshot(): boolean {
-  if (typeof window === 'undefined') return false;
-  const bridge = (
-    window as unknown as { KHeadSpaNativeTerminal?: NativeTerminalBridge }
-  ).KHeadSpaNativeTerminal;
-  return Boolean(bridge?.supportsTapToPay);
-}
 
 interface CalendarPosPanelProps {
   authHeaders: Record<string, string>;
@@ -80,11 +65,13 @@ export default function CalendarPosPanel({
   lang,
   onRequireCounterPin,
 }: CalendarPosPanelProps) {
-  const nativeTapToPayAvailable = useSyncExternalStore(
-    subscribeNoop,
-    getNativeTapToPaySnapshot,
-    () => false
+  const nativeSnapshot = useSyncExternalStore(
+    subscribeNativeTerminalBridge,
+    getNativeTerminalSnapshot,
+    getNativeTerminalServerSnapshot
   );
+  const nativeTapToPayAvailable = nativeSnapshot.available;
+  const [tapCollecting, setTapCollecting] = useState(false);
 
   const [subTab, setSubTab] = useState<'calendar' | 'pos'>('calendar');
   const [posLocationId, setPosLocationId] = useState<BranchId>(
@@ -281,6 +268,73 @@ export default function CalendarPosPanel({
       )
     : 0;
 
+  const handlePrepareTapToPay = async () => {
+    setPosBusy(true);
+    setPosError('');
+    setPosSuccess('');
+    try {
+      const targetLocationId = activeOrder?.locationId || posLocationId;
+      const tokenRes = await fetch('/api/admin/pos/terminal/connection-token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeaders },
+        body: JSON.stringify({
+          locationId: targetLocationId,
+          demoMode: demoCheckoutAllowed && appEnv !== 'production',
+        }),
+      });
+      const tokenData = await tokenRes.json().catch(() => ({}));
+      if (!tokenRes.ok) {
+        throw new Error(
+          typeof tokenData.error === 'string'
+            ? tokenData.error
+            : 'Failed to issue Terminal connection token.'
+        );
+      }
+
+      const { snapshot, bridge } = resolveActiveNativeTerminalBridge();
+      if (!snapshot.available || !bridge?.prepareTapToPay) {
+        throw new Error(
+          lang === 'ko'
+            ? '네이티브 Tap to Pay 브릿지가 활성화되어 있지 않습니다.'
+            : 'Native Tap to Pay bridge is not active.'
+        );
+      }
+
+      await bridge.prepareTapToPay({
+        stripeTerminalLocationId:
+          typeof tokenData.stripeTerminalLocationId === 'string'
+            ? tokenData.stripeTerminalLocationId
+            : undefined,
+        locationId: targetLocationId,
+        simulated: false,
+        appEnv,
+      });
+
+      setPosSuccess(
+        lang === 'ko'
+          ? `NFC Tap to Pay 리더 준비가 완료되었습니다. (${snapshot.label})`
+          : `NFC Tap to Pay reader ready (${snapshot.label}).`
+      );
+    } catch (err: unknown) {
+      setPosError(getErrorMessage(err, 'Failed to prepare Tap to Pay reader'));
+    } finally {
+      setPosBusy(false);
+    }
+  };
+
+  const handleCancelTapToPay = async () => {
+    try {
+      const { bridge } = resolveActiveNativeTerminalBridge();
+      if (bridge?.cancelCollect) {
+        await bridge.cancelCollect();
+      }
+      setTapCollecting(false);
+      setPosBusy(false);
+    } catch (err: unknown) {
+      setPosError(getErrorMessage(err, 'Failed to cancel Tap to Pay'));
+    }
+  };
+
   const handleAddCardTender = async (
     mode: 'card_terminal' | 'card_tap_to_pay' | 'card_on_file'
   ) => {
@@ -294,8 +348,11 @@ export default function CalendarPosPanel({
     setPosBusy(true);
     setPosError('');
     try {
+      let connectionTokenSecret = '';
+      let stripeTerminalLocationId: string | undefined;
+
       if (mode === 'card_tap_to_pay') {
-        await fetch('/api/admin/pos/terminal/connection-token', {
+        const tokenRes = await fetch('/api/admin/pos/terminal/connection-token', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', ...authHeaders },
           body: JSON.stringify({
@@ -303,6 +360,18 @@ export default function CalendarPosPanel({
             demoMode: demoCheckoutAllowed && appEnv !== 'production',
           }),
         });
+        const tokenData = await tokenRes.json().catch(() => ({}));
+        if (!tokenRes.ok) {
+          throw new Error(
+            typeof tokenData.error === 'string'
+              ? tokenData.error
+              : 'Failed to issue Terminal connection token.'
+          );
+        }
+        connectionTokenSecret = String(tokenData.secret || '');
+        if (typeof tokenData.stripeTerminalLocationId === 'string') {
+          stripeTerminalLocationId = tokenData.stripeTerminalLocationId;
+        }
       }
 
       const piRes = await fetch('/api/admin/pos/terminal/payment-intent', {
@@ -329,25 +398,30 @@ export default function CalendarPosPanel({
       let cardBrand: string | undefined;
       let cardLast4: string | undefined;
 
-      if (mode === 'card_tap_to_pay' && nativeTapToPayAvailable && !piData.demoMode) {
-        const tokenRes = await fetch('/api/admin/pos/terminal/connection-token', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', ...authHeaders },
-          body: JSON.stringify({ locationId: activeOrder.locationId }),
-        });
-        const tokenData = await tokenRes.json().catch(() => ({}));
-        const bridge = (
-          window as unknown as { KHeadSpaNativeTerminal?: NativeTerminalBridge }
-        ).KHeadSpaNativeTerminal;
-        if (bridge?.collectTapToPay && tokenData.secret) {
+      const { snapshot, bridge } = resolveActiveNativeTerminalBridge();
+      const shouldInvokeBridge =
+        mode === 'card_tap_to_pay' &&
+        snapshot.available &&
+        Boolean(bridge?.collectTapToPay) &&
+        (!piData.demoMode || snapshot.mode === 'custom');
+
+      if (shouldInvokeBridge && bridge?.collectTapToPay) {
+        setTapCollecting(true);
+        try {
           const collected = await bridge.collectTapToPay({
             clientSecret: String(piData.clientSecret),
-            connectionTokenSecret: String(tokenData.secret),
+            connectionTokenSecret,
+            stripeTerminalLocationId,
+            locationId: activeOrder.locationId,
             amountCents: requestedCents,
+            simulated: Boolean(piData.demoMode) && appEnv !== 'production',
+            appEnv,
           });
           resolvedPiId = collected.paymentIntentId;
           cardBrand = collected.cardBrand;
           cardLast4 = collected.cardLast4;
+        } finally {
+          setTapCollecting(false);
         }
       }
 
@@ -501,7 +575,7 @@ export default function CalendarPosPanel({
         </div>
 
         {canUsePos && subTab === 'pos' && (
-          <div className="flex items-center gap-2 text-[11px]">
+          <div className="flex flex-wrap items-center gap-2 text-[11px]">
             <span
               data-testid="pos-terminal-capability-badge"
               className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#fef1e9] border border-[#ece0d8] text-[#775a19] font-semibold"
@@ -509,6 +583,15 @@ export default function CalendarPosPanel({
               <Wifi className="w-3 h-3" />
               <span>{lang === 'ko' ? 'Wi-Fi 단말기 + Tap to Pay 백엔드 활성' : 'Wi-Fi Reader + Tap to Pay Ready'}</span>
             </span>
+            {nativeTapToPayAvailable && (
+              <span
+                data-testid="pos-native-bridge-badge"
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 font-semibold"
+              >
+                <Smartphone className="w-3 h-3" />
+                <span>{nativeSnapshot.label}</span>
+              </span>
+            )}
           </div>
         )}
       </div>
@@ -916,6 +999,27 @@ export default function CalendarPosPanel({
                                 : 'Tap to Pay (Mobile App)'}
                         </span>
                       </button>
+                      {nativeTapToPayAvailable && (
+                        <button
+                          type="button"
+                          data-testid="pos-prepare-tap-to-pay-btn"
+                          disabled={posBusy}
+                          onClick={handlePrepareTapToPay}
+                          className="px-3 py-1.5 rounded-lg border border-emerald-300 bg-emerald-50 text-emerald-900 font-semibold cursor-pointer disabled:opacity-40"
+                        >
+                          {lang === 'ko' ? 'NFC 리더 연결 준비' : 'Prepare NFC Reader'}
+                        </button>
+                      )}
+                      {tapCollecting && (
+                        <button
+                          type="button"
+                          data-testid="pos-cancel-tap-to-pay-btn"
+                          onClick={handleCancelTapToPay}
+                          className="px-3 py-1.5 rounded-lg border border-rose-300 bg-rose-50 text-rose-800 font-semibold cursor-pointer"
+                        >
+                          {lang === 'ko' ? 'NFC 대기 취소' : 'Cancel NFC'}
+                        </button>
+                      )}
                       {activeOrder.bookingId && (
                         <button
                           type="button"

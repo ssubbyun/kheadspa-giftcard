@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>K-HeadSpa POS Terminal Shell</title>
+    <style>
+      body {
+        margin: 0;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        background: #fff8f4;
+        color: #061910;
+        display: flex;
+        min-height: 100vh;
+        align-items: center;
+        justify-content: center;
+        padding: 24px;
+        box-sizing: border-box;
+      }
+      .card {
+        max-width: 440px;
+        width: 100%;
+        background: #ffffff;
+        border: 1px solid #ece0d8;
+        border-radius: 20px;
+        padding: 24px;
+        box-shadow: 0 8px 24px rgba(6, 25, 16, 0.06);
+      }
+      h1 {
+        font-size: 20px;
+        margin: 0 0 8px;
+      }
+      p {
+        font-size: 14px;
+        line-height: 1.5;
+        color: #5c6560;
+      }
+      .status {
+        margin: 16px 0;
+        padding: 12px;
+        border-radius: 12px;
+        background: #fef1e9;
+        font-family: monospace;
+        font-size: 12px;
+      }
+      .actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 10px;
+        margin-top: 16px;
+      }
+      a.btn {
+        display: inline-block;
+        padding: 10px 16px;
+        border-radius: 12px;
+        background: #061910;
+        color: #ffffff;
+        text-decoration: none;
+        font-size: 13px;
+        font-weight: 700;
+      }
+      a.btn.secondary {
+        background: #775a19;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="card">
+      <h1>K-HeadSpa POS Native Shell</h1>
+      <p>
+        This fallback page loads only when the remote POS WebView URL is unreachable.
+        Ensure the device has Wi-Fi/cellular access to launch <code>/admin</code> POS and
+        activate NFC Tap to Pay.
+      </p>
+      <div class="status" id="diag">Checking Capacitor native runtime...</div>
+      <div class="actions">
+        <a class="btn" href="https://kheadspa-giftcard-staging.web.app/admin">Open Staging POS</a>
+        <a class="btn secondary" href="https://gift.kheadspawellness.com/admin">Open Production POS</a>
+      </div>
+    </main>
+    <script src="./bridge.js"></script>
+    <script>
+      (function () {
+        var el = document.getElementById('diag');
+        var ctrl = window.__kheadspaMobileController;
+        if (!el) return;
+        if (ctrl && typeof ctrl.getStatus === 'function') {
+          el.textContent = JSON.stringify(ctrl.getStatus(), null, 2);
+        } else {
+          el.textContent = 'Bridge status unavailable';
+        }
+      })();
+    </script>
+  </body>
+</html>

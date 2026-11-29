@@ -3379,6 +3379,150 @@ async function runTests() {
     }
   });
 
+  // QA-77: Capacitor Tap to Pay WebView Bridge Lifecycle, Production Lockout & Branch Location Mapping
+  await test('QA-77', 'Capacitor Tap-to-Pay WebView bridge lifecycle, production simulator lockout & branch tml_ location mapping', async () => {
+    const prevEnv = process.env.APP_ENV;
+    const prevPubEnv = process.env.NEXT_PUBLIC_APP_ENV;
+    const prevPin = process.env.STAFF_PORTAL_PIN;
+    const prevDemo = process.env.ALLOW_DEMO_CHECKOUT;
+    const prevMhLoc = process.env.STRIPE_TERMINAL_LOCATION_MANHATTAN;
+    process.env.APP_ENV = 'staging';
+    process.env.NEXT_PUBLIC_APP_ENV = 'staging';
+    process.env.STAFF_PORTAL_PIN = '9090';
+    process.env.ALLOW_DEMO_CHECKOUT = 'true';
+    process.env.STRIPE_TERMINAL_LOCATION_MANHATTAN = 'tml_qa_manhattan_01';
+
+    mod.resetLocalPosStoreForTests();
+    mod.resetAdminPinRateLimitForTests();
+    mod.resetPinRateLimitForTests();
+
+    const makeHeaders = (map) => (name) => {
+      const lower = name.toLowerCase();
+      for (const [k, v] of Object.entries(map)) {
+        if (k.toLowerCase() === lower) return v;
+      }
+      return undefined;
+    };
+
+    try {
+      const mgrHeaders = makeHeaders({
+        'x-staff-pin': '9090',
+        'x-admin-email': 'kheadspawellness@gmail.com',
+        'x-forwarded-for': '10.10.77.1',
+      });
+
+      // 1. Auto-resolve branch Terminal location (tml_...)
+      assert.strictEqual(mod.resolveStripeTerminalLocationId('manhattan'), 'tml_qa_manhattan_01');
+      assert.strictEqual(mod.resolveStripeTerminalLocationId('fort-lee'), undefined);
+
+      const tokRes = await mod.handleAdminTerminalConnectionToken({
+        getHeader: mgrHeaders,
+        body: { locationId: 'manhattan', demoMode: true },
+      });
+      assert.strictEqual(tokRes.status, 200);
+      assert.strictEqual(tokRes.body.stripeTerminalLocationId, 'tml_qa_manhattan_01');
+      assert.ok(String(tokRes.body.secret).startsWith('pst_demo_'));
+
+      // Reject malformed non-tml_ explicit location ID
+      const badLocRes = await mod.handleAdminTerminalConnectionToken({
+        getHeader: mgrHeaders,
+        body: { locationId: 'manhattan', stripeTerminalLocationId: 'loc_invalid', demoMode: true },
+      });
+      assert.strictEqual(badLocRes.status, 400);
+
+      // 2. Capacitor WebView Bridge lifecycle + reuse + cancel
+      const trace = [];
+      let connected = null;
+      let tokenCb = null;
+      const mockCapPlugin = {
+        async addListener(evt, cb) {
+          trace.push(['addListener', evt]);
+          if (evt === 'terminalRequestedConnectionToken') tokenCb = cb;
+          return { remove: async () => {} };
+        },
+        async initialize(opts) {
+          trace.push(['initialize', opts.isTest]);
+          if (tokenCb) await tokenCb();
+        },
+        async setConnectionToken(opts) {
+          trace.push(['setConnectionToken', opts.token]);
+        },
+        async setTapToPayUxConfiguration() {
+          trace.push(['setTapToPayUxConfiguration']);
+        },
+        async getConnectedReader() {
+          return { reader: connected };
+        },
+        async discoverReaders(opts) {
+          trace.push(['discoverReaders', opts.type, opts.locationId]);
+          return {
+            readers: [{ serialNumber: 'TTP-ANDROID-QA', simulated: false }],
+          };
+        },
+        async connectReader(opts) {
+          trace.push(['connectReader', opts.reader.serialNumber]);
+          connected = opts.reader;
+        },
+        async collectPaymentMethod(opts) {
+          trace.push(['collectPaymentMethod', opts.paymentIntent]);
+        },
+        async confirmPaymentIntent() {
+          trace.push(['confirmPaymentIntent']);
+        },
+        async cancelCollectPaymentMethod() {
+          trace.push(['cancelCollectPaymentMethod']);
+        },
+      };
+
+      const bridge = mod.createCapacitorWebViewBridge(mockCapPlugin, 'android');
+      assert.strictEqual(bridge.supportsTapToPay, true);
+
+      const collected = await bridge.collectTapToPay({
+        clientSecret: 'pi_qa_cap_1001_secret_xyz',
+        connectionTokenSecret: String(tokRes.body.secret),
+        stripeTerminalLocationId: String(tokRes.body.stripeTerminalLocationId),
+        locationId: 'manhattan',
+        amountCents: 18000,
+        simulated: false,
+        appEnv: 'staging',
+      });
+      assert.strictEqual(collected.paymentIntentId, 'pi_qa_cap_1001');
+      assert.ok(trace.some((t) => t[0] === 'discoverReaders' && t[1] === 'tap-to-pay' && t[2] === 'tml_qa_manhattan_01'));
+      assert.ok(trace.some((t) => t[0] === 'collectPaymentMethod' && t[1] === 'pi_qa_cap_1001_secret_xyz'));
+      assert.ok(trace.some((t) => t[0] === 'confirmPaymentIntent'));
+
+      // Production lockout for simulated Tap to Pay inside bridge
+      await assert.rejects(
+        () =>
+          bridge.collectTapToPay({
+            clientSecret: 'pi_qa_prod_secret_xyz',
+            connectionTokenSecret: 'pst_live_123',
+            amountCents: 5000,
+            simulated: true,
+            appEnv: 'production',
+          }),
+        /시뮬레이션 Tap to Pay/
+      );
+
+      await bridge.cancelCollect();
+      assert.ok(trace.some((t) => t[0] === 'cancelCollectPaymentMethod'));
+    } finally {
+      mod.resetLocalPosStoreForTests();
+      mod.resetAdminPinRateLimitForTests();
+      mod.resetPinRateLimitForTests();
+      if (prevEnv === undefined) delete process.env.APP_ENV;
+      else process.env.APP_ENV = prevEnv;
+      if (prevPubEnv === undefined) delete process.env.NEXT_PUBLIC_APP_ENV;
+      else process.env.NEXT_PUBLIC_APP_ENV = prevPubEnv;
+      if (prevPin === undefined) delete process.env.STAFF_PORTAL_PIN;
+      else process.env.STAFF_PORTAL_PIN = prevPin;
+      if (prevDemo === undefined) delete process.env.ALLOW_DEMO_CHECKOUT;
+      else process.env.ALLOW_DEMO_CHECKOUT = prevDemo;
+      if (prevMhLoc === undefined) delete process.env.STRIPE_TERMINAL_LOCATION_MANHATTAN;
+      else process.env.STRIPE_TERMINAL_LOCATION_MANHATTAN = prevMhLoc;
+    }
+  });
+
   process.stdout.write(JSON.stringify(results));
 }
 
@@ -4903,8 +5047,65 @@ function runStaticChecks(invariants) {
           throw new Error(`${label} violates PITFALL-001 or PITFALL-011`);
         }
       }
-      if (!posPanel.includes('KHeadSpaNativeTerminal') || !posPanel.includes('card_tap_to_pay') || !posPanel.includes('card_terminal')) {
-        throw new Error('CalendarPosPanel.tsx must support both Wi-Fi reader (card_terminal) and mobile Tap to Pay (card_tap_to_pay + KHeadSpaNativeTerminal)');
+      const bridgeSrc = readText('src/lib/native-terminal-bridge.ts');
+      if (
+        !bridgeSrc.includes('KHeadSpaNativeTerminal') ||
+        !posPanel.includes('resolveActiveNativeTerminalBridge') ||
+        !posPanel.includes('card_tap_to_pay') ||
+        !posPanel.includes('card_terminal')
+      ) {
+        throw new Error('CalendarPosPanel.tsx & native-terminal-bridge.ts must support Wi-Fi reader (card_terminal) and mobile Tap to Pay (card_tap_to_pay + KHeadSpaNativeTerminal)');
+      }
+    }
+  );
+
+  // QA-78: Mobile Tap to Pay Capacitor Wrapper Isolation, Config, Entitlements & SSR Safety
+  check(
+    'QA-78',
+    'mobile-pos Capacitor 8 wrapper isolation (PITFALL-013), native entitlements/manifest templates, and CalendarPosPanel SSR-safe bridge',
+    () => {
+      const rootTsconfig = JSON.parse(readText('tsconfig.json'));
+      const rootEslint = readText('eslint.config.mjs');
+      if (!Array.isArray(rootTsconfig.exclude) || !rootTsconfig.exclude.includes('mobile-pos')) {
+        throw new Error('Root tsconfig.json must exclude mobile-pos (PITFALL-013)');
+      }
+      if (!rootEslint.includes('"mobile-pos/**"') && !rootEslint.includes("'mobile-pos/**'")) {
+        throw new Error('Root eslint.config.mjs must ignore mobile-pos/** (PITFALL-013)');
+      }
+
+      const mobilePkg = JSON.parse(readText('mobile-pos/package.json'));
+      if (!mobilePkg.dependencies?.['@capacitor/core'] || !mobilePkg.dependencies?.['@capacitor-community/stripe-terminal']) {
+        throw new Error('mobile-pos/package.json must depend on @capacitor/core and @capacitor-community/stripe-terminal');
+      }
+
+      const capCfg = readText('mobile-pos/capacitor.config.ts');
+      if (
+        !capCfg.includes('com.kheadspawellness.pos') ||
+        !capCfg.includes('kheadspa-giftcard-staging.web.app/admin') ||
+        !capCfg.includes('gift.kheadspawellness.com/admin') ||
+        !capCfg.includes('cleartext: false')
+      ) {
+        throw new Error('mobile-pos/capacitor.config.ts missing appId, HTTPS URLs, or cleartext: false');
+      }
+
+      const iosEntitlements = readText('mobile-pos/native-templates/ios/App.entitlements');
+      if (!iosEntitlements.includes('com.apple.developer.proximity-reader.payment.acceptance')) {
+        throw new Error('iOS App.entitlements missing Apple Tap to Pay proximity-reader entitlement');
+      }
+
+      const androidManifest = readText('mobile-pos/native-templates/android/AndroidManifest.permissions.xml');
+      if (!androidManifest.includes('android.permission.NFC') || !androidManifest.includes('ACCESS_FINE_LOCATION')) {
+        throw new Error('AndroidManifest.permissions.xml missing NFC or ACCESS_FINE_LOCATION permission');
+      }
+
+      const posPanel = readText('src/components/admin/CalendarPosPanel.tsx');
+      if (!posPanel.includes('getNativeTerminalServerSnapshot') || !posPanel.includes('pos-native-bridge-badge')) {
+        throw new Error('CalendarPosPanel.tsx must wire getNativeTerminalServerSnapshot and pos-native-bridge-badge');
+      }
+
+      const deployPrep = readText('scripts/prepare-firebase-deploy.mjs');
+      if (!deployPrep.includes('STRIPE_TERMINAL_LOCATION_MANHATTAN')) {
+        throw new Error('scripts/prepare-firebase-deploy.mjs must sync STRIPE_TERMINAL_LOCATION_* keys');
       }
     }
   );
@@ -4940,6 +5141,7 @@ async function main() {
       `export * from ${JSON.stringify(path.join(ROOT_DIR, 'src/lib/rbac.ts').replace(/\\/g, '/'))};`,
       `export * from ${JSON.stringify(path.join(ROOT_DIR, 'src/lib/crm-handlers.ts').replace(/\\/g, '/'))};`,
       `export * from ${JSON.stringify(path.join(ROOT_DIR, 'src/lib/pos-handlers.ts').replace(/\\/g, '/'))};`,
+      `export * from ${JSON.stringify(path.join(ROOT_DIR, 'src/lib/native-terminal-bridge.ts').replace(/\\/g, '/'))};`,
     ].join('\n');
 
     fs.writeFileSync(entryTs, entryContent, 'utf-8');

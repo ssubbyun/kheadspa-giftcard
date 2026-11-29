@@ -1,0 +1,27 @@
+{
+  "name": "kheadspa-mobile-pos",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "tsc --noEmit && node scripts/build-bridge.mjs",
+    "test": "node scripts/test-mobile-pos.mjs",
+    "cap:configure": "node scripts/configure-native-permissions.mjs",
+    "cap:add:ios": "npx cap add ios && node scripts/configure-native-permissions.mjs",
+    "cap:add:android": "npx cap add android && node scripts/configure-native-permissions.mjs",
+    "cap:sync:staging": "node scripts/cap-sync.mjs --target staging",
+    "cap:sync:prod": "node scripts/cap-sync.mjs --target production"
+  },
+  "dependencies": {
+    "@capacitor-community/stripe-terminal": "^8.4.0",
+    "@capacitor/core": "^8.6.3"
+  },
+  "devDependencies": {
+    "@capacitor/android": "^8.6.3",
+    "@capacitor/cli": "^8.6.3",
+    "@capacitor/ios": "^8.6.3",
+    "esbuild": "^0.28.2",
+    "typescript": "^5"
+  }
+}

@@ -30,5 +30,5 @@
     ".next/dev/types/**/*.ts",
     "**/*.mts"
   ],
-  "exclude": ["node_modules", "functions", "main-site", "voice-bridge"]
+  "exclude": ["node_modules", "functions", "main-site", "voice-bridge", "mobile-pos"]
 }

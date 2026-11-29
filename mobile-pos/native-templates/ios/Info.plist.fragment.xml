@@ -1,0 +1,7 @@
+<!-- Merge into ios/App/App/Info.plist inside root <dict> -->
+<key>NSLocationWhenInUseUsageDescription</key>
+<string>K-HeadSpa POS requires location access to connect Stripe Terminal readers and verify studio jurisdiction.</string>
+<key>NSBluetoothAlwaysUsageDescription</key>
+<string>K-HeadSpa POS uses Bluetooth to pair optional card readers.</string>
+<key>NSLocalNetworkUsageDescription</key>
+<string>K-HeadSpa POS connects to studio Wi-Fi Stripe Terminal readers on the local network.</string>

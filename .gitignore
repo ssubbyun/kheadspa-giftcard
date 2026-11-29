@@ -66,3 +66,12 @@ scripts/stitch_gen_res.json
 # voice-bridge (Cloud Run service)
 voice-bridge/node_modules/
 voice-bridge/dist/
+
+# mobile-pos (Capacitor iOS/Android Tap to Pay wrapper)
+mobile-pos/node_modules/
+mobile-pos/dist/
+mobile-pos/ios/App/Pods/
+mobile-pos/android/.gradle/
+mobile-pos/android/app/build/
+mobile-pos/.env*
+!mobile-pos/.env.example

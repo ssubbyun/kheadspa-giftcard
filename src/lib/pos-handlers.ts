@@ -953,6 +953,24 @@ export async function handleAdminCheckoutPosOrder(params: {
   }
 }
 
+const BRANCH_TERMINAL_LOCATION_ENV_KEYS: Record<BranchId, string> = {
+  manhattan: 'STRIPE_TERMINAL_LOCATION_MANHATTAN',
+  'fort-lee': 'STRIPE_TERMINAL_LOCATION_FORT_LEE',
+  norwood: 'STRIPE_TERMINAL_LOCATION_NORWOOD',
+};
+
+/**
+ * Resolve configured Stripe Terminal Location ID (`tml_...`) for a studio branch.
+ */
+export function resolveStripeTerminalLocationId(
+  branchId?: BranchId | null
+): string | undefined {
+  if (!branchId) return undefined;
+  const envKey = BRANCH_TERMINAL_LOCATION_ENV_KEYS[branchId];
+  const raw = envKey ? (process.env[envKey] || '').trim() : '';
+  return raw.startsWith('tml_') ? raw : undefined;
+}
+
 /**
  * Issue Stripe Terminal ConnectionToken for native mobile Tap to Pay / Bluetooth readers.
  */
@@ -980,11 +998,20 @@ export async function handleAdminTerminalConnectionToken(params: {
       };
     }
 
-    const stripeTerminalLocation =
-      typeof params.body.stripeTerminalLocationId === 'string' &&
-      params.body.stripeTerminalLocationId.trim()
+    const explicitLocation =
+      typeof params.body.stripeTerminalLocationId === 'string'
         ? params.body.stripeTerminalLocationId.trim()
-        : undefined;
+        : '';
+    if (explicitLocation && !explicitLocation.startsWith('tml_')) {
+      return {
+        status: 400,
+        body: { error: '유효하지 않은 Stripe Terminal Location ID 형식입니다. (tml_... 필요)' },
+      };
+    }
+
+    const effectiveBranch = requestedLoc || auth.context.assignedLocationId || null;
+    const stripeTerminalLocation =
+      explicitLocation || resolveStripeTerminalLocationId(effectiveBranch);
 
     const token = await createStripeTerminalConnectionToken({
       locationId: stripeTerminalLocation,
@@ -997,6 +1024,7 @@ export async function handleAdminTerminalConnectionToken(params: {
         ok: true,
         secret: token.secret,
         demoMode: token.demoMode,
+        ...(stripeTerminalLocation ? { stripeTerminalLocationId: stripeTerminalLocation } : {}),
       },
     };
   } catch (err: unknown) {
