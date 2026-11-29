@@ -3833,6 +3833,142 @@ async function runTests() {
     }
   });
 
+  // QA-81: Self-Service Wi-Fi Reader Registration & Removal (/api/admin/pos/terminal/readers POST/DELETE)
+  await test('QA-81', 'Self-service Wi-Fi reader register/delete enforces RBAC, location scope, pairing format, and prod demo lockout', async () => {
+    const prevEnv = process.env.APP_ENV;
+    const prevPubEnv = process.env.NEXT_PUBLIC_APP_ENV;
+    const prevPin = process.env.STAFF_PORTAL_PIN;
+    const prevDemo = process.env.ALLOW_DEMO_CHECKOUT;
+    process.env.APP_ENV = 'staging';
+    process.env.NEXT_PUBLIC_APP_ENV = 'staging';
+    process.env.STAFF_PORTAL_PIN = '9090';
+    process.env.ALLOW_DEMO_CHECKOUT = 'true';
+
+    mod.resetLocalPosStoreForTests();
+    mod.resetAdminPinRateLimitForTests();
+    mod.resetPinRateLimitForTests();
+
+    const makeHeaders = (map) => (name) => {
+      const lower = name.toLowerCase();
+      for (const [k, v] of Object.entries(map)) {
+        if (k.toLowerCase() === lower) return v;
+      }
+      return undefined;
+    };
+
+    try {
+      mod.setLocalStaffProfilesForTests([
+        {
+          id: 'desk-fl-81',
+          email: 'desk-fl81@kheadspawellness.com',
+          displayName: 'FL Desk',
+          globalRole: 'STAFF',
+          locationRole: 'FRONT_DESK',
+          franchiseId: 'kheadspa-corp',
+          ownedFranchiseIds: [],
+          assignedLocationId: 'fort-lee',
+          canReadClientPii: true,
+          maxDiscountPct: 15,
+          pinHash: mod.hashStaffPin('2002', 'salt-fl-81'),
+          isActive: true,
+        },
+        {
+          id: 'tech-mh-81',
+          email: 'tech-mh81@kheadspawellness.com',
+          displayName: 'MH Tech',
+          globalRole: 'STAFF',
+          locationRole: 'TECHNICIAN',
+          franchiseId: 'kheadspa-corp',
+          ownedFranchiseIds: [],
+          assignedLocationId: 'manhattan',
+          canReadClientPii: false,
+          maxDiscountPct: 0,
+          pinHash: mod.hashStaffPin('3003', 'salt-tmh-81'),
+          isActive: true,
+        },
+      ]);
+
+      const mgrHeaders = makeHeaders({
+        'x-staff-pin': '9090',
+        'x-admin-email': 'kheadspawellness@gmail.com',
+        'x-forwarded-for': '10.10.81.1',
+      });
+
+      // 1. Unauth -> 401
+      const unauth = await mod.handleAdminRegisterTerminalReader({
+        getHeader: makeHeaders({ 'x-forwarded-for': '10.10.81.2' }),
+        body: { locationId: 'manhattan', registrationCode: 'apple-banana-cherry' },
+      });
+      assert.strictEqual(unauth.status, 401);
+
+      // 2. TECHNICIAN -> 403 FORBIDDEN_TAB
+      const techBlocked = await mod.handleAdminRegisterTerminalReader({
+        getHeader: makeHeaders({ 'x-staff-pin': '3003', 'x-forwarded-for': '10.10.81.3' }),
+        body: { locationId: 'manhattan', registrationCode: 'apple-banana-cherry' },
+      });
+      assert.strictEqual(techBlocked.status, 403);
+      assert.strictEqual(techBlocked.body.code, 'FORBIDDEN_TAB');
+
+      // 3. Cross-location FRONT_DESK -> 403 FORBIDDEN_LOCATION
+      const crossLocBlocked = await mod.handleAdminRegisterTerminalReader({
+        getHeader: makeHeaders({ 'x-staff-pin': '2002', 'x-forwarded-for': '10.10.81.4' }),
+        body: { locationId: 'manhattan', registrationCode: 'apple-banana-cherry' },
+      });
+      assert.strictEqual(crossLocBlocked.status, 403);
+      assert.strictEqual(crossLocBlocked.body.code, 'FORBIDDEN_LOCATION');
+
+      // 4. Missing or invalid pairing code -> 400
+      const emptyCode = await mod.handleAdminRegisterTerminalReader({
+        getHeader: mgrHeaders,
+        body: { locationId: 'manhattan', registrationCode: '' },
+      });
+      assert.strictEqual(emptyCode.status, 400);
+
+      // 5. Valid staging registration -> 201 + tmr_sim_ reader + delete -> 200
+      const registered = await mod.handleAdminRegisterTerminalReader({
+        getHeader: mgrHeaders,
+        body: {
+          locationId: 'manhattan',
+          registrationCode: 'red-blue-green',
+          label: 'Manhattan Front S700',
+        },
+      });
+      assert.strictEqual(registered.status, 201);
+      assert.ok(String(registered.body.reader.id).startsWith('tmr_sim_manhattan_'));
+      assert.strictEqual(registered.body.reader.label, 'Manhattan Front S700');
+
+      const deleted = await mod.handleAdminDeleteTerminalReader({
+        getHeader: mgrHeaders,
+        readerId: registered.body.reader.id,
+        locationId: 'manhattan',
+      });
+      assert.strictEqual(deleted.status, 200);
+      assert.strictEqual(deleted.body.deleted, true);
+
+      // 6. Production without real Stripe key -> 400
+      process.env.APP_ENV = 'production';
+      process.env.NEXT_PUBLIC_APP_ENV = 'production';
+      const prodBlocked = await mod.handleAdminRegisterTerminalReader({
+        getHeader: mgrHeaders,
+        body: { locationId: 'manhattan', registrationCode: 'red-blue-green' },
+      });
+      assert.strictEqual(prodBlocked.status, 400);
+    } finally {
+      mod.resetLocalStaffProfilesForTests();
+      mod.resetLocalPosStoreForTests();
+      mod.resetAdminPinRateLimitForTests();
+      mod.resetPinRateLimitForTests();
+      if (prevEnv === undefined) delete process.env.APP_ENV;
+      else process.env.APP_ENV = prevEnv;
+      if (prevPubEnv === undefined) delete process.env.NEXT_PUBLIC_APP_ENV;
+      else process.env.NEXT_PUBLIC_APP_ENV = prevPubEnv;
+      if (prevPin === undefined) delete process.env.STAFF_PORTAL_PIN;
+      else process.env.STAFF_PORTAL_PIN = prevPin;
+      if (prevDemo === undefined) delete process.env.ALLOW_DEMO_CHECKOUT;
+      else process.env.ALLOW_DEMO_CHECKOUT = prevDemo;
+    }
+  });
+
   process.stdout.write(JSON.stringify(results));
 }
 
@@ -5447,6 +5583,24 @@ function runStaticChecks(invariants) {
         !posPanel.includes('pos-cancel-reader-btn')
       ) {
         throw new Error('CalendarPosPanel.tsx must render external POS recording & Wi-Fi reader waiting/cancel banner');
+      }
+
+      // Self-service Wi-Fi Reader Registration route parity & UI modal checks
+      const readersRouteSrc = readText('src/app/api/admin/pos/terminal/readers/route.ts');
+      if (
+        !readersRouteSrc.includes('export async function POST') ||
+        !readersRouteSrc.includes('export async function DELETE') ||
+        !fnSrc.includes('handleAdminRegisterTerminalReader') ||
+        !fnSrc.includes('handleAdminDeleteTerminalReader')
+      ) {
+        throw new Error('Next.js & Functions must both expose POST/DELETE /api/admin/pos/terminal/readers');
+      }
+      if (
+        !posPanel.includes('pos-open-register-reader-btn') ||
+        !posPanel.includes('pos-register-reader-modal') ||
+        !posPanel.includes('pos-register-reader-submit')
+      ) {
+        throw new Error('CalendarPosPanel.tsx must render self-service Wi-Fi reader registration modal');
       }
     }
   );

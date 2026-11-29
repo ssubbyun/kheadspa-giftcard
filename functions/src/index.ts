@@ -60,9 +60,11 @@ import {
   handleAdminCheckoutPosOrder,
   handleAdminCreatePosOrder,
   handleAdminCreateTerminalPaymentIntent,
+  handleAdminDeleteTerminalReader,
   handleAdminGetTerminalPaymentIntentStatus,
   handleAdminListPosOrders,
   handleAdminListTerminalReaders,
+  handleAdminRegisterTerminalReader,
   handleAdminTerminalConnectionToken,
 } from '../../src/lib/pos-handlers';
 import { AdminTabId } from '../../src/types/admin';
@@ -867,6 +869,35 @@ export const api = onRequest({ region: 'us-central1', invoker: 'public' }, async
     const result = await handleAdminListTerminalReaders({
       getHeader: (name) => getHeaderString(req.headers[name.toLowerCase()]) || undefined,
       locationId: typeof req.query.locationId === 'string' ? req.query.locationId : null,
+    });
+    if (result.retryAfterSec) res.set('Retry-After', String(result.retryAfterSec));
+    res.status(result.status).json(result.body);
+    return;
+  }
+
+  if (route === '/api/admin/pos/terminal/readers' && method === 'POST') {
+    const body = (parseJsonBody(req.body) || {}) as Record<string, unknown>;
+    const result = await handleAdminRegisterTerminalReader({
+      getHeader: (name) => getHeaderString(req.headers[name.toLowerCase()]) || undefined,
+      body,
+    });
+    if (result.retryAfterSec) res.set('Retry-After', String(result.retryAfterSec));
+    res.status(result.status).json(result.body);
+    return;
+  }
+
+  if (route === '/api/admin/pos/terminal/readers' && method === 'DELETE') {
+    const body = (parseJsonBody(req.body) || {}) as Record<string, unknown>;
+    const readerId =
+      (typeof req.query.readerId === 'string' ? req.query.readerId : undefined) ||
+      (typeof body.readerId === 'string' ? body.readerId : undefined);
+    const locationId =
+      (typeof req.query.locationId === 'string' ? req.query.locationId : undefined) ||
+      (typeof body.locationId === 'string' ? body.locationId : undefined);
+    const result = await handleAdminDeleteTerminalReader({
+      getHeader: (name) => getHeaderString(req.headers[name.toLowerCase()]) || undefined,
+      readerId,
+      locationId,
     });
     if (result.retryAfterSec) res.set('Retry-After', String(result.retryAfterSec));
     res.status(result.status).json(result.body);

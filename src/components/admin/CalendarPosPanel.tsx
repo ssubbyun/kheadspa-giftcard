@@ -13,7 +13,9 @@ import {
   RefreshCw,
   ShoppingBag,
   Smartphone,
+  Trash2,
   Wifi,
+  X,
 } from 'lucide-react';
 import { getErrorMessage, type AppEnv } from '@/lib/barcode';
 import { BOOKING_SERVICES, formatCentsUsd } from '@/lib/booking-catalog';
@@ -129,6 +131,15 @@ export default function CalendarPosPanel({
   const [externalDollarsInput, setExternalDollarsInput] = useState('');
   const [externalNoteInput, setExternalNoteInput] = useState('');
   const [pendingReaderCharge, setPendingReaderCharge] = useState<PendingReaderCharge | null>(null);
+  const [readerModalOpen, setReaderModalOpen] = useState(false);
+  const [regLocationId, setRegLocationId] = useState<BranchId>(
+    currentOperator.assignedLocationId || locations[0]?.id || 'manhattan'
+  );
+  const [regPairingCode, setRegPairingCode] = useState('');
+  const [regLabel, setRegLabel] = useState('');
+  const [regBusy, setRegBusy] = useState(false);
+  const [regError, setRegError] = useState('');
+  const [regSuccess, setRegSuccess] = useState('');
   const [posLoading, setPosLoading] = useState(false);
   const [posBusy, setPosBusy] = useState(false);
   const [posError, setPosError] = useState('');
@@ -686,6 +697,98 @@ export default function CalendarPosPanel({
     setPosError('');
   };
 
+  const handleOpenRegisterReaderModal = () => {
+    setRegLocationId(posLocationId);
+    setRegError('');
+    setRegSuccess('');
+    setReaderModalOpen(true);
+  };
+
+  const handleRegisterReaderSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanCode = regPairingCode.trim();
+    if (!cleanCode) {
+      setRegError(
+        lang === 'ko'
+          ? '단말기 화면의 페어링 코드를 입력해 주세요.'
+          : 'Enter the 3-word pairing code from the reader screen.'
+      );
+      return;
+    }
+    setRegBusy(true);
+    setRegError('');
+    setRegSuccess('');
+    try {
+      const res = await fetch('/api/admin/pos/terminal/readers', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...authHeaders,
+        },
+        body: JSON.stringify({
+          locationId: regLocationId,
+          registrationCode: cleanCode,
+          ...(regLabel.trim() ? { label: regLabel.trim() } : {}),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(
+          typeof data.error === 'string' ? data.error : 'Failed to register Wi-Fi reader.'
+        );
+      }
+      const added = data.reader as PosTerminalReaderSummary | undefined;
+      if (added?.id) {
+        setReaders((prev) => [added, ...prev.filter((r) => r.id !== added.id)]);
+        setSelectedReaderId(added.id);
+      }
+      setRegPairingCode('');
+      setRegLabel('');
+      setRegSuccess(
+        lang === 'ko'
+          ? `단말기(${added?.label || cleanCode})가 Stripe에 등록되었습니다!`
+          : `Reader (${added?.label || cleanCode}) registered!`
+      );
+      setReloadTick((t) => t + 1);
+    } catch (err: unknown) {
+      setRegError(getErrorMessage(err, 'Failed to register reader'));
+    } finally {
+      setRegBusy(false);
+    }
+  };
+
+  const handleDeleteReader = async (readerId: string) => {
+    setRegBusy(true);
+    setRegError('');
+    setRegSuccess('');
+    try {
+      const qs = new URLSearchParams({
+        readerId,
+        locationId: posLocationId,
+      });
+      const res = await fetch(`/api/admin/pos/terminal/readers?${qs.toString()}`, {
+        method: 'DELETE',
+        headers: authHeaders,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(
+          typeof data.error === 'string' ? data.error : 'Failed to delete Wi-Fi reader.'
+        );
+      }
+      setReaders((prev) => prev.filter((r) => r.id !== readerId));
+      setSelectedReaderId((prev) => (prev === readerId ? '' : prev));
+      setRegSuccess(
+        lang === 'ko' ? '단말기 등록이 해제되었습니다.' : 'Reader unregistered.'
+      );
+      setReloadTick((t) => t + 1);
+    } catch (err: unknown) {
+      setRegError(getErrorMessage(err, 'Failed to delete reader'));
+    } finally {
+      setRegBusy(false);
+    }
+  };
+
   const handleCompleteSplitCheckout = async () => {
     if (!activeOrder) return;
     setPosBusy(true);
@@ -788,6 +891,15 @@ export default function CalendarPosPanel({
                 <span>{nativeSnapshot.label}</span>
               </span>
             )}
+            <button
+              type="button"
+              data-testid="pos-open-register-reader-btn"
+              onClick={handleOpenRegisterReaderModal}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#061910] hover:bg-[#1b2e24] text-white font-semibold cursor-pointer"
+            >
+              <Plus className="w-3 h-3 text-[#ffdea5]" />
+              <span>{lang === 'ko' ? 'Wi-Fi 단말기 등록' : 'Register Reader'}</span>
+            </button>
           </div>
         )}
       </div>
@@ -1189,6 +1301,15 @@ export default function CalendarPosPanel({
                         <Wifi className="w-3 h-3 text-[#ffdea5]" />
                         <span>{lang === 'ko' ? 'Wi-Fi 단말기 청구' : 'Charge Reader'}</span>
                       </button>
+                      <button
+                        type="button"
+                        disabled={posBusy}
+                        onClick={handleOpenRegisterReaderModal}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-[#d6c9bf] bg-[#fffaf6] text-[#061910] font-semibold cursor-pointer"
+                      >
+                        <Plus className="w-3 h-3 text-[#775a19]" />
+                        <span>{lang === 'ko' ? '새 단말기 등록' : 'Pair Reader'}</span>
+                      </button>
                       {tapToPayEnabled && (
                         <button
                           type="button"
@@ -1471,6 +1592,166 @@ export default function CalendarPosPanel({
               </div>
             </div>
           </div>
+
+          {readerModalOpen && (
+            <div
+              data-testid="pos-register-reader-modal"
+              className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4"
+            >
+              <div className="bg-white rounded-3xl border border-[#ece0d8] max-w-md w-full p-5 sm:p-6 shadow-xl space-y-4">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <h3 className="text-base font-bold text-[#061910]">
+                      {lang === 'ko'
+                        ? 'Stripe Wi-Fi 카드 단말기 등록'
+                        : 'Register Stripe Wi-Fi Reader'}
+                    </h3>
+                    <p className="text-[11px] text-[#5c6560] mt-0.5">
+                      {lang === 'ko'
+                        ? '단말기 화면 왼쪽 끝 스와이프 → Settings → Generate pairing code로 3단어 코드를 확인하세요.'
+                        : 'On the S700/WisePOS E reader, swipe left → Settings → Generate pairing code.'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setReaderModalOpen(false)}
+                    className="p-1.5 rounded-full hover:bg-[#fef1e9] text-[#5c6560] cursor-pointer"
+                    aria-label="Close"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                {regError && (
+                  <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800">
+                    {regError}
+                  </div>
+                )}
+                {regSuccess && (
+                  <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900">
+                    {regSuccess}
+                  </div>
+                )}
+
+                <form onSubmit={handleRegisterReaderSubmit} className="space-y-3 text-xs">
+                  <div>
+                    <label className="block font-semibold text-[#061910] mb-1">
+                      {lang === 'ko' ? '설치 지점' : 'Studio Location'}
+                    </label>
+                    <select
+                      data-testid="pos-register-reader-location"
+                      value={regLocationId}
+                      onChange={(e) => setRegLocationId(e.target.value as BranchId)}
+                      className="w-full px-3 py-2 rounded-xl border border-[#d6c9bf] bg-white"
+                    >
+                      {locations.map((loc) => (
+                        <option key={loc.id} value={loc.id}>
+                          {lang === 'ko' ? loc.nameKo : loc.nameEn}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block font-semibold text-[#061910] mb-1">
+                      {lang === 'ko' ? '페어링 코드 (Pairing Code)' : 'Pairing Code'}
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      data-testid="pos-register-reader-code"
+                      value={regPairingCode}
+                      onChange={(e) => setRegPairingCode(e.target.value)}
+                      placeholder="apple-banana-cherry"
+                      className="w-full px-3 py-2 rounded-xl border border-[#d6c9bf] font-mono"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block font-semibold text-[#061910] mb-1">
+                      {lang === 'ko' ? '단말기 별칭 (선택)' : 'Reader Label (Optional)'}
+                    </label>
+                    <input
+                      type="text"
+                      data-testid="pos-register-reader-label"
+                      value={regLabel}
+                      onChange={(e) => setRegLabel(e.target.value)}
+                      placeholder={
+                        lang === 'ko' ? '예: Manhattan Counter S700' : 'e.g. Manhattan Counter S700'
+                      }
+                      className="w-full px-3 py-2 rounded-xl border border-[#d6c9bf]"
+                    />
+                  </div>
+
+                  <button
+                    type="submit"
+                    data-testid="pos-register-reader-submit"
+                    disabled={regBusy}
+                    className="w-full py-2.5 rounded-xl bg-[#061910] hover:bg-[#1b2e24] text-white font-bold cursor-pointer disabled:opacity-40"
+                  >
+                    {regBusy
+                      ? lang === 'ko'
+                        ? '등록 처리 중...'
+                        : 'Registering...'
+                      : lang === 'ko'
+                        ? '단말기 등록하기'
+                        : 'Register Reader'}
+                  </button>
+                </form>
+
+                <div className="pt-3 border-t border-[#ece0d8] space-y-2">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-bold text-[#061910]">
+                      {lang === 'ko'
+                        ? `현재 지점 단말기 (${readers.length}대)`
+                        : `Registered Readers (${readers.length})`}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setReloadTick((t) => t + 1)}
+                      className="inline-flex items-center gap-1 text-[11px] text-[#775a19] underline cursor-pointer"
+                    >
+                      <RefreshCw className="w-3 h-3" />
+                      <span>{lang === 'ko' ? '새로고침' : 'Refresh'}</span>
+                    </button>
+                  </div>
+                  {readers.length === 0 ? (
+                    <p className="text-[11px] text-[#7a827d]">
+                      {lang === 'ko'
+                        ? '아직 등록된 단말기가 없습니다.'
+                        : 'No Wi-Fi readers registered yet.'}
+                    </p>
+                  ) : (
+                    <div className="space-y-1.5 max-h-40 overflow-y-auto">
+                      {readers.map((r) => (
+                        <div
+                          key={r.id}
+                          className="flex items-center justify-between gap-2 p-2 rounded-xl bg-[#fffaf6] border border-[#ece0d8] text-[11px]"
+                        >
+                          <div className="min-w-0">
+                            <div className="font-bold text-[#061910] truncate">{r.label}</div>
+                            <div className="text-[10px] text-[#5c6560] font-mono truncate">
+                              {r.id} · {r.status}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            data-testid={`pos-delete-reader-btn-${r.id}`}
+                            disabled={regBusy}
+                            onClick={() => handleDeleteReader(r.id)}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-rose-200 bg-white text-rose-700 hover:bg-rose-50 cursor-pointer shrink-0"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                            <span>{lang === 'ko' ? '해제' : 'Remove'}</span>
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       )}
     </div>

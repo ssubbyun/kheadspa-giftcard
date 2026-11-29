@@ -26,10 +26,12 @@ import {
   cancelPosCardPaymentIntent,
   createPosCardPaymentIntent,
   createStripeTerminalConnectionToken,
+  deleteStripeTerminalReader,
   getPosCardPaymentIntentStatus,
   hasRealStripeSecretKey,
   isDemoCheckoutAllowed,
   listStripeTerminalReaders,
+  registerStripeTerminalReader,
   verifySucceededPosCardPaymentIntent,
 } from '@/lib/stripe';
 import type {
@@ -1119,6 +1121,152 @@ export async function handleAdminListTerminalReaders(params: {
       status: 400,
       body: {
         error: getErrorMessage(err, 'Stripe Terminal 단말기 목록 조회에 실패했습니다.'),
+      },
+    };
+  }
+}
+
+/**
+ * Register a physical Stripe Terminal Wi-Fi reader (S700 / WisePOS E) directly from /admin.
+ */
+export async function handleAdminRegisterTerminalReader(params: {
+  getHeader: (name: string) => string | undefined;
+  body: Record<string, unknown>;
+}): Promise<AdminHandlerResult> {
+  try {
+    const rawLoc = params.body.locationId ?? params.body.branchId;
+    if (rawLoc !== undefined && rawLoc !== null && String(rawLoc).trim() && !isValidBranchId(rawLoc)) {
+      return { status: 400, body: { error: `유효하지 않은 지점 ID(${String(rawLoc)})입니다.` } };
+    }
+    const requestedLoc = isValidBranchId(rawLoc) ? rawLoc : null;
+
+    const auth = await verifyStaffPinHeadersWithRbac({
+      getHeader: params.getHeader,
+      requiredTab: 'gift-cards',
+      requiredLocationId: requestedLoc,
+      requireWriteAccess: true,
+    });
+    if (!auth.authorized || !auth.context) {
+      return {
+        status: auth.status || 401,
+        retryAfterSec: auth.retryAfterSec,
+        body: {
+          error: auth.error || 'Terminal 단말기 등록 권한이 없습니다.',
+          ...(auth.code ? { code: auth.code } : {}),
+        },
+      };
+    }
+
+    const ctx = auth.context;
+    const targetBranch: BranchId = requestedLoc || ctx.assignedLocationId || 'manhattan';
+    if (!assertLocationScope(ctx, targetBranch, ctx.franchiseId)) {
+      return {
+        status: 403,
+        body: {
+          error: `'${targetBranch}' 지점 단말기를 등록할 권한이 없습니다.`,
+          code: 'FORBIDDEN_LOCATION',
+        },
+      };
+    }
+
+    const registrationCode =
+      typeof params.body.registrationCode === 'string'
+        ? params.body.registrationCode.trim()
+        : '';
+    if (!registrationCode) {
+      return {
+        status: 400,
+        body: { error: '단말기 화면의 페어링 코드(registrationCode)를 입력해 주세요.' },
+      };
+    }
+
+    const explicitLocation =
+      typeof params.body.stripeTerminalLocationId === 'string'
+        ? params.body.stripeTerminalLocationId.trim()
+        : '';
+    if (explicitLocation && !explicitLocation.startsWith('tml_')) {
+      return {
+        status: 400,
+        body: { error: '유효하지 않은 Stripe Terminal Location ID 형식입니다. (tml_... 필요)' },
+      };
+    }
+
+    const label = typeof params.body.label === 'string' ? params.body.label.trim() : undefined;
+    const registered = await registerStripeTerminalReader({
+      branchId: targetBranch,
+      registrationCode,
+      label,
+      stripeTerminalLocationId:
+        explicitLocation || resolveStripeTerminalLocationId(targetBranch),
+    });
+
+    return {
+      status: 201,
+      body: {
+        ok: true,
+        ...registered,
+      },
+    };
+  } catch (err: unknown) {
+    return {
+      status: 400,
+      body: {
+        error: getErrorMessage(err, 'Stripe Terminal 단말기 등록에 실패했습니다.'),
+      },
+    };
+  }
+}
+
+/**
+ * Unregister/delete a Stripe Terminal Wi-Fi reader from /admin.
+ */
+export async function handleAdminDeleteTerminalReader(params: {
+  getHeader: (name: string) => string | undefined;
+  readerId?: string | null;
+  locationId?: string | null;
+}): Promise<AdminHandlerResult> {
+  try {
+    const rawLoc = (params.locationId || '').trim();
+    if (rawLoc && rawLoc !== 'all' && !isValidBranchId(rawLoc)) {
+      return { status: 400, body: { error: `유효하지 않은 지점 ID(${rawLoc})입니다.` } };
+    }
+    const requestedLoc = rawLoc && rawLoc !== 'all' ? (rawLoc as BranchId) : null;
+
+    const auth = await verifyStaffPinHeadersWithRbac({
+      getHeader: params.getHeader,
+      requiredTab: 'gift-cards',
+      requiredLocationId: requestedLoc,
+      requireWriteAccess: true,
+    });
+    if (!auth.authorized || !auth.context) {
+      return {
+        status: auth.status || 401,
+        retryAfterSec: auth.retryAfterSec,
+        body: {
+          error: auth.error || 'Terminal 단말기 삭제 권한이 없습니다.',
+          ...(auth.code ? { code: auth.code } : {}),
+        },
+      };
+    }
+
+    const readerId = (params.readerId || '').trim();
+    if (!readerId) {
+      return { status: 400, body: { error: '삭제할 readerId가 필요합니다.' } };
+    }
+
+    const deleted = await deleteStripeTerminalReader(readerId);
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        ...deleted,
+      },
+    };
+  } catch (err: unknown) {
+    return {
+      status: 400,
+      body: {
+        error: getErrorMessage(err, 'Stripe Terminal 단말기 삭제에 실패했습니다.'),
       },
     };
   }

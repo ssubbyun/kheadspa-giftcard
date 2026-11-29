@@ -774,3 +774,185 @@ export async function cancelPosCardPaymentIntent(params: {
     demoMode: false,
   };
 }
+
+const BRANCH_TERMINAL_ADDRESSES: Record<
+  BranchId,
+  {
+    displayName: string;
+    address: {
+      line1: string;
+      line2?: string;
+      city: string;
+      state: string;
+      postal_code: string;
+      country: 'US';
+    };
+  }
+> = {
+  manhattan: {
+    displayName: 'K-headspa & wellness - Manhattan',
+    address: {
+      line1: '94 Gansevoort St',
+      line2: 'Suite 16 & 25',
+      city: 'New York',
+      state: 'NY',
+      postal_code: '10014',
+      country: 'US',
+    },
+  },
+  'fort-lee': {
+    displayName: 'K-headspa & wellness - Fort Lee',
+    address: {
+      line1: '2175 Lemoine Ave',
+      line2: '#103',
+      city: 'Fort Lee',
+      state: 'NJ',
+      postal_code: '07024',
+      country: 'US',
+    },
+  },
+  norwood: {
+    displayName: 'K-headspa & wellness - Norwood',
+    address: {
+      line1: '521 Livingston St',
+      line2: '#14',
+      city: 'Norwood',
+      state: 'NJ',
+      postal_code: '07648',
+      country: 'US',
+    },
+  },
+};
+
+async function ensureStripeTerminalLocationForBranch(
+  stripeClient: Stripe,
+  branchId: BranchId,
+  explicitLocationId?: string
+): Promise<string> {
+  const cleanExplicit = (explicitLocationId || '').trim();
+  if (cleanExplicit.startsWith('tml_')) {
+    return cleanExplicit;
+  }
+
+  const branchSpec = BRANCH_TERMINAL_ADDRESSES[branchId];
+  const existingList = await stripeClient.terminal.locations.list({ limit: 50 });
+  const matched = existingList.data.find(
+    (loc) =>
+      loc.metadata?.branchId === branchId ||
+      loc.display_name.toLowerCase() === branchSpec.displayName.toLowerCase()
+  );
+  if (matched?.id) {
+    return matched.id;
+  }
+
+  const created = await stripeClient.terminal.locations.create({
+    display_name: branchSpec.displayName,
+    address: branchSpec.address,
+    metadata: { branchId },
+  });
+  return created.id;
+}
+
+/**
+ * Register a new Stripe Terminal Wi-Fi reader (S700 / WisePOS E) via 3-word pairing code.
+ */
+export async function registerStripeTerminalReader(params: {
+  branchId: BranchId;
+  registrationCode: string;
+  label?: string;
+  stripeTerminalLocationId?: string;
+}): Promise<{
+  reader: PosTerminalReaderSummary;
+  stripeTerminalLocationId: string;
+  demoMode: boolean;
+}> {
+  const cleanCode = (params.registrationCode || '').trim();
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{2,63}$/.test(cleanCode)) {
+    throw new Error(
+      '단말기 화면의 페어링 코드 형식이 올바르지 않습니다. (예: apple-banana-cherry)'
+    );
+  }
+
+  const branchSpec = BRANCH_TERMINAL_ADDRESSES[params.branchId];
+  const cleanLabel =
+    (params.label || '').trim().slice(0, 60) ||
+    `${branchSpec.displayName.split(' - ')[1] || params.branchId.toUpperCase()} Wi-Fi Reader`;
+
+  if (!hasRealStripeSecretKey()) {
+    if (!isDemoCheckoutAllowed()) {
+      throw new Error(
+        '프로덕션 환경에서 단말기를 등록하려면 실제 Stripe API 키(sk_live_)가 필요합니다.'
+      );
+    }
+    const simLocId = `tml_sim_${params.branchId}`;
+    const simReader: PosTerminalReaderSummary = {
+      id: `tmr_sim_${params.branchId}_reg_${crypto.randomBytes(4).toString('hex')}`,
+      label: cleanLabel,
+      deviceType: 'stripe_s700',
+      status: 'online',
+      locationId: params.branchId,
+      simulated: true,
+    };
+    return {
+      reader: simReader,
+      stripeTerminalLocationId: simLocId,
+      demoMode: true,
+    };
+  }
+
+  const stripeClient = requireStripe();
+  const locationId = await ensureStripeTerminalLocationForBranch(
+    stripeClient,
+    params.branchId,
+    params.stripeTerminalLocationId
+  );
+
+  const created = await stripeClient.terminal.readers.create({
+    registration_code: cleanCode,
+    location: locationId,
+    label: cleanLabel,
+    metadata: { branchId: params.branchId },
+  });
+
+  return {
+    reader: {
+      id: created.id,
+      label: created.label || cleanLabel,
+      deviceType: created.device_type || 'unknown',
+      status: created.status === 'online' ? 'online' : 'offline',
+      locationId: params.branchId,
+      simulated: false,
+    },
+    stripeTerminalLocationId: locationId,
+    demoMode: false,
+  };
+}
+
+/**
+ * Unregister / delete a Stripe Terminal Wi-Fi reader from the Stripe Dashboard.
+ */
+export async function deleteStripeTerminalReader(readerId: string): Promise<{
+  id: string;
+  deleted: boolean;
+  demoMode: boolean;
+}> {
+  const cleanId = (readerId || '').trim();
+  if (!cleanId.startsWith('tmr_')) {
+    throw new Error('유효하지 않은 단말기 ID(tmr_...)입니다.');
+  }
+
+  if (cleanId.startsWith('tmr_sim_')) {
+    if (!isDemoCheckoutAllowed()) {
+      throw new Error('프로덕션 환경에서는 시뮬레이터 단말기를 삭제할 수 없습니다.');
+    }
+    return { id: cleanId, deleted: true, demoMode: true };
+  }
+
+  const stripeClient = requireStripe();
+  const res = await stripeClient.terminal.readers.del(cleanId);
+  return {
+    id: res.id,
+    deleted: Boolean(res.deleted),
+    demoMode: false,
+  };
+}
