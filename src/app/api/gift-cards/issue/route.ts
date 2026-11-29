@@ -1,13 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { calculatePromotionDiscount, issueGiftCard } from '@/lib/storage';
 import { verifySucceededPaymentIntent } from '@/lib/stripe';
-import { dispatchGiftCardNotifications } from '@/lib/notifications';
+import { getErrorMessage, isValidDollarCents, isValidEmail } from '@/lib/barcode';
 import {
-  getErrorMessage,
-  isValidDollarCents,
-  isValidEmail,
-  normalizeUsPhone,
-} from '@/lib/barcode';
+  fulfillVerifiedGiftCardFromClient,
+  resolveExpectedChargeForClientIssue,
+} from '@/lib/gift-card-fulfillment';
 
 const NO_STORE_HEADERS = { 'Cache-Control': 'no-store, no-cache, must-revalidate' };
 
@@ -61,65 +58,42 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 1. 서버 사이드 예상 결제 금액 산출
-    const calc = calculatePromotionDiscount(amount);
+    // 1. 서버 사이드 예상 결제 금액 산출 (사전 초안 존재 시 초안 금액 우선 사용)
+    const { expectedChargeDollars, promotionId } = await resolveExpectedChargeForClientIssue(
+      String(stripePaymentIntentId),
+      amount
+    );
 
     // 2. Stripe API 직접 조회하여 실제 결제 승인(succeeded) 여부 및 결제 금액 일치 검증
     await verifySucceededPaymentIntent({
       paymentIntentId: stripePaymentIntentId,
-      expectedChargeDollars: calc.chargeAmount,
-      expectedFaceValue: calc.faceValue,
+      expectedChargeDollars,
+      expectedFaceValue: amount,
     });
 
-    // 3. PaymentIntent 재사용(중복 발급) 검사와 함께 기프트 카드 발급
-    const giftCard = await issueGiftCard({
-      faceValue: calc.faceValue,
-      paidAmount: calc.chargeAmount,
+    // 3. Webhook과 공유하는 원자적 멱등 발급 + 알림 발송
+    const result = await fulfillVerifiedGiftCardFromClient({
+      faceValue: amount,
+      paidAmount: expectedChargeDollars,
+      promotionId,
       designId,
       buyerName: String(buyerName).trim(),
       buyerEmail: String(buyerEmail).trim(),
-      buyerPhone: normalizeUsPhone(buyerPhone),
-      recipientType: recipientType || 'self',
+      buyerPhone: typeof buyerPhone === 'string' ? buyerPhone : undefined,
+      recipientType: recipientType === 'gift' ? 'gift' : 'self',
       recipientName: recipientName ? String(recipientName).trim() : undefined,
       recipientEmail: recipientEmail ? String(recipientEmail).trim() : undefined,
-      recipientPhone: normalizeUsPhone(recipientPhone),
-      message,
-      scheduledDeliveryDate,
-      stripePaymentIntentId,
+      recipientPhone: typeof recipientPhone === 'string' ? recipientPhone : undefined,
+      message: typeof message === 'string' ? message : undefined,
+      scheduledDeliveryDate:
+        typeof scheduledDeliveryDate === 'string' ? scheduledDeliveryDate : undefined,
+      stripePaymentIntentId: String(stripePaymentIntentId),
     });
 
-    // 4. 이메일 + SMS 발송 시도 (키 미설정 또는 실패해도 발급 자체는 정상 완료)
-    let delivery: Awaited<ReturnType<typeof dispatchGiftCardNotifications>> | null = null;
-    try {
-      delivery = await dispatchGiftCardNotifications(giftCard);
-    } catch (dispatchErr) {
-      console.error('Non-fatal notification dispatch error:', dispatchErr);
-    }
-
-    return NextResponse.json(
-      {
-        success: true,
-        giftCard: {
-          code: giftCard.code,
-          initialBalance: giftCard.initialBalance,
-          currentBalance: giftCard.currentBalance,
-          paidAmount: giftCard.paidAmount,
-          currency: giftCard.currency,
-          status: giftCard.status,
-          designId: giftCard.designId || 'signature-gold',
-          recipientName: giftCard.recipientName,
-          qrCodeDataUrl: giftCard.qrCodeDataUrl,
-          barcodeDataUrl: giftCard.barcodeDataUrl,
-          scheduledDeliveryDate: giftCard.scheduledDeliveryDate,
-          deliveryStatus: delivery?.deliveryStatus || giftCard.deliveryStatus,
-          createdAt: giftCard.createdAt,
-          expiresAt: null,
-        },
-        delivery,
-        message: '기프트 카드가 성공적으로 발급되었습니다. (유효기간: 무제한)',
-      },
-      { headers: NO_STORE_HEADERS }
-    );
+    return NextResponse.json(result.body, {
+      status: result.status,
+      headers: NO_STORE_HEADERS,
+    });
   } catch (error: unknown) {
     console.error('Error issuing gift card:', error);
     return NextResponse.json(

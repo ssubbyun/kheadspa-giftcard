@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useSyncExternalStore } from 'react';
+import React, { useEffect, useState, useSyncExternalStore } from 'react';
 import {
   CreditCard,
   Gift,
@@ -18,10 +18,12 @@ import {
   Receipt,
   CheckCircle2,
   FlaskConical,
+  LogOut,
 } from 'lucide-react';
 import { loadStripe } from '@stripe/stripe-js';
 import {
   Elements,
+  ExpressCheckoutElement,
   PaymentElement,
   useStripe,
   useElements,
@@ -31,6 +33,63 @@ import { GiftCard, GiftCardDesignId } from '@/types/gift-card';
 import { CardDesign, getCardDesign, getOrderedVisibleCardDesigns } from '@/lib/card-designs';
 import { getNyTodayDateKey } from '@/lib/booking-catalog';
 import { formatUsd, getErrorMessage, isValidEmail } from '@/lib/barcode';
+import {
+  SocialAuthProviderType,
+  SocialSignInResult,
+  consumeGoogleRedirectResult,
+  isFirebaseClientAuthConfigured,
+  mapFirebaseAuthError,
+  signInWithAppleForAuth,
+  signInWithGoogleForBooking,
+  signOutBookingAuth,
+  subscribeBookingAuthState,
+} from '@/lib/firebase-client';
+
+const GIFTCARD_AUTH_STATE_KEY = 'kheadspa_giftcard_auth_state_v1';
+const GIFTCARD_AUTH_STATE_TTL_MS = 15 * 60 * 1000;
+
+interface PersistedGiftCardAuthState {
+  amount: number;
+  customAmount: string;
+  isCustom: boolean;
+  designId: GiftCardDesignId;
+  recipientType: 'self' | 'gift';
+  recipientName: string;
+  recipientEmail: string;
+  recipientPhone: string;
+  buyerName: string;
+  buyerEmail: string;
+  buyerPhone: string;
+  message: string;
+  deliveryMode: 'immediate' | 'scheduled';
+  scheduledDate: string;
+  savedAt: number;
+}
+
+function saveGiftCardAuthState(state: PersistedGiftCardAuthState): void {
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      window.sessionStorage.setItem(GIFTCARD_AUTH_STATE_KEY, JSON.stringify(state));
+    }
+  } catch {
+    // Ignore private-mode / storage quota restrictions
+  }
+}
+
+function consumeGiftCardAuthState(): PersistedGiftCardAuthState | null {
+  try {
+    if (typeof window === 'undefined' || !window.sessionStorage) return null;
+    const raw = window.sessionStorage.getItem(GIFTCARD_AUTH_STATE_KEY);
+    if (!raw) return null;
+    window.sessionStorage.removeItem(GIFTCARD_AUTH_STATE_KEY);
+    const parsed = JSON.parse(raw) as Partial<PersistedGiftCardAuthState>;
+    if (!parsed || typeof parsed.savedAt !== 'number') return null;
+    if (Date.now() - parsed.savedAt > GIFTCARD_AUTH_STATE_TTL_MS) return null;
+    return parsed as PersistedGiftCardAuthState;
+  } catch {
+    return null;
+  }
+}
 
 const emptySubscribe = () => () => {};
 function getTodayKeySnapshot(): string {
@@ -74,7 +133,7 @@ const MESSAGE_INSPIRATIONS: Array<{ labelEn: string; labelKo: string; textEn: st
   {
     labelEn: 'Thank You',
     labelKo: '감사 인사',
-    textEn: 'With heartfelt gratitude—enjoy a serene sanctuary session on me.',
+    textEn: 'With heartfelt gratitude - enjoy a serene sanctuary session on me.',
     textKo: '늘 감사한 마음을 담아, 지친 몸과 마음을 다독이는 스파 시간을 선물합니다.',
   },
 ];
@@ -186,6 +245,84 @@ function StripeCheckoutStep({
   const elements = useElements();
   const [isConfirming, setIsConfirming] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [availableExpressLabels, setAvailableExpressLabels] = useState<string[]>([]);
+  const expressAvailable = availableExpressLabels.length > 0;
+  const expressMethodSummary = availableExpressLabels.join(' · ');
+
+  const finalizePaymentAndIssue = async (resolvedPaymentIntentId: string) => {
+    const issued = await issueGiftCardFromCheckout(
+      {
+        paymentIntentId,
+        currentFaceValue,
+        designId,
+        buyerName,
+        buyerEmail,
+        buyerPhone,
+        recipientType,
+        recipientName,
+        recipientEmail,
+        recipientPhone,
+        message,
+        scheduledDeliveryDate,
+      },
+      resolvedPaymentIntentId
+    );
+    onSuccess(issued);
+  };
+
+  const handleExpressConfirm = async () => {
+    if (!stripe || !elements || isConfirming) return;
+    setIsConfirming(true);
+    setErrorMsg(null);
+    try {
+      const { error: submitError } = await elements.submit();
+      if (submitError) {
+        throw new Error(
+          submitError.message ||
+            (lang === 'ko' ? '간편 결제 검증에 실패했습니다.' : 'Express checkout validation failed.')
+        );
+      }
+
+      const returnUrl =
+        typeof window !== 'undefined'
+          ? window.location.href
+          : 'https://gift.kheadspawellness.com';
+
+      const { error, paymentIntent } = await stripe.confirmPayment({
+        elements,
+        confirmParams: {
+          return_url: returnUrl,
+        },
+        redirect: 'if_required',
+      });
+
+      if (error) {
+        throw new Error(
+          error.message ||
+            (lang === 'ko' ? '간편 결제 승인에 실패했습니다.' : 'Express payment authorization failed.')
+        );
+      }
+
+      if (!paymentIntent || paymentIntent.status !== 'succeeded') {
+        throw new Error(
+          lang === 'ko'
+            ? `결제가 완료되지 않았습니다. (상태: ${paymentIntent?.status || 'unknown'})`
+            : `Payment not completed. (Status: ${paymentIntent?.status || 'unknown'})`
+        );
+      }
+
+      await finalizePaymentAndIssue(paymentIntent.id || paymentIntentId);
+    } catch (err: unknown) {
+      setErrorMsg(
+        getErrorMessage(
+          err,
+          lang === 'ko' ? '간편 결제 처리 중 오류가 발생했습니다.' : 'An error occurred during express checkout.'
+        )
+      );
+    } finally {
+      setIsConfirming(false);
+    }
+  };
 
   const handleConfirmPayment = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -195,8 +332,16 @@ function StripeCheckoutStep({
     setErrorMsg(null);
 
     try {
+      const returnUrl =
+        typeof window !== 'undefined'
+          ? window.location.href
+          : 'https://gift.kheadspawellness.com';
+
       const { error, paymentIntent } = await stripe.confirmPayment({
         elements,
+        confirmParams: {
+          return_url: returnUrl,
+        },
         redirect: 'if_required',
       });
 
@@ -212,25 +357,7 @@ function StripeCheckoutStep({
         );
       }
 
-      const issued = await issueGiftCardFromCheckout(
-        {
-          paymentIntentId,
-          currentFaceValue,
-          designId,
-          buyerName,
-          buyerEmail,
-          buyerPhone,
-          recipientType,
-          recipientName,
-          recipientEmail,
-          recipientPhone,
-          message,
-          scheduledDeliveryDate,
-        },
-        paymentIntent.id || paymentIntentId
-      );
-
-      onSuccess(issued);
+      await finalizePaymentAndIssue(paymentIntent.id || paymentIntentId);
     } catch (err: unknown) {
       setErrorMsg(
         getErrorMessage(
@@ -245,9 +372,69 @@ function StripeCheckoutStep({
 
   return (
     <form onSubmit={handleConfirmPayment} className="space-y-4 pt-4 border-t border-[#ece0d8]">
+      {/* Apple Pay · Google Pay · Amazon Pay 원클릭 간편 결제 (가용 월렛이 있는 브라우저/모바일 Safari에서 표시) */}
+      <div
+        className={
+          expressAvailable
+            ? 'p-4 rounded-2xl border border-[#ece0d8] bg-white space-y-2'
+            : 'sr-only h-0 overflow-hidden'
+        }
+      >
+        {expressAvailable && (
+          <div className="text-[11px] font-semibold text-[#5c6560]">
+            {lang === 'ko'
+              ? `간편 결제 (${expressMethodSummary})`
+              : `Express Checkout (${expressMethodSummary})`}
+          </div>
+        )}
+        <ExpressCheckoutElement
+          onReady={({ availablePaymentMethods }) => {
+            const labels: string[] = [];
+            if (availablePaymentMethods?.applePay) labels.push('Apple Pay');
+            if (availablePaymentMethods?.googlePay) labels.push('Google Pay');
+            if (availablePaymentMethods?.amazonPay) labels.push('Amazon Pay');
+            setAvailableExpressLabels(labels);
+          }}
+          onConfirm={handleExpressConfirm}
+          options={{
+            paymentMethodOrder: ['apple_pay', 'google_pay', 'amazon_pay'],
+            paymentMethods: {
+              applePay: 'auto',
+              googlePay: 'auto',
+              amazonPay: 'auto',
+              link: 'never',
+              paypal: 'never',
+              klarna: 'never',
+            },
+          }}
+        />
+      </div>
+
+      {expressAvailable && (
+        <div className="relative flex py-0.5 items-center">
+          <div className="flex-grow border-t border-[#ece0d8]" />
+          <span className="shrink mx-3 text-[11px] font-medium text-[#737874]">
+            {lang === 'ko' ? '또는 카드 · Amazon Pay로 결제' : 'Or pay with Card or Amazon Pay'}
+          </span>
+          <div className="flex-grow border-t border-[#ece0d8]" />
+        </div>
+      )}
+
       <div className="p-4 rounded-2xl border border-[#ece0d8] bg-[#fff8f5]">
         <PaymentElement
           options={{
+            layout: {
+              type: 'accordion',
+              defaultCollapsed: false,
+              radios: 'always',
+              spacedAccordionItems: true,
+            },
+            paymentMethodOrder: ['apple_pay', 'google_pay', 'amazon_pay', 'card'],
+            wallets: {
+              applePay: 'never',
+              googlePay: 'never',
+              link: 'never',
+            },
             defaultValues: {
               billingDetails: {
                 name: buyerName || undefined,
@@ -499,6 +686,16 @@ export default function GiftCardForm({
   const [demoModeEnabled, setDemoModeEnabled] = useState<boolean>(true);
   const [isDemoIntent, setIsDemoIntent] = useState<boolean>(false);
 
+  // 간편 로그인 (Google · Apple) 상태
+  const [socialUser, setSocialUser] = useState<{
+    email: string;
+    displayName: string;
+    provider: SocialAuthProviderType;
+  } | null>(null);
+  const [socialLoading, setSocialLoading] = useState<SocialAuthProviderType | null>(null);
+  const [socialError, setSocialError] = useState<string | null>(null);
+  const authConfigured = isFirebaseClientAuthConfigured();
+
   // PaymentIntent 단계 상태
   const [clientSecret, setClientSecret] = useState<string | null>(null);
   const [paymentIntentId, setPaymentIntentId] = useState<string | null>(null);
@@ -511,6 +708,164 @@ export default function GiftCardForm({
   const [issuedDelivery, setIssuedDelivery] = useState<DeliveryChannelInfo | null>(null);
   const [copied, setCopied] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
+
+  // 모바일 OAuth 리다이렉트 복귀 시 입력 상태 및 로그인 계정 자동 복원 (PITFALL-011 & PITFALL-018 준수)
+  useEffect(() => {
+    if (!authConfigured) return;
+    let cancelled = false;
+
+    const applySignedInUser = (
+      user: SocialSignInResult,
+      restored: PersistedGiftCardAuthState | null
+    ) => {
+      if (cancelled) return;
+      const resolvedProvider: SocialAuthProviderType = user.provider === 'apple' ? 'apple' : 'google';
+      setSocialUser({
+        email: user.email,
+        displayName: user.displayName,
+        provider: resolvedProvider,
+      });
+      setSocialError(null);
+      if (restored) {
+        if (restored.isCustom) {
+          setIsCustom(true);
+          setCustomAmount(restored.customAmount || '');
+        }
+        if (typeof restored.amount === 'number' && restored.amount >= 20 && restored.amount <= 2000) {
+          setAmount(restored.amount);
+        }
+        if (restored.designId) setDesignId(restored.designId);
+        if (restored.recipientType === 'self' || restored.recipientType === 'gift') {
+          setRecipientType(restored.recipientType);
+        }
+        if (restored.recipientName) setRecipientName(restored.recipientName);
+        if (restored.recipientEmail) setRecipientEmail(restored.recipientEmail);
+        if (restored.recipientPhone) setRecipientPhone(restored.recipientPhone);
+        if (restored.buyerPhone) setBuyerPhone(restored.buyerPhone);
+        if (restored.message) setMessage(restored.message);
+        if (restored.deliveryMode === 'scheduled' || restored.deliveryMode === 'immediate') {
+          setDeliveryMode(restored.deliveryMode);
+        }
+        if (restored.scheduledDate) setScheduledDate(restored.scheduledDate);
+        const nextBuyerName = restored.buyerName || user.displayName || '';
+        const nextBuyerEmail = user.email || restored.buyerEmail || '';
+        setBuyerName(nextBuyerName);
+        setBuyerEmail(nextBuyerEmail);
+        if (restored.recipientType === 'self' && nextBuyerName) {
+          setRecipientName(nextBuyerName);
+        }
+      } else {
+        setBuyerEmail((prev) => prev || user.email);
+        if (user.displayName) {
+          setBuyerName((prev) => prev || user.displayName);
+        }
+      }
+    };
+
+    consumeGoogleRedirectResult()
+      .then((res) => {
+        if (cancelled) return;
+        const restored = consumeGiftCardAuthState();
+        if (res) {
+          applySignedInUser(res, restored);
+        } else if (restored) {
+          // Restore form state even if redirect was cancelled
+          if (restored.buyerName) setBuyerName(restored.buyerName);
+          if (restored.buyerEmail) setBuyerEmail(restored.buyerEmail);
+          if (restored.recipientName) setRecipientName(restored.recipientName);
+          if (restored.recipientEmail) setRecipientEmail(restored.recipientEmail);
+          if (restored.message) setMessage(restored.message);
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setSocialError(mapFirebaseAuthError(err, lang, 'google'));
+        }
+      });
+
+    const unsub = subscribeBookingAuthState((user) => {
+      if (cancelled || !user) return;
+      const resolvedProvider: SocialAuthProviderType = user.provider === 'apple' ? 'apple' : 'google';
+      setSocialUser({
+        email: user.email,
+        displayName: user.displayName,
+        provider: resolvedProvider,
+      });
+      setBuyerEmail((prev) => prev || user.email);
+      if (user.displayName) {
+        setBuyerName((prev) => prev || user.displayName);
+      }
+    });
+
+    return () => {
+      cancelled = true;
+      unsub();
+    };
+  }, [authConfigured, lang, setAmount, setDesignId, setRecipientName]);
+
+  const handleSocialSignIn = async (providerType: SocialAuthProviderType) => {
+    setSocialLoading(providerType);
+    setSocialError(null);
+    saveGiftCardAuthState({
+      amount,
+      customAmount,
+      isCustom,
+      designId,
+      recipientType,
+      recipientName,
+      recipientEmail,
+      recipientPhone,
+      buyerName,
+      buyerEmail,
+      buyerPhone,
+      message,
+      deliveryMode,
+      scheduledDate,
+      savedAt: Date.now(),
+    });
+    try {
+      const res =
+        providerType === 'apple'
+          ? await signInWithAppleForAuth()
+          : await signInWithGoogleForBooking();
+
+      if (res.redirected) {
+        return;
+      }
+      if (res.handoffToAuthDomain && typeof window !== 'undefined') {
+        window.location.assign(`https://${res.handoffToAuthDomain}${window.location.pathname}${window.location.search}`);
+        return;
+      }
+
+      const resolvedProvider: SocialAuthProviderType = res.provider || providerType;
+      setSocialUser({
+        email: res.email,
+        displayName: res.displayName,
+        provider: resolvedProvider,
+      });
+      setBuyerEmail(res.email);
+      if (res.displayName) {
+        setBuyerName((prev) => prev.trim() || res.displayName);
+        if (recipientType === 'self') {
+          setRecipientName(res.displayName);
+        }
+      }
+    } catch (err: unknown) {
+      setSocialError(mapFirebaseAuthError(err, lang, providerType));
+    } finally {
+      setSocialLoading(null);
+    }
+  };
+
+  const handleSocialSignOut = async () => {
+    try {
+      await signOutBookingAuth();
+    } catch {
+      // Ignore sign-out errors
+    }
+    setSocialUser(null);
+    setSocialError(null);
+  };
 
   const rawCustomNumber = Number(customAmount) || 0;
   const isCustomValid = rawCustomNumber >= 20 && rawCustomNumber <= 2000;
@@ -655,11 +1010,16 @@ export default function GiftCardForm({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           faceValue: currentFaceValue,
+          designId,
           buyerName: buyerName.trim(),
           buyerEmail: buyerEmail.trim(),
+          buyerPhone: buyerPhone.trim(),
           recipientType,
           recipientName: recipientType === 'gift' ? recipientName.trim() : buyerName.trim(),
           recipientEmail: recipientType === 'gift' ? recipientEmail.trim() : buyerEmail.trim(),
+          recipientPhone: recipientType === 'gift' ? recipientPhone.trim() : buyerPhone.trim(),
+          message: message.trim(),
+          scheduledDeliveryDate: deliveryMode === 'scheduled' ? scheduledDate : '',
           demoMode: useDemo,
         }),
       });
@@ -724,8 +1084,8 @@ export default function GiftCardForm({
             {discountRate > 0 && (
               <span className="text-[11px] font-bold uppercase tracking-[0.12em] text-[#775a19]">
                 {lang === 'ko'
-                  ? `기프트카드 ${discountRate}% 할인 + 시술 15% 할인 + $100 페이셜 무료`
-                  : `${discountRate}% OFF GIFT CARD + 15% OFF SERVICE + FREE $100 FACIAL`}
+                  ? `기프트카드 ${discountRate}% 할인 + 시술 15% 할인 + Free Korean Aroma Glow Facial ($100)`
+                  : `${discountRate}% OFF GIFT CARD + 15% OFF SERVICE + Free Korean Aroma Glow Facial ($100)`}
               </span>
             )}
           </div>
@@ -742,8 +1102,8 @@ export default function GiftCardForm({
                 </span>
                 <p className="text-[11px] text-[#424844] mt-0.5">
                   {lang === 'ko'
-                    ? '$200 기프트카드를 $160에 구매 + 11/30까지 예약 시 시술 15% 할인 & $100 Glow Facial 무료 증정 ($330 상당 혜택)'
-                    : 'Buy a $200 Gift Card for $160 + Book by Nov 30 for 15% Off Service & Free $100 Glow Facial ($330 Total Value)'}
+                    ? '$200 기프트카드를 $160에 구매 + 11/30까지 예약 시 시술 15% 할인 & Free Korean Aroma Glow Facial ($100) 증정 ($330 상당 혜택)'
+                    : 'Buy a $200 Gift Card for $160 + Book by Nov 30 for 15% Off Service & Free Korean Aroma Glow Facial ($100) ($330 Total Value)'}
                 </p>
               </div>
             </div>
@@ -973,6 +1333,120 @@ export default function GiftCardForm({
             </h2>
           </div>
 
+          {/* 간편 로그인 (Google · Apple) — 구매자 성함·이메일 자동 입력 */}
+          <div
+            data-testid="giftcard-social-signin"
+            className="p-3.5 sm:p-4 rounded-2xl bg-[#fff8f5] border border-[#ece0d8] space-y-2.5"
+          >
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <span className="text-[11px] font-bold uppercase tracking-[0.12em] text-[#775a19]">
+                {lang === 'ko' ? '간편 로그인 (선택)' : 'Quick Sign-In (Optional)'}
+              </span>
+              <span className="text-[11px] text-[#5c6560]">
+                {lang === 'ko'
+                  ? 'Google 또는 Apple 계정으로 구매자 정보를 자동 입력합니다'
+                  : 'Autofill your name & receipt email with Google or Apple'}
+              </span>
+            </div>
+
+            {socialUser ? (
+              <div className="p-3 rounded-xl bg-[#f4f8f5] border border-[#1b2e24]/25 flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="text-xs font-bold text-[#061910] flex items-center gap-1.5">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+                    <span>
+                      {socialUser.provider === 'apple'
+                        ? lang === 'ko'
+                          ? 'Apple 계정 연결됨'
+                          : 'Signed in with Apple'
+                        : lang === 'ko'
+                          ? 'Google 계정 연결됨'
+                          : 'Signed in with Google'}
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-[#424844] truncate mt-0.5">
+                    {socialUser.displayName ? `${socialUser.displayName} · ` : ''}
+                    {socialUser.email}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={Boolean(clientSecret)}
+                  onClick={handleSocialSignOut}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#d6c9bf] bg-white text-[11px] font-semibold text-[#424844] hover:text-[#061910] cursor-pointer shrink-0 disabled:opacity-50"
+                >
+                  <LogOut className="w-3 h-3" />
+                  <span>{lang === 'ko' ? '로그아웃' : 'Sign out'}</span>
+                </button>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  data-testid="giftcard-google-signin"
+                  disabled={Boolean(clientSecret) || socialLoading !== null || !authConfigured}
+                  onClick={() => handleSocialSignIn('google')}
+                  className="w-full py-2.5 px-3.5 rounded-xl border border-[#d6c9bf] bg-white hover:bg-[#fef1e9] text-xs font-semibold text-[#061910] flex items-center justify-center gap-2 transition cursor-pointer disabled:opacity-50"
+                >
+                  <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                    <path
+                      fill="#4285F4"
+                      d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+                    />
+                    <path
+                      fill="#34A853"
+                      d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
+                    />
+                    <path
+                      fill="#FBBC05"
+                      d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
+                    />
+                    <path
+                      fill="#EA4335"
+                      d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
+                    />
+                  </svg>
+                  <span>
+                    {socialLoading === 'google'
+                      ? lang === 'ko'
+                        ? 'Google 연결 중...'
+                        : 'Connecting Google...'
+                      : lang === 'ko'
+                        ? 'Google로 계속하기'
+                        : 'Continue with Google'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  data-testid="giftcard-apple-signin"
+                  disabled={Boolean(clientSecret) || socialLoading !== null || !authConfigured}
+                  onClick={() => handleSocialSignIn('apple')}
+                  className="w-full py-2.5 px-3.5 rounded-xl border border-[#061910] bg-[#061910] hover:bg-[#1b2e24] text-xs font-semibold text-white flex items-center justify-center gap-2 transition cursor-pointer disabled:opacity-50"
+                >
+                  <svg className="w-4 h-4 shrink-0 fill-current" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M16.365 1.43c0 1.14-.493 2.27-1.177 3.08-.744.9-1.99 1.57-2.987 1.57-.12 0-.23-.02-.3-.03-.01-.06-.04-.22-.04-.39 0-1.15.572-2.27 1.206-2.98.804-.94 2.142-1.64 3.248-1.68.03.13.05.28.05.43Zm4.565 15.71c-.03.07-.463 1.58-1.518 3.12-.945 1.34-1.94 2.71-3.43 2.71-1.517 0-1.9-.88-3.63-.88-1.698 0-2.302.91-3.67.91-1.377 0-2.332-1.26-3.428-2.8-1.287-1.82-2.323-4.63-2.323-7.28 0-4.28 2.797-6.55 5.552-6.55 1.448 0 2.675.95 3.6.95.865 0 2.222-1.01 3.902-1.01.613 0 2.886.06 4.374 2.19-.13.09-2.383 1.37-2.383 4.19 0 3.26 2.854 4.42 2.955 4.45Z" />
+                  </svg>
+                  <span>
+                    {socialLoading === 'apple'
+                      ? lang === 'ko'
+                        ? 'Apple 연결 중...'
+                        : 'Connecting Apple...'
+                      : lang === 'ko'
+                        ? 'Apple로 계속하기'
+                        : 'Continue with Apple'}
+                  </span>
+                </button>
+              </div>
+            )}
+
+            {socialError && (
+              <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-[11px] text-rose-700 font-medium">
+                {socialError}
+              </div>
+            )}
+          </div>
+
           <div className="inline-flex p-1 rounded-full bg-[#fef1e9] border border-[#ece0d8] text-xs font-semibold">
             <button
               type="button"
@@ -1050,8 +1524,8 @@ export default function GiftCardForm({
                     <Smartphone className="w-3.5 h-3.5 text-[#775a19]" />
                     <span>
                       {lang === 'ko'
-                        ? '받는 분 연락처 (선택 입력)'
-                        : 'Recipient Phone Number (Optional)'}
+                        ? '받는 분 연락처 (선택 — 문자 바우처 발송)'
+                        : 'Recipient Phone Number (Optional — SMS Voucher)'}
                     </span>
                   </label>
                   <input
@@ -1155,14 +1629,20 @@ export default function GiftCardForm({
 
           {/* 선물 메시지 + 영감 칩 */}
           <div className="space-y-2 text-xs">
-            <label className="block text-[#424844] font-medium">
-              {lang === 'ko' ? '개인 메시지 (선택)' : 'Personal Message (Optional)'}
-            </label>
+            <div className="flex items-center justify-between gap-2">
+              <label className="block text-[#424844] font-medium">
+                {lang === 'ko' ? '개인 메시지 (선택)' : 'Personal Message (Optional)'}
+              </label>
+              <span className="text-[10px] text-[#737874] tabular-nums">
+                {message.length}/250
+              </span>
+            </div>
             <textarea
               rows={2}
+              maxLength={250}
               disabled={Boolean(clientSecret)}
               value={message}
-              onChange={(e) => setMessage(e.target.value)}
+              onChange={(e) => setMessage(e.target.value.slice(0, 250))}
               placeholder={
                 lang === 'ko'
                   ? '따뜻한 헤드스파 힐링을 선물합니다.'
@@ -1477,13 +1957,18 @@ export default function GiftCardForm({
                         ? lang === 'ko'
                           ? '문자(SMS)로 바코드 바우처가 발송되었습니다.'
                           : 'Delivered via SMS.'
-                        : issuedCard.deliveryStatus === 'PARTIAL'
+                        : issuedCard.deliveryStatus === 'DISPATCHING' ||
+                            issuedCard.deliveryStatus === 'SENDING'
                           ? lang === 'ko'
-                            ? '일부 연락처 채널(이메일 또는 SMS)로 발송되었습니다.'
-                            : 'Delivered to available contact channel.'
-                          : lang === 'ko'
-                            ? '자동 발송 API 키 연결 전 상태입니다. 아래 바우처 링크를 복사해 바로 전달하세요.'
-                            : 'Auto-delivery keys not connected yet. Share the voucher link below.'}
+                            ? '이메일로 바코드 바우처가 발송 처리 중입니다.'
+                            : 'Your barcode voucher email is being delivered.'
+                          : issuedCard.deliveryStatus === 'PARTIAL'
+                            ? lang === 'ko'
+                              ? '일부 연락처 채널(이메일 또는 SMS)로 발송되었습니다.'
+                              : 'Delivered to available contact channel.'
+                            : lang === 'ko'
+                              ? '자동 발송 API 키 연결 전 상태입니다. 아래 바우처 링크를 복사해 바로 전달하세요.'
+                              : 'Auto-delivery keys not connected yet. Share the voucher link below.'}
               </p>
             </div>
 
@@ -1551,6 +2036,17 @@ export default function GiftCardForm({
                   </strong>
                 </div>
               </div>
+
+              {issuedCard.message && (
+                <div className="border-t border-[#ece0d8] pt-3 text-xs">
+                  <span className="text-[#737874] block mb-1">
+                    {lang === 'ko' ? '개인 메시지:' : 'Personal Message:'}
+                  </span>
+                  <p className="text-[#061910] bg-[#fef1e9] p-2.5 rounded-xl border border-[#ece0d8] whitespace-pre-line break-words">
+                    {issuedCard.message}
+                  </p>
+                </div>
+              )}
             </div>
 
             <div className="space-y-2.5">

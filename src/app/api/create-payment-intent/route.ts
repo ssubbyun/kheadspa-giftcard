@@ -2,6 +2,11 @@ import { NextRequest, NextResponse } from 'next/server';
 import { calculatePromotionDiscount } from '@/lib/storage';
 import { createStripePaymentIntent } from '@/lib/stripe';
 import { getErrorMessage, isValidDollarCents, isValidEmail } from '@/lib/barcode';
+import {
+  recordPendingGiftOrderDraft,
+  sanitizeGiftMessage,
+  sanitizeScheduledDate,
+} from '@/lib/gift-card-fulfillment';
 
 const NO_STORE_HEADERS = { 'Cache-Control': 'no-store, no-cache, must-revalidate' };
 
@@ -10,11 +15,16 @@ export async function POST(req: NextRequest) {
     const body = await req.json();
     const {
       faceValue,
+      designId,
       buyerEmail,
       buyerName,
+      buyerPhone,
       recipientType,
       recipientName,
       recipientEmail,
+      recipientPhone,
+      message,
+      scheduledDeliveryDate,
       demoMode,
     } = body;
 
@@ -46,20 +56,39 @@ export async function POST(req: NextRequest) {
     // 서버 사이드 프로모션 할인 재계산
     const calculation = calculatePromotionDiscount(amount);
     const requestedDemoMode = Boolean(demoMode);
+    const cleanRecipientType: 'self' | 'gift' = recipientType === 'gift' ? 'gift' : 'self';
 
-    // 실제 Stripe PaymentIntent 또는 허용된 데모 결제 인텐트 생성
+    // 실제 Stripe PaymentIntent 또는 허용된 데모 결제 인텐트 생성 (Stripe metadata는 최소 비민감 식별자만 기록)
     const paymentIntent = await createStripePaymentIntent({
       amountInDollars: calculation.chargeAmount,
       faceValue: calculation.faceValue,
       buyerEmail: String(buyerEmail).trim(),
       demoMode: requestedDemoMode,
       metadata: {
-        buyerName: String(buyerName).trim(),
-        recipientType: recipientType || 'self',
-        recipientName: String(recipientName || buyerName).trim(),
+        recipientType: cleanRecipientType,
         discountRate: `${calculation.discountRate}%`,
         discountAmount: `$${calculation.discountAmount}`,
       },
+    });
+
+    // Webhook 백업 발급용 사전 주문 초안 저장 (pending_gift_orders/{pi})
+    await recordPendingGiftOrderDraft({
+      paymentIntentId: paymentIntent.paymentIntentId,
+      faceValue: calculation.faceValue,
+      expectedChargeAmount: calculation.chargeAmount,
+      discountRate: calculation.discountRate,
+      discountAmount: calculation.discountAmount,
+      promotionId: calculation.isPromoActive ? calculation.promotion.id : undefined,
+      designId,
+      buyerName: String(buyerName).trim(),
+      buyerEmail: String(buyerEmail).trim(),
+      buyerPhone: typeof buyerPhone === 'string' ? buyerPhone : undefined,
+      recipientType: cleanRecipientType,
+      recipientName: typeof recipientName === 'string' ? recipientName : undefined,
+      recipientEmail: typeof recipientEmail === 'string' ? recipientEmail : undefined,
+      recipientPhone: typeof recipientPhone === 'string' ? recipientPhone : undefined,
+      message: sanitizeGiftMessage(message),
+      scheduledDeliveryDate: sanitizeScheduledDate(scheduledDeliveryDate),
     });
 
     return NextResponse.json(

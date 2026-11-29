@@ -5,6 +5,7 @@ import {
   AlertTriangle,
   ArrowUpRight,
   Calendar,
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   CreditCard,
@@ -12,10 +13,14 @@ import {
   EyeOff,
   ExternalLink,
   Loader2,
+  MessageSquareText,
+  Phone,
   RefreshCw,
+  RotateCcw,
   Search,
   Sparkles,
   Wallet,
+  X,
 } from 'lucide-react';
 import {
   formatCardStatus,
@@ -34,6 +39,7 @@ import type {
 
 interface GiftCardSalesHistoryProps {
   staffPin: string;
+  staffName?: string;
   managerEmail?: string | null;
   lang: 'ko' | 'en';
   onSelectCardForPos?: (code: string) => void;
@@ -71,6 +77,7 @@ function formatDeliveryStatus(status: string | undefined, lang: 'ko' | 'en'): st
   if (lang === 'ko') {
     if (status === 'SENT') return '발송 완료';
     if (status === 'PENDING_SCHEDULED') return '예약 발송 대기';
+    if (status === 'SENDING' || status === 'DISPATCHING') return '발송 중';
     if (status === 'PARTIAL') return '부분 발송';
     if (status === 'SKIPPED_NO_CREDENTIALS') return '발송 생략(테스트)';
     if (status === 'FAILED') return '발송 실패';
@@ -78,6 +85,7 @@ function formatDeliveryStatus(status: string | undefined, lang: 'ko' | 'en'): st
   }
   if (status === 'SENT') return 'Delivered';
   if (status === 'PENDING_SCHEDULED') return 'Scheduled';
+  if (status === 'SENDING' || status === 'DISPATCHING') return 'Sending';
   if (status === 'PARTIAL') return 'Partial';
   if (status === 'SKIPPED_NO_CREDENTIALS') return 'Skipped (Test)';
   if (status === 'FAILED') return 'Failed';
@@ -86,6 +94,7 @@ function formatDeliveryStatus(status: string | undefined, lang: 'ko' | 'en'): st
 
 export default function GiftCardSalesHistory({
   staffPin,
+  staffName,
   managerEmail,
   lang,
   onSelectCardForPos,
@@ -104,7 +113,13 @@ export default function GiftCardSalesHistory({
   const [data, setData] = useState<GiftCardSalesResponse | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [actionSuccess, setActionSuccess] = useState<string | null>(null);
   const [revealedIds, setRevealedIds] = useState<Record<string, boolean>>({});
+  const [refundTarget, setRefundTarget] = useState<GiftCardSaleItem | null>(null);
+  const [refundAmountInput, setRefundAmountInput] = useState('');
+  const [refundReasonInput, setRefundReasonInput] = useState('');
+  const [isRefunding, setIsRefunding] = useState(false);
+  const [refundError, setRefundError] = useState<string | null>(null);
   const reqSeqRef = useRef(0);
 
   const fetchSales = useCallback(
@@ -209,6 +224,85 @@ export default function GiftCardSalesHistory({
     setRevealedIds((prev) => ({ ...prev, [id]: !prev[id] }));
   };
 
+  const openRefundModal = (item: GiftCardSaleItem) => {
+    setRefundTarget(item);
+    setRefundAmountInput(item.maxRefundableAmount.toFixed(2));
+    setRefundReasonInput('');
+    setRefundError(null);
+    setActionSuccess(null);
+  };
+
+  const closeRefundModal = () => {
+    if (isRefunding) return;
+    setRefundTarget(null);
+    setRefundAmountInput('');
+    setRefundReasonInput('');
+    setRefundError(null);
+  };
+
+  const handleConfirmRefund = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!refundTarget) return;
+
+    const amt = Number(refundAmountInput);
+    if (!Number.isFinite(amt) || amt < 0.01 || amt > refundTarget.maxRefundableAmount + 0.0001) {
+      setRefundError(
+        lang === 'ko'
+          ? `환불 금액은 $0.01 ~ $${formatUsd(refundTarget.maxRefundableAmount)} 사이여야 합니다.`
+          : `Refund amount must be between $0.01 and $${formatUsd(refundTarget.maxRefundableAmount)}.`
+      );
+      return;
+    }
+
+    setIsRefunding(true);
+    setRefundError(null);
+    setActionSuccess(null);
+
+    try {
+      const res = await fetch('/api/gift-cards/refund', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-staff-pin': staffPin,
+          ...(managerEmail ? { 'x-admin-email': managerEmail } : {}),
+        },
+        body: JSON.stringify({
+          code: refundTarget.code,
+          refundAmount: Math.round(amt * 100) / 100,
+          staffName: staffName || 'Authorized Staff',
+          reason: refundReasonInput.trim() || undefined,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        throw new Error(
+          json?.error ||
+            (lang === 'ko' ? '환불 처리에 실패했습니다.' : 'Failed to process refund.')
+        );
+      }
+
+      const refundedAmt = Number(json.refundedAmount ?? amt);
+      setActionSuccess(
+        lang === 'ko'
+          ? `${refundTarget.maskedCode} 카드 $${formatUsd(refundedAmt)} 환불 및 취소 처리가 완료되었습니다.${json.demoMode ? ' (데모 환불)' : ''}`
+          : `Refunded $${formatUsd(refundedAmt)} and cancelled card ${refundTarget.maskedCode}.${json.demoMode ? ' (Demo refund)' : ''}`
+      );
+      setRefundTarget(null);
+      setRefundAmountInput('');
+      setRefundReasonInput('');
+      setReloadNonce((n) => n + 1);
+    } catch (err: unknown) {
+      setRefundError(
+        getErrorMessage(
+          err,
+          lang === 'ko' ? '환불 처리 중 오류가 발생했습니다.' : 'Error processing refund.'
+        )
+      );
+    } finally {
+      setIsRefunding(false);
+    }
+  };
+
   const renderCodeCell = (item: GiftCardSaleItem) => {
     const revealed = Boolean(revealedIds[item.id]);
     return (
@@ -302,7 +396,7 @@ export default function GiftCardSalesHistory({
       {summary && (
         <div
           data-testid="sales-summary"
-          className="grid grid-cols-2 lg:grid-cols-4 gap-3"
+          className="grid grid-cols-2 lg:grid-cols-5 gap-3"
         >
           <div className="p-3.5 rounded-2xl bg-[#fef1e9] border border-[#ece0d8]">
             <div className="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-[#737874]">
@@ -314,8 +408,8 @@ export default function GiftCardSalesHistory({
             </p>
             <p className="text-[10px] text-[#5c6560] mt-0.5">
               {lang === 'ko'
-                ? `활성 ${summary.activeCount} · 소진 ${summary.exhaustedCount}`
-                : `Active ${summary.activeCount} · Exhausted ${summary.exhaustedCount}`}
+                ? `활성 ${summary.activeCount} · 소진 ${summary.exhaustedCount} · 환불 ${summary.cancelledCount}`
+                : `Active ${summary.activeCount} · Used ${summary.exhaustedCount} · Refunded ${summary.cancelledCount}`}
             </p>
           </div>
 
@@ -328,7 +422,13 @@ export default function GiftCardSalesHistory({
               ${formatUsd(summary.totalPaidAmount)}
             </p>
             <p className="text-[10px] text-[#5c6560] mt-0.5">
-              {lang === 'ko' ? '실 결제 기준 합계' : 'Actual charged total'}
+              {summary.totalRefundedAmount > 0
+                ? lang === 'ko'
+                  ? `환불 $${formatUsd(summary.totalRefundedAmount)}`
+                  : `Refunded $${formatUsd(summary.totalRefundedAmount)}`
+                : lang === 'ko'
+                  ? '실 결제 기준 합계'
+                  : 'Actual charged total'}
             </p>
           </div>
 
@@ -346,6 +446,19 @@ export default function GiftCardSalesHistory({
           </div>
 
           <div className="p-3.5 rounded-2xl bg-white border border-[#ece0d8]">
+            <div className="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-[#737874]">
+              <span>{lang === 'ko' ? '총 사용금액' : 'Total Used'}</span>
+              <RotateCcw className="w-3.5 h-3.5 text-[#1b2e24]" />
+            </div>
+            <p className="mt-1 text-xl font-bold font-serif-luxury text-[#061910]">
+              ${formatUsd(summary.totalUsedAmount)}
+            </p>
+            <p className="text-[10px] text-[#5c6560] mt-0.5">
+              {lang === 'ko' ? '매장 차감 사용 합계' : 'Redeemed at studios'}
+            </p>
+          </div>
+
+          <div className="p-3.5 rounded-2xl bg-white border border-[#ece0d8] col-span-2 lg:col-span-1">
             <div className="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-[#737874]">
               <span>{lang === 'ko' ? '남은 잔액 합계' : 'Remaining Balance'}</span>
               <Wallet className="w-3.5 h-3.5 text-[#775a19]" />
@@ -444,8 +557,8 @@ export default function GiftCardSalesHistory({
                 onChange={(e) => setSearchInput(e.target.value)}
                 placeholder={
                   lang === 'ko'
-                    ? '구매자 이름·이메일 또는 카드 코드 검색'
-                    : 'Search buyer name, email, or card code'
+                    ? '이름·이메일·전화번호·코드·메시지 검색'
+                    : 'Search name, email, phone, code, or message'
                 }
                 className="w-full pl-8 pr-3 py-2 rounded-xl border border-[#c2c8c2] bg-white text-xs text-[#061910] focus:outline-none focus:ring-2 focus:ring-[#c5a059]"
               />
@@ -525,6 +638,23 @@ export default function GiftCardSalesHistory({
         </div>
       </div>
 
+      {/* 환불 완료 알림 */}
+      {actionSuccess && (
+        <div className="p-3.5 rounded-2xl bg-[#d1e8d9] border border-[#b6ccbd] text-[#0c1f16] flex items-center justify-between gap-2 text-xs font-medium">
+          <span className="flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 shrink-0 text-[#1b2e24]" />
+            <span>{actionSuccess}</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => setActionSuccess(null)}
+            className="text-[#424844] hover:text-[#061910] cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
       {/* 에러 상태 */}
       {error && (
         <div className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 flex items-center gap-2 text-xs">
@@ -564,30 +694,49 @@ export default function GiftCardSalesHistory({
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="bg-[#fef1e9] border-b border-[#ece0d8] text-[10px] uppercase tracking-wider text-[#5c6560]">
-                  <th className="py-3 px-3.5 font-bold">{lang === 'ko' ? '결제일시' : 'Date'}</th>
-                  <th className="py-3 px-3.5 font-bold">{lang === 'ko' ? '구매자' : 'Buyer'}</th>
-                  <th className="py-3 px-3.5 font-bold">{lang === 'ko' ? '수신자' : 'Recipient'}</th>
-                  <th className="py-3 px-3.5 font-bold">{lang === 'ko' ? '기프트카드 코드' : 'Card Code'}</th>
-                  <th className="py-3 px-3.5 font-bold text-right">{lang === 'ko' ? '결제 금액' : 'Paid'}</th>
-                  <th className="py-3 px-3.5 font-bold text-right">{lang === 'ko' ? '현재 잔액' : 'Balance'}</th>
-                  <th className="py-3 px-3.5 font-bold">{lang === 'ko' ? '상태' : 'Status'}</th>
-                  <th className="py-3 px-3.5 font-bold">{lang === 'ko' ? '만료 · 예약발송' : 'Validity & Delivery'}</th>
+                  <th className="py-3 px-3 font-bold">{lang === 'ko' ? '결제일시' : 'Date'}</th>
+                  <th className="py-3 px-3 font-bold">{lang === 'ko' ? '구매자 · 연락처' : 'Buyer & Phone'}</th>
+                  <th className="py-3 px-3 font-bold">{lang === 'ko' ? '수신자 · 메시지' : 'Recipient & Message'}</th>
+                  <th className="py-3 px-3 font-bold">{lang === 'ko' ? '기프트카드 코드' : 'Card Code'}</th>
+                  <th className="py-3 px-3 font-bold text-right">{lang === 'ko' ? '결제 금액' : 'Paid'}</th>
+                  <th className="py-3 px-3 font-bold text-right">{lang === 'ko' ? '사용금액' : 'Used'}</th>
+                  <th className="py-3 px-3 font-bold text-right">{lang === 'ko' ? '현재 잔액' : 'Balance'}</th>
+                  <th className="py-3 px-3 font-bold">{lang === 'ko' ? '상태 · 환불' : 'Status & Refund'}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#ece0d8] text-xs bg-white">
                 {items.map((item) => (
                   <tr key={item.id} data-testid="sales-row" className="hover:bg-[#fef1e9]/40 align-top">
-                    <td className="py-3 px-3.5 whitespace-nowrap text-[#424844]">
+                    <td className="py-3 px-3 whitespace-nowrap text-[#424844]">
                       <div className="font-medium text-[#061910]">
                         {formatTxTimestamp(item.createdAt, lang)}
                       </div>
                       {renderStripeRef(item)}
+                      {item.scheduledDeliveryDate && (
+                        <div className="text-[10px] text-[#775a19] font-medium mt-0.5">
+                          {lang === 'ko' ? '예약발송:' : 'Scheduled:'} {item.scheduledDeliveryDate}
+                        </div>
+                      )}
+                      {item.deliveryStatus && (
+                        <div className="text-[10px] text-[#737874] mt-0.5">
+                          {formatDeliveryStatus(item.deliveryStatus, lang)}
+                        </div>
+                      )}
                     </td>
-                    <td className="py-3 px-3.5">
+                    <td className="py-3 px-3">
                       <div className="font-semibold text-[#061910]">{item.buyerName || '-'}</div>
                       <div className="text-[11px] text-[#5c6560] break-all">{item.buyerEmail || '-'}</div>
+                      {item.buyerPhone && (
+                        <div
+                          data-testid="sales-buyer-phone"
+                          className="inline-flex items-center gap-1 text-[11px] text-[#1b2e24] font-mono mt-0.5"
+                        >
+                          <Phone className="w-3 h-3 text-[#775a19] shrink-0" />
+                          <span>{item.buyerPhone}</span>
+                        </div>
+                      )}
                     </td>
-                    <td className="py-3 px-3.5">
+                    <td className="py-3 px-3">
                       {item.recipientType === 'gift' ? (
                         <>
                           <span className="inline-block px-1.5 py-0.5 rounded bg-[#ffdea5]/60 text-[#261900] text-[10px] font-bold mb-0.5">
@@ -599,15 +748,47 @@ export default function GiftCardSalesHistory({
                               {item.recipientEmail}
                             </div>
                           )}
+                          {item.recipientPhone && (
+                            <div
+                              data-testid="sales-recipient-phone"
+                              className="inline-flex items-center gap-1 text-[11px] text-[#1b2e24] font-mono mt-0.5"
+                            >
+                              <Phone className="w-3 h-3 text-[#775a19] shrink-0" />
+                              <span>{item.recipientPhone}</span>
+                            </div>
+                          )}
                         </>
                       ) : (
-                        <span className="text-[11px] text-[#737874]">
-                          {lang === 'ko' ? '본인 사용' : 'Self'}
-                        </span>
+                        <>
+                          <span className="text-[11px] text-[#737874]">
+                            {lang === 'ko' ? '본인 사용' : 'Self'}
+                          </span>
+                          {item.recipientPhone && item.recipientPhone !== item.buyerPhone && (
+                            <div
+                              data-testid="sales-recipient-phone"
+                              className="inline-flex items-center gap-1 text-[11px] text-[#1b2e24] font-mono mt-0.5"
+                            >
+                              <Phone className="w-3 h-3 text-[#775a19] shrink-0" />
+                              <span>{item.recipientPhone}</span>
+                            </div>
+                          )}
+                        </>
+                      )}
+                      {item.message && (
+                        <div
+                          data-testid="sales-personal-message"
+                          className="mt-1.5 px-2.5 py-1.5 rounded-lg bg-[#fef1e9] border border-[#e5c9a8] text-[11px] text-[#201b16] whitespace-pre-line break-words max-w-[230px]"
+                        >
+                          <span className="inline-flex items-center gap-1 font-bold text-[10px] uppercase tracking-wider text-[#775a19] block mb-0.5">
+                            <MessageSquareText className="w-3 h-3" />
+                            <span>{lang === 'ko' ? 'Gift Card 메시지' : 'Gift Card Message'}</span>
+                          </span>
+                          {item.message}
+                        </div>
                       )}
                     </td>
-                    <td className="py-3 px-3.5">{renderCodeCell(item)}</td>
-                    <td className="py-3 px-3.5 text-right whitespace-nowrap">
+                    <td className="py-3 px-3">{renderCodeCell(item)}</td>
+                    <td className="py-3 px-3 text-right whitespace-nowrap">
                       <div className="font-bold text-[#061910]">${formatUsd(item.paidAmount)}</div>
                       {item.initialBalance !== item.paidAmount && (
                         <div className="text-[10px] text-[#775a19]">
@@ -615,30 +796,55 @@ export default function GiftCardSalesHistory({
                         </div>
                       )}
                     </td>
-                    <td className="py-3 px-3.5 text-right whitespace-nowrap">
+                    <td className="py-3 px-3 text-right whitespace-nowrap">
+                      <span
+                        data-testid="sales-used-amount"
+                        className={`font-bold ${
+                          item.usedAmount > 0 ? 'text-[#775a19]' : 'text-[#8d9691]'
+                        }`}
+                      >
+                        ${formatUsd(item.usedAmount)}
+                      </span>
+                    </td>
+                    <td className="py-3 px-3 text-right whitespace-nowrap">
                       <span className="font-bold text-[#1b2e24]">
                         ${formatUsd(item.currentBalance)}
                       </span>
                     </td>
-                    <td className="py-3 px-3.5 whitespace-nowrap">
-                      <span
-                        className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold border ${getStatusBadgeClass(
-                          item.status
-                        )}`}
-                      >
-                        {formatCardStatus(item.status, lang)}
-                      </span>
-                    </td>
-                    <td className="py-3 px-3.5 whitespace-nowrap text-[11px] text-[#5c6560]">
-                      <div>{lang === 'ko' ? '유효기간: 무제한' : 'No Expiration'}</div>
-                      {item.scheduledDeliveryDate && (
-                        <div className="text-[10px] text-[#775a19] font-medium mt-0.5">
-                          {lang === 'ko' ? '예약발송:' : 'Scheduled:'} {item.scheduledDeliveryDate}
-                        </div>
+                    <td className="py-3 px-3 whitespace-nowrap space-y-1.5">
+                      <div>
+                        <span
+                          className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold border ${getStatusBadgeClass(
+                            item.status
+                          )}`}
+                        >
+                          {formatCardStatus(item.status, lang)}
+                        </span>
+                      </div>
+                      {item.status === 'ACTIVE' && item.maxRefundableAmount > 0 && (
+                        <button
+                          type="button"
+                          data-testid="sales-refund-btn"
+                          onClick={() => openRefundModal(item)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-rose-300 bg-rose-50 hover:bg-rose-100 text-rose-700 text-[10px] font-bold transition cursor-pointer"
+                        >
+                          <RotateCcw className="w-3 h-3" />
+                          <span>{lang === 'ko' ? '환불 (Refund)' : 'Refund'}</span>
+                        </button>
                       )}
-                      {item.deliveryStatus && (
-                        <div className="text-[10px] text-[#737874] mt-0.5">
-                          {formatDeliveryStatus(item.deliveryStatus, lang)}
+                      {typeof item.refundedAmount === 'number' && item.refundedAmount > 0 && (
+                        <div
+                          data-testid="sales-refunded-info"
+                          className="text-[10px] text-rose-700 font-semibold leading-snug"
+                        >
+                          <div>
+                            {lang === 'ko' ? '환불액:' : 'Refunded:'} ${formatUsd(item.refundedAmount)}
+                          </div>
+                          {item.refundedAt && (
+                            <div className="text-[9px] text-[#737874] font-normal">
+                              {formatTxTimestamp(item.refundedAt, lang)}
+                            </div>
+                          )}
                         </div>
                       )}
                     </td>
@@ -667,37 +873,88 @@ export default function GiftCardSalesHistory({
                     <div className="text-[11px] text-[#5c6560] break-all">
                       {item.buyerEmail || '-'}
                     </div>
+                    {item.buyerPhone && (
+                      <div
+                        data-testid="sales-buyer-phone"
+                        className="inline-flex items-center gap-1 text-[11px] text-[#1b2e24] font-mono mt-0.5"
+                      >
+                        <Phone className="w-3 h-3 text-[#775a19]" />
+                        <span>{item.buyerPhone}</span>
+                      </div>
+                    )}
                   </div>
-                  <span
-                    className={`shrink-0 inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold border ${getStatusBadgeClass(
-                      item.status
-                    )}`}
-                  >
-                    {formatCardStatus(item.status, lang)}
-                  </span>
+                  <div className="flex flex-col items-end gap-1.5 shrink-0">
+                    <span
+                      className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold border ${getStatusBadgeClass(
+                        item.status
+                      )}`}
+                    >
+                      {formatCardStatus(item.status, lang)}
+                    </span>
+                    {item.status === 'ACTIVE' && item.maxRefundableAmount > 0 && (
+                      <button
+                        type="button"
+                        data-testid="sales-refund-btn"
+                        onClick={() => openRefundModal(item)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-rose-300 bg-rose-50 hover:bg-rose-100 text-rose-700 text-[10px] font-bold transition cursor-pointer"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        <span>{lang === 'ko' ? '환불 (Refund)' : 'Refund'}</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
 
-                <div className="grid grid-cols-2 gap-2 p-2.5 rounded-xl bg-[#fef1e9]/70 border border-[#ece0d8]">
+                <div className="grid grid-cols-3 gap-2 p-2.5 rounded-xl bg-[#fef1e9]/70 border border-[#ece0d8]">
                   <div>
                     <span className="block text-[10px] text-[#737874]">
-                      {lang === 'ko' ? '결제 금액' : 'Paid Amount'}
+                      {lang === 'ko' ? '결제 금액' : 'Paid'}
                     </span>
                     <strong className="text-sm text-[#061910]">${formatUsd(item.paidAmount)}</strong>
                     {item.initialBalance !== item.paidAmount && (
                       <span className="block text-[10px] text-[#775a19]">
-                        {lang === 'ko' ? '액면' : 'Value'} ${formatUsd(item.initialBalance)}
+                        {lang === 'ko' ? '액면' : 'Val'} ${formatUsd(item.initialBalance)}
                       </span>
                     )}
                   </div>
+                  <div className="text-center">
+                    <span className="block text-[10px] text-[#737874]">
+                      {lang === 'ko' ? '사용금액' : 'Used'}
+                    </span>
+                    <strong
+                      data-testid="sales-used-amount"
+                      className={`text-sm ${item.usedAmount > 0 ? 'text-[#775a19]' : 'text-[#8d9691]'}`}
+                    >
+                      ${formatUsd(item.usedAmount)}
+                    </strong>
+                  </div>
                   <div className="text-right">
                     <span className="block text-[10px] text-[#737874]">
-                      {lang === 'ko' ? '현재 잔액' : 'Current Balance'}
+                      {lang === 'ko' ? '현재 잔액' : 'Balance'}
                     </span>
                     <strong className="text-sm text-[#1b2e24]">
                       ${formatUsd(item.currentBalance)}
                     </strong>
                   </div>
                 </div>
+
+                {typeof item.refundedAmount === 'number' && item.refundedAmount > 0 && (
+                  <div
+                    data-testid="sales-refunded-info"
+                    className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-[11px] text-rose-800 flex items-center justify-between gap-2"
+                  >
+                    <span className="font-bold">
+                      {lang === 'ko'
+                        ? `환불 완료: $${formatUsd(item.refundedAmount)}`
+                        : `Refunded: $${formatUsd(item.refundedAmount)}`}
+                    </span>
+                    {item.refundedAt && (
+                      <span className="text-[10px] text-rose-600">
+                        {formatTxTimestamp(item.refundedAt, lang)}
+                      </span>
+                    )}
+                  </div>
+                )}
 
                 <div className="space-y-2 text-xs">
                   <div>
@@ -713,10 +970,8 @@ export default function GiftCardSalesHistory({
                         {lang === 'ko' ? '수신자:' : 'Recipient:'}{' '}
                       </span>
                       {item.recipientType === 'gift'
-                        ? `${item.recipientName || '-'}${item.recipientEmail ? ` (${item.recipientEmail})` : ''}`
-                        : lang === 'ko'
-                          ? '본인 사용'
-                          : 'Self'}
+                        ? `${item.recipientName || '-'}${item.recipientEmail ? ` (${item.recipientEmail})` : ''}${item.recipientPhone ? ` · ${item.recipientPhone}` : ''}`
+                        : `${lang === 'ko' ? '본인 사용' : 'Self'}${item.recipientPhone ? ` · ${item.recipientPhone}` : ''}`}
                     </div>
                     <div>
                       {lang === 'ko' ? '만료: 무제한' : 'No Expiration'}
@@ -727,6 +982,19 @@ export default function GiftCardSalesHistory({
                       )}
                     </div>
                   </div>
+
+                  {item.message && (
+                    <div
+                      data-testid="sales-personal-message"
+                      className="p-2.5 rounded-xl bg-[#fef1e9] border border-[#e5c9a8] text-[11px] text-[#201b16] whitespace-pre-line break-words"
+                    >
+                      <span className="inline-flex items-center gap-1 font-bold text-[10px] uppercase tracking-wider text-[#775a19] block mb-0.5">
+                        <MessageSquareText className="w-3 h-3" />
+                        <span>{lang === 'ko' ? 'Gift Card 메시지' : 'Gift Card Message'}</span>
+                      </span>
+                      {item.message}
+                    </div>
+                  )}
 
                   {item.stripePaymentIntentId && (
                     <div className="pt-1 border-t border-[#ece0d8]/60">{renderStripeRef(item)}</div>
@@ -775,6 +1043,136 @@ export default function GiftCardSalesHistory({
               <ChevronRight className="w-3.5 h-3.5" />
             </button>
           </div>
+        </div>
+      )}
+
+      {/* 기프트카드 환불 확인 모달 */}
+      {refundTarget && (
+        <div
+          data-testid="sales-refund-modal"
+          className="fixed inset-0 z-50 bg-[#061910]/65 backdrop-blur-sm flex items-center justify-center p-4"
+        >
+          <form
+            onSubmit={handleConfirmRefund}
+            className="w-full max-w-md bg-white rounded-3xl border border-[#ece0d8] shadow-2xl p-6 space-y-4 text-xs"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <span className="text-[10px] font-bold uppercase tracking-wider text-rose-700 block">
+                  {lang === 'ko' ? '기프트카드 환불 처리' : 'Process Gift Card Refund'}
+                </span>
+                <h3 className="font-serif-luxury text-xl font-semibold text-[#061910] mt-0.5">
+                  {refundTarget.maskedCode}
+                </h3>
+              </div>
+              <button
+                type="button"
+                disabled={isRefunding}
+                onClick={closeRefundModal}
+                className="p-1.5 rounded-lg text-[#5c6560] hover:bg-[#fef1e9] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-3.5 rounded-2xl bg-[#fef1e9] border border-[#ece0d8] space-y-1.5">
+              <div className="flex justify-between">
+                <span className="text-[#5c6560]">{lang === 'ko' ? '구매자' : 'Buyer'}</span>
+                <strong className="text-[#061910]">{refundTarget.buyerName}</strong>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-[#5c6560]">{lang === 'ko' ? '결제 금액 / 액면가' : 'Paid / Face Value'}</span>
+                <strong className="text-[#061910]">
+                  ${formatUsd(refundTarget.paidAmount)} / ${formatUsd(refundTarget.initialBalance)}
+                </strong>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-[#5c6560]">{lang === 'ko' ? '사용금액 / 남은 잔액' : 'Used / Balance'}</span>
+                <strong className="text-[#1b2e24]">
+                  ${formatUsd(refundTarget.usedAmount)} / ${formatUsd(refundTarget.currentBalance)}
+                </strong>
+              </div>
+            </div>
+
+            <div className="space-y-3">
+              <div>
+                <label className="block font-bold text-[#061910] mb-1">
+                  {lang === 'ko'
+                    ? `환불 금액 (USD · 최대 $${formatUsd(refundTarget.maxRefundableAmount)})`
+                    : `Refund Amount (USD · Max $${formatUsd(refundTarget.maxRefundableAmount)})`}
+                </label>
+                <div className="relative">
+                  <span className="absolute left-3 top-1/2 -translate-y-1/2 font-bold text-[#737874]">
+                    $
+                  </span>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0.01"
+                    max={refundTarget.maxRefundableAmount}
+                    required
+                    disabled={isRefunding}
+                    value={refundAmountInput}
+                    onChange={(e) => setRefundAmountInput(e.target.value)}
+                    className="w-full pl-7 pr-3 py-2 rounded-xl border border-[#c2c8c2] bg-white font-mono font-bold text-[#061910] focus:outline-none focus:ring-2 focus:ring-rose-400"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-medium text-[#424844] mb-1">
+                  {lang === 'ko' ? '환불 사유 (선택)' : 'Refund Reason (Optional)'}
+                </label>
+                <input
+                  type="text"
+                  maxLength={200}
+                  disabled={isRefunding}
+                  value={refundReasonInput}
+                  onChange={(e) => setRefundReasonInput(e.target.value)}
+                  placeholder={
+                    lang === 'ko' ? '예: 고객 단순 변심 환불 요청' : 'e.g. Customer requested refund'
+                  }
+                  className="w-full px-3 py-2 rounded-xl border border-[#c2c8c2] bg-white text-[#061910] focus:outline-none focus:ring-2 focus:ring-[#c5a059]"
+                />
+              </div>
+
+              <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-900 leading-relaxed">
+                {lang === 'ko'
+                  ? '환불 확정 시 Stripe 결제가 환불되고, 이 기프트 카드의 잔액은 즉시 $0.00(취소됨)으로 변경되어 재사용할 수 없습니다.'
+                  : 'Confirming this refund will refund the Stripe charge and immediately set this gift card balance to $0.00 (Cancelled). This cannot be undone.'}
+              </div>
+
+              {refundError && (
+                <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 font-medium">
+                  {refundError}
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#ece0d8]">
+              <button
+                type="button"
+                disabled={isRefunding}
+                onClick={closeRefundModal}
+                className="px-4 py-2 rounded-xl border border-[#d6c9bf] bg-white text-[#424844] font-semibold hover:bg-[#fef1e9] cursor-pointer disabled:opacity-50"
+              >
+                {lang === 'ko' ? '취소' : 'Cancel'}
+              </button>
+              <button
+                type="submit"
+                data-testid="sales-refund-confirm"
+                disabled={isRefunding}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-rose-700 hover:bg-rose-800 text-white font-bold cursor-pointer disabled:opacity-50"
+              >
+                {isRefunding ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <RotateCcw className="w-3.5 h-3.5" />
+                )}
+                <span>{lang === 'ko' ? '환불 확정' : 'Confirm Refund'}</span>
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>

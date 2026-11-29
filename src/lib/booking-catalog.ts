@@ -14,6 +14,19 @@ export const BOOKING_POLICY_VERSION = 'v1-24h-50pct';
 export const STUDIO_CONTACT_PHONE_DISPLAY = '(551) 305-4770';
 export const STUDIO_CONTACT_PHONE_E164 = '+15513054770';
 
+export const SAME_DAY_MIN_LEAD_MINUTES_BY_BRANCH: Partial<Record<BranchId, number>> = {
+  manhattan: 180,
+};
+
+export function getSameDayMinLeadMinutes(branchId: BranchId): number | null {
+  const lead = SAME_DAY_MIN_LEAD_MINUTES_BY_BRANCH[branchId];
+  return typeof lead === 'number' && lead > 0 ? lead : null;
+}
+
+export function isSameDayOnlineBookingAllowed(branchId: BranchId): boolean {
+  return getSameDayMinLeadMinutes(branchId) !== null;
+}
+
 export const OPENING_PROMO_CONFIG = {
   enabled: true,
   id: 'opening-15-nov30',
@@ -1117,6 +1130,31 @@ export function getNyCurrentMinutes(nowMs: number = Date.now()): number {
   const hour = Number(parts.find((p) => p.type === 'hour')?.value ?? '0') % 24;
   const minute = Number(parts.find((p) => p.type === 'minute')?.value ?? '0');
   return hour * 60 + minute;
+}
+
+export function getNyCurrentSeconds(nowMs: number = Date.now()): number {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/New_York',
+    hour12: false,
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  }).formatToParts(new Date(nowMs));
+  const hour = Number(parts.find((p) => p.type === 'hour')?.value ?? '0') % 24;
+  const minute = Number(parts.find((p) => p.type === 'minute')?.value ?? '0');
+  const second = Number(parts.find((p) => p.type === 'second')?.value ?? '0');
+  return hour * 3600 + minute * 60 + second;
+}
+
+export function getSameDayEarliestStartMin(
+  branchId: BranchId,
+  nowMs: number = Date.now()
+): number | null {
+  const leadMin = getSameDayMinLeadMinutes(branchId);
+  if (leadMin === null) return null;
+  const currentNySec = getNyCurrentSeconds(nowMs);
+  const subSecMs = ((nowMs % 1000) + 1000) % 1000;
+  return Math.ceil((currentNySec * 1000 + subSecMs + leadMin * 60_000) / 60_000);
 }
 
 export function getSlotKeysForRange(startMin: number, occupiedEndMin: number): number[] {

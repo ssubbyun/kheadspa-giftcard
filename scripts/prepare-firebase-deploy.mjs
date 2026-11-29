@@ -147,6 +147,7 @@ async function main() {
     STRIPE_SECRET_KEY:
       targetEnv.STRIPE_SECRET_KEY ||
       (target === 'production' ? 'sk_live_placeholder' : 'sk_test_sample'),
+    STRIPE_WEBHOOK_SECRET: targetEnv.STRIPE_WEBHOOK_SECRET || '',
     ALLOW_DEMO_CHECKOUT:
       target === 'production'
         ? 'false'
@@ -169,6 +170,16 @@ async function main() {
       (target === 'production'
         ? 'K-headspa & wellness <noreply@kheadspawellness.com>'
         : 'K-headspa & wellness [TEST] <noreply@kheadspawellness.com>'),
+    SMS_PROVIDER: targetEnv.SMS_PROVIDER || 'auto',
+    GIFT_SMS_PROVIDER: targetEnv.GIFT_SMS_PROVIDER || '',
+    BOOKING_SMS_PROVIDER: targetEnv.BOOKING_SMS_PROVIDER || '',
+    SMS_INCLUDE_LINKS: targetEnv.SMS_INCLUDE_LINKS || 'auto',
+    QUO_API_KEY: targetEnv.QUO_API_KEY || '',
+    QUO_PHONE_NUMBER_ID: targetEnv.QUO_PHONE_NUMBER_ID || '',
+    QUO_FROM_NUMBER: targetEnv.QUO_FROM_NUMBER || '',
+    QUO_USER_ID: targetEnv.QUO_USER_ID || '',
+    QUO_BASE_URL: targetEnv.QUO_BASE_URL || 'https://api.quo.com/v1',
+    QUO_INBOX_STATUS: targetEnv.QUO_INBOX_STATUS || 'done',
     TWILIO_ACCOUNT_SID: targetEnv.TWILIO_ACCOUNT_SID || '',
     TWILIO_AUTH_TOKEN: targetEnv.TWILIO_AUTH_TOKEN || '',
     TWILIO_FROM_NUMBER: targetEnv.TWILIO_FROM_NUMBER || '',

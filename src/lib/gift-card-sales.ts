@@ -2,10 +2,18 @@ import { GiftCard } from '@/types/gift-card';
 import {
   getAppEnv,
   getErrorMessage,
+  isValidDollarCents,
   maskGiftCardCode,
+  normalizeGiftCardCode,
   validateCodeEnvironmentMatch,
 } from './barcode';
-import { getTodayEstDateString, listGiftCardsAsync } from './storage';
+import {
+  getGiftCardByCodeAsync,
+  getTodayEstDateString,
+  listGiftCardsAsync,
+  refundGiftCardAsync,
+} from './storage';
+import { createStripeRefund } from './stripe';
 
 export type SalesDatePreset = 'all' | 'today' | '7d' | '30d' | 'custom';
 export type SalesStatusFilter = 'ALL' | 'ACTIVE' | 'EXHAUSTED' | 'CANCELLED' | 'EXPIRED';
@@ -34,12 +42,16 @@ export interface GiftCardSaleItem {
   buyerPhone?: string;
   paidAmount: number;
   initialBalance: number;
+  usedAmount: number;
   currentBalance: number;
+  maxRefundableAmount: number;
   currency: 'USD';
   status: GiftCard['status'];
   recipientType: 'self' | 'gift';
   recipientName?: string;
   recipientEmail?: string;
+  recipientPhone?: string;
+  message?: string;
   scheduledDeliveryDate?: string;
   deliveryStatus?: GiftCard['deliveryStatus'];
   expiresAt: string | null;
@@ -47,13 +59,21 @@ export interface GiftCardSaleItem {
   stripeDashboardUrl?: string;
   promotionId?: string;
   designId?: GiftCard['designId'];
+  cancelledBalance?: number;
+  refundedAmount?: number;
+  refundedAt?: string;
+  refundReason?: string;
+  refundedBy?: string;
+  stripeRefundId?: string;
 }
 
 export interface GiftCardSalesSummary {
   totalCount: number;
   totalPaidAmount: number;
   totalFaceValue: number;
+  totalUsedAmount: number;
   totalRemainingBalance: number;
+  totalRefundedAmount: number;
   activeCount: number;
   exhaustedCount: number;
   cancelledCount: number;
@@ -159,6 +179,30 @@ function normalizePageSize(raw: unknown): number {
   return Math.min(100, Math.max(1, Math.floor(n)));
 }
 
+export function computeUsedAmount(card: GiftCard): number {
+  const initial = roundCents(card.initialBalance || 0);
+  const current = roundCents(card.currentBalance || 0);
+  const cancelled =
+    typeof card.cancelledBalance === 'number' && Number.isFinite(card.cancelledBalance)
+      ? roundCents(card.cancelledBalance)
+      : 0;
+  return roundCents(Math.max(0, initial - current - cancelled));
+}
+
+export function computeMaxRefundableAmount(card: GiftCard): number {
+  if (!card || card.status !== 'ACTIVE' || card.refundedAt) return 0;
+  const current = roundCents(card.currentBalance || 0);
+  if (current <= 0) return 0;
+  const initial = roundCents(card.initialBalance || 0);
+  const paid =
+    typeof card.paidAmount === 'number' && Number.isFinite(card.paidAmount)
+      ? roundCents(card.paidAmount)
+      : initial;
+  if (paid <= 0 || initial <= 0) return 0;
+  if (current >= initial) return paid;
+  return roundCents(Math.min(paid, Math.max(0, paid * (current / initial))));
+}
+
 function toSaleItem(card: GiftCard): GiftCardSaleItem {
   const paidAmount =
     typeof card.paidAmount === 'number' && Number.isFinite(card.paidAmount)
@@ -166,6 +210,8 @@ function toSaleItem(card: GiftCard): GiftCardSaleItem {
       : roundCents(card.initialBalance);
   const initialBalance = roundCents(card.initialBalance);
   const currentBalance = roundCents(card.currentBalance);
+  const usedAmount = computeUsedAmount(card);
+  const maxRefundableAmount = computeMaxRefundableAmount(card);
   const recipientType = card.recipientType === 'gift' ? 'gift' : 'self';
 
   return {
@@ -178,12 +224,16 @@ function toSaleItem(card: GiftCard): GiftCardSaleItem {
     buyerPhone: card.buyerPhone,
     paidAmount,
     initialBalance,
+    usedAmount,
     currentBalance,
+    maxRefundableAmount,
     currency: card.currency || 'USD',
     status: card.status,
     recipientType,
     recipientName: card.recipientName,
     recipientEmail: card.recipientEmail,
+    recipientPhone: card.recipientPhone,
+    message: card.message,
     scheduledDeliveryDate: card.scheduledDeliveryDate,
     deliveryStatus: card.deliveryStatus,
     expiresAt: null,
@@ -191,6 +241,12 @@ function toSaleItem(card: GiftCard): GiftCardSaleItem {
     stripeDashboardUrl: buildStripeDashboardUrl(card.stripePaymentIntentId),
     promotionId: card.promotionId,
     designId: card.designId || 'signature-gold',
+    cancelledBalance: card.cancelledBalance,
+    refundedAmount: card.refundedAmount,
+    refundedAt: card.refundedAt,
+    refundReason: card.refundReason,
+    refundedBy: card.refundedBy,
+    stripeRefundId: card.stripeRefundId,
   };
 }
 
@@ -250,15 +306,25 @@ export function filterAndPaginateGiftCardSales(
         const haystacks = [
           card.buyerName || '',
           card.buyerEmail || '',
+          card.buyerPhone || '',
           card.recipientName || '',
           card.recipientEmail || '',
+          card.recipientPhone || '',
+          card.message || '',
           card.code || '',
           card.stripePaymentIntentId || '',
         ];
         const directMatch = haystacks.some((val) => val.toLowerCase().includes(searchLower));
         if (!directMatch) {
           const codeCompact = (card.code || '').toLowerCase().replace(/[-\s]+/g, '');
-          if (!searchCompact || !codeCompact.includes(searchCompact)) {
+          const searchDigits = rawSearch.replace(/\D/g, '');
+          const buyerPhoneDigits = (card.buyerPhone || '').replace(/\D/g, '');
+          const recipientPhoneDigits = (card.recipientPhone || '').replace(/\D/g, '');
+          const phoneDigitsMatch =
+            searchDigits.length >= 4 &&
+            (buyerPhoneDigits.includes(searchDigits) ||
+              recipientPhoneDigits.includes(searchDigits));
+          if (!phoneDigitsMatch && (!searchCompact || !codeCompact.includes(searchCompact))) {
             return false;
           }
         }
@@ -271,7 +337,9 @@ export function filterAndPaginateGiftCardSales(
     totalCount: filtered.length,
     totalPaidAmount: 0,
     totalFaceValue: 0,
+    totalUsedAmount: 0,
     totalRemainingBalance: 0,
+    totalRefundedAmount: 0,
     activeCount: 0,
     exhaustedCount: 0,
     cancelledCount: 0,
@@ -285,7 +353,11 @@ export function filterAndPaginateGiftCardSales(
         : card.initialBalance || 0;
     summary.totalPaidAmount += paid;
     summary.totalFaceValue += card.initialBalance || 0;
+    summary.totalUsedAmount += computeUsedAmount(card);
     summary.totalRemainingBalance += card.currentBalance || 0;
+    if (typeof card.refundedAmount === 'number' && Number.isFinite(card.refundedAmount)) {
+      summary.totalRefundedAmount += card.refundedAmount;
+    }
     if (card.status === 'ACTIVE') summary.activeCount += 1;
     else if (card.status === 'EXHAUSTED') summary.exhaustedCount += 1;
     else if (card.status === 'CANCELLED') summary.cancelledCount += 1;
@@ -294,7 +366,9 @@ export function filterAndPaginateGiftCardSales(
 
   summary.totalPaidAmount = roundCents(summary.totalPaidAmount);
   summary.totalFaceValue = roundCents(summary.totalFaceValue);
+  summary.totalUsedAmount = roundCents(summary.totalUsedAmount);
   summary.totalRemainingBalance = roundCents(summary.totalRemainingBalance);
+  summary.totalRefundedAmount = roundCents(summary.totalRefundedAmount);
 
   const dirMul = sortDir === 'asc' ? 1 : -1;
   const sorted = [...filtered].sort((a, b) => {
@@ -360,6 +434,109 @@ export async function handleListGiftCardSales(
       status: 500,
       body: {
         error: getErrorMessage(err, '기프트 카드 판매 내역 조회 중 오류가 발생했습니다.'),
+      },
+    };
+  }
+}
+
+export async function handleRefundGiftCard(payload: {
+  code?: unknown;
+  refundAmount?: unknown;
+  staffName?: unknown;
+  reason?: unknown;
+}): Promise<{ status: number; body: Record<string, unknown> }> {
+  try {
+    const rawCode = typeof payload.code === 'string' ? payload.code : '';
+    const code = normalizeGiftCardCode(rawCode);
+    if (!code) {
+      return { status: 400, body: { error: '환불할 기프트 카드 코드를 입력해 주세요.' } };
+    }
+
+    const envCheck = validateCodeEnvironmentMatch(code);
+    if (!envCheck.allowed) {
+      return { status: 400, body: { error: envCheck.reason } };
+    }
+
+    const { card } = await getGiftCardByCodeAsync(code);
+    if (!card) {
+      return { status: 404, body: { error: '일치하는 기프트 카드를 찾을 수 없습니다.' } };
+    }
+
+    if (card.status === 'CANCELLED' || card.refundedAt) {
+      return { status: 400, body: { error: '이미 환불 또는 취소 처리된 기프트 카드입니다.' } };
+    }
+
+    const maxRefundable = computeMaxRefundableAmount(card);
+    if (card.currentBalance <= 0 || maxRefundable <= 0) {
+      return {
+        status: 400,
+        body: { error: '잔액이 모두 소진되었거나 환불 가능한 금액이 없는 카드입니다.' },
+      };
+    }
+
+    let targetRefundAmount = maxRefundable;
+    if (payload.refundAmount !== undefined && payload.refundAmount !== null && payload.refundAmount !== '') {
+      const requested = Number(payload.refundAmount);
+      if (!isValidDollarCents(requested, 0.01, maxRefundable)) {
+        return {
+          status: 400,
+          body: {
+            error: `유효한 환불 금액을 입력해 주세요 ($0.01 ~ $${maxRefundable.toFixed(2)}).`,
+          },
+        };
+      }
+      targetRefundAmount = roundCents(requested);
+    }
+
+    const staffName =
+      typeof payload.staffName === 'string' && payload.staffName.trim()
+        ? payload.staffName.trim().slice(0, 80)
+        : 'Authorized Staff';
+    const reason =
+      typeof payload.reason === 'string' && payload.reason.trim()
+        ? payload.reason.trim().slice(0, 200)
+        : undefined;
+
+    const stripeRefund = await createStripeRefund({
+      paymentIntentId: card.stripePaymentIntentId,
+      amountInDollars: targetRefundAmount,
+      giftCardCode: card.code,
+      staffName,
+      reason,
+    });
+
+    const result = await refundGiftCardAsync({
+      code: card.code,
+      refundAmount: targetRefundAmount,
+      staffName,
+      reason,
+      stripeRefundId: stripeRefund.refundId,
+    });
+
+    if (!result.success || !result.card) {
+      return {
+        status: 400,
+        body: { error: result.message || '환불 처리에 실패했습니다.' },
+      };
+    }
+
+    return {
+      status: 200,
+      body: {
+        success: true,
+        message: result.message,
+        refundId: stripeRefund.refundId,
+        demoMode: stripeRefund.demoMode,
+        refundedAmount: result.refundedAmount ?? targetRefundAmount,
+        cancelledBalance: result.cancelledBalance ?? 0,
+        card: toSaleItem(result.card),
+      },
+    };
+  } catch (err: unknown) {
+    return {
+      status: 500,
+      body: {
+        error: getErrorMessage(err, '기프트 카드 환불 처리 중 오류가 발생했습니다.'),
       },
     };
   }

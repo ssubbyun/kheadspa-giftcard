@@ -24,9 +24,42 @@ export type GiftCardDesignId =
 export type DeliveryStatus =
   | 'SENT'
   | 'PENDING_SCHEDULED'
+  | 'SENDING'
+  | 'DISPATCHING'
   | 'PARTIAL'
   | 'SKIPPED_NO_CREDENTIALS'
   | 'FAILED';
+
+export type GiftCardIssuedVia = 'client' | 'webhook';
+
+export type PendingGiftOrderStatus = 'DRAFT' | 'ISSUED' | 'EXPIRED';
+
+export interface PendingGiftOrder {
+  paymentIntentId: string;
+  status: PendingGiftOrderStatus;
+  appEnv: 'production' | 'staging' | 'development';
+  faceValue: number;
+  expectedChargeAmount: number;
+  expectedChargeCents: number;
+  discountRate: number;
+  discountAmount: number;
+  promotionId?: string;
+  designId?: GiftCardDesignId;
+  buyerName: string;
+  buyerEmail: string;
+  buyerPhone?: string;
+  recipientType: 'self' | 'gift';
+  recipientName: string;
+  recipientEmail: string;
+  recipientPhone?: string;
+  message?: string;
+  scheduledDeliveryDate?: string;
+  giftCardCode?: string;
+  issuedVia?: GiftCardIssuedVia;
+  createdAt: string;
+  updatedAt: string;
+  expireAt?: Date | string;
+}
 
 export interface Promotion {
   id: string;
@@ -60,12 +93,29 @@ export interface GiftCard {
   message?: string;
   scheduledDeliveryDate?: string; // YYYY-MM-DD (EST)
   deliveryStatus?: DeliveryStatus;
+  issuedVia?: GiftCardIssuedVia;
   emailSentAt?: string;
   smsSentAt?: string;
+  lastEmailId?: string;
+  lastEmailError?: string | null;
+  lastEmailAttemptAt?: string;
+  buyerReceiptEmailId?: string;
+  lastSmsSid?: string;
+  lastSmsError?: string | null;
+  emailRetryCount?: number;
+  notificationLockUntil?: string | null;
+  scheduledLockUntil?: string | null;
+  scheduledRetryCount?: number;
   qrCodeDataUrl?: string;
   barcodeDataUrl?: string;
   stripePaymentIntentId?: string;
   promotionId?: string;
+  cancelledBalance?: number; // Unspent face value cancelled on refund
+  refundedAmount?: number; // Actual USD refunded to buyer / Stripe
+  refundedAt?: string;
+  refundReason?: string;
+  refundedBy?: string;
+  stripeRefundId?: string;
   createdAt: string;
   expiresAt: string | null; // null = Unlimited validity (Never expires)
 }

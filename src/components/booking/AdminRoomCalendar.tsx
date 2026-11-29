@@ -6,6 +6,8 @@ import {
   Calendar,
   CalendarCog,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Clock,
   DoorOpen,
   FileText,
@@ -93,6 +95,36 @@ function getTodayClient() {
   return typeof window !== 'undefined' ? getNyTodayDateKey() : '2026-01-01';
 }
 
+function shiftDateKey(dateKey: string, deltaDays: number): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateKey);
+  if (!m) return dateKey;
+  const utc = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]) + deltaDays, 12, 0, 0);
+  return new Date(utc).toISOString().slice(0, 10);
+}
+
+/**
+ * Returns the 7 date keys (Monday -> Sunday) for the week containing `dateKey`.
+ */
+function getMondayWeekDateKeys(dateKey: string): string[] {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateKey);
+  if (!m) return [dateKey];
+  const dt = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 12, 0, 0));
+  const dow = dt.getUTCDay(); // 0=Sun, 1=Mon, ..., 6=Sat
+  const offsetToMon = dow === 0 ? -6 : 1 - dow;
+  const monUtc = dt.getTime() + offsetToMon * 24 * 60 * 60 * 1000;
+  return Array.from({ length: 7 }, (_, i) =>
+    new Date(monUtc + i * 24 * 60 * 60 * 1000).toISOString().slice(0, 10)
+  );
+}
+
+const WEEKDAY_LABELS_KO = ['월', '화', '수', '목', '금', '토', '일'] as const;
+const WEEKDAY_LABELS_EN = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] as const;
+
+function formatShortMonthDay(dateKey: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateKey);
+  return m ? `${Number(m[2])}/${Number(m[3])}` : dateKey;
+}
+
 interface AdminRoomCalendarProps {
   staffPin: string;
   lang: 'ko' | 'en';
@@ -107,6 +139,7 @@ export default function AdminRoomCalendar({
   onOpenPosCheckout,
 }: AdminRoomCalendarProps) {
   const todayKey = useSyncExternalStore(subscribeNoop, getTodayClient, () => '2026-01-01');
+  const [viewMode, setViewMode] = useState<'day' | 'week'>('day');
   const [selectedDate, setSelectedDate] = useState('');
   const [branchFilter, setBranchFilter] = useState<'all' | BranchId>('all');
   const [bookings, setBookings] = useState<BookingRecord[]>([]);
@@ -116,6 +149,7 @@ export default function AdminRoomCalendar({
     activeCount: 0,
     canceledCount: 0,
     noShowCount: 0,
+    occupiedRoomSlots: 0,
     totalRevenueCents: 0,
   });
   const [loading, setLoading] = useState(false);
@@ -180,11 +214,21 @@ export default function AdminRoomCalendar({
   const [wkLabelKo, setWkLabelKo] = useState('');
 
   const activeDate = selectedDate || todayKey;
+  const weekDateKeys = getMondayWeekDateKeys(activeDate);
+  const weekStartKey = weekDateKeys[0] || activeDate;
+  const weekEndKey = weekDateKeys[weekDateKeys.length - 1] || activeDate;
 
   useEffect(() => {
     if (!staffPin || activeDate === '2026-01-01') return;
     let cancelled = false;
-    const qs = new URLSearchParams({ date: activeDate });
+    const qs =
+      viewMode === 'week'
+        ? new URLSearchParams({
+            startDate: weekStartKey,
+            endDate: weekEndKey,
+            ...(branchFilter !== 'all' ? { branchId: branchFilter } : {}),
+          })
+        : new URLSearchParams({ date: activeDate });
 
     fetch(`/api/bookings/admin?${qs.toString()}`, {
       cache: 'no-store',
@@ -220,7 +264,16 @@ export default function AdminRoomCalendar({
             setWeeklySchedulesList(data.schedule.weeklySchedules as BranchWeeklyScheduleRecord[]);
           }
         }
-        if (data.summary) setSummary(data.summary);
+        if (data.summary) {
+          setSummary({
+            totalBookings: data.summary.totalBookings ?? 0,
+            activeCount: data.summary.activeCount ?? 0,
+            canceledCount: data.summary.canceledCount ?? 0,
+            noShowCount: data.summary.noShowCount ?? 0,
+            occupiedRoomSlots: data.summary.occupiedRoomSlots ?? 0,
+            totalRevenueCents: data.summary.totalRevenueCents ?? 0,
+          });
+        }
         setLoading(false);
       })
       .catch(() => {
@@ -233,7 +286,7 @@ export default function AdminRoomCalendar({
     return () => {
       cancelled = true;
     };
-  }, [staffPin, activeDate, branchFilter, reloadTick, lang, managerEmail]);
+  }, [staffPin, activeDate, viewMode, weekStartKey, weekEndKey, branchFilter, reloadTick, lang, managerEmail]);
 
   const triggerReload = () => {
     setLoading(true);
@@ -680,32 +733,145 @@ export default function AdminRoomCalendar({
 
   const visibleRooms =
     branchFilter === 'all' ? ROOMS : getBranchRooms(branchFilter);
+  const visibleRoomIdSet = new Set(visibleRooms.map((r) => r.id));
+
+  // Filter summary metrics strictly to the active branchFilter (All 5 Rooms vs single studio)
+  const filteredBookingsForScope = bookings.filter((b) =>
+    branchFilter === 'all' ? true : b.branchId === branchFilter || visibleRoomIdSet.has(b.roomId)
+  );
+  const primaryScopedBookings = filteredBookingsForScope.filter(
+    (b) => b.bookingRole !== 'companion'
+  );
+  const activePrimaryScoped = primaryScopedBookings.filter(
+    (b) => b.status === 'CONFIRMED' || b.status === 'COMPLETED'
+  );
+  const activeAllScoped = filteredBookingsForScope.filter(
+    (b) => b.status === 'CONFIRMED' || b.status === 'COMPLETED'
+  );
+  const displaySummary =
+    branchFilter === 'all'
+      ? summary
+      : {
+          totalBookings: primaryScopedBookings.length,
+          activeCount: activePrimaryScoped.length,
+          canceledCount: primaryScopedBookings.filter((b) => b.status === 'CANCELED').length,
+          noShowCount: primaryScopedBookings.filter((b) => b.status === 'NO_SHOW').length,
+          occupiedRoomSlots: activeAllScoped.length,
+          totalRevenueCents: activePrimaryScoped.reduce((acc, b) => acc + b.subtotalCents, 0),
+        };
+
+  const navigateStep = (deltaDays: number) => {
+    const nextDate = shiftDateKey(activeDate, deltaDays);
+    setLoading(true);
+    setSelectedDate(nextDate);
+    if (manualOpen) {
+      setManualStartMin(findFirstAvailableManualSlot(manualBranch, manualServiceId, nextDate));
+    }
+  };
 
   return (
     <div className="space-y-6">
       {/* Controls & Summary */}
       <div className="flex flex-wrap items-center justify-between gap-3 p-4 rounded-2xl bg-[#fef1e9] border border-[#ece0d8]">
         <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center gap-1.5 bg-white px-3 py-2 rounded-xl border border-[#d6c9bf]">
-            <Calendar className="w-4 h-4 text-[#775a19]" />
-            <input
-              type="date"
-              value={activeDate}
-              onChange={(e) => {
-                const nextDate = e.target.value;
-                setLoading(true);
-                setSelectedDate(nextDate);
-                if (manualOpen) {
-                  setManualStartMin(
-                    findFirstAvailableManualSlot(manualBranch, manualServiceId, nextDate)
-                  );
+          {/* 일간 / 주간 보기 전환 토글 */}
+          <div
+            data-testid="room-view-toggle"
+            className="inline-flex p-0.5 rounded-xl bg-white border border-[#d6c9bf] text-xs font-semibold"
+          >
+            <button
+              type="button"
+              data-testid="room-view-day"
+              onClick={() => {
+                if (viewMode !== 'day') {
+                  setLoading(true);
+                  setViewMode('day');
                 }
               }}
-              className="text-xs font-semibold text-[#061910] focus:outline-none"
-            />
+              className={`px-3 py-1.5 rounded-lg transition cursor-pointer ${
+                viewMode === 'day'
+                  ? 'bg-[#061910] text-white shadow-sm'
+                  : 'text-[#424844] hover:text-[#061910]'
+              }`}
+            >
+              {lang === 'ko' ? '일간' : 'Daily'}
+            </button>
+            <button
+              type="button"
+              data-testid="room-view-week"
+              onClick={() => {
+                if (viewMode !== 'week') {
+                  setLoading(true);
+                  setViewMode('week');
+                }
+              }}
+              className={`px-3 py-1.5 rounded-lg transition cursor-pointer ${
+                viewMode === 'week'
+                  ? 'bg-[#061910] text-white shadow-sm'
+                  : 'text-[#424844] hover:text-[#061910]'
+              }`}
+            >
+              {lang === 'ko' ? '주간 (월~일)' : 'Weekly (Mon–Sun)'}
+            </button>
+          </div>
+
+          {/* 이전 / 날짜 선택 / 다음 / 오늘 */}
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              data-testid="room-nav-prev"
+              onClick={() => navigateStep(viewMode === 'week' ? -7 : -1)}
+              className="p-2 rounded-xl border border-[#d6c9bf] bg-white hover:bg-stone-50 cursor-pointer"
+              title={viewMode === 'week' ? (lang === 'ko' ? '이전 주' : 'Previous week') : (lang === 'ko' ? '이전 날' : 'Previous day')}
+            >
+              <ChevronLeft className="w-4 h-4 text-[#061910]" />
+            </button>
+
+            <div className="flex items-center gap-1.5 bg-white px-3 py-2 rounded-xl border border-[#d6c9bf]">
+              <Calendar className="w-4 h-4 text-[#775a19]" />
+              <input
+                type="date"
+                value={activeDate}
+                onChange={(e) => {
+                  const nextDate = e.target.value;
+                  setLoading(true);
+                  setSelectedDate(nextDate);
+                  if (manualOpen) {
+                    setManualStartMin(
+                      findFirstAvailableManualSlot(manualBranch, manualServiceId, nextDate)
+                    );
+                  }
+                }}
+                className="text-xs font-semibold text-[#061910] focus:outline-none"
+              />
+            </div>
+
+            <button
+              type="button"
+              data-testid="room-nav-next"
+              onClick={() => navigateStep(viewMode === 'week' ? 7 : 1)}
+              className="p-2 rounded-xl border border-[#d6c9bf] bg-white hover:bg-stone-50 cursor-pointer"
+              title={viewMode === 'week' ? (lang === 'ko' ? '다음 주' : 'Next week') : (lang === 'ko' ? '다음 날' : 'Next day')}
+            >
+              <ChevronRight className="w-4 h-4 text-[#061910]" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                if (activeDate !== todayKey) {
+                  setLoading(true);
+                  setSelectedDate(todayKey);
+                }
+              }}
+              className="px-2.5 py-2 rounded-xl border border-[#d6c9bf] bg-white hover:bg-stone-50 text-[11px] font-semibold text-[#061910] cursor-pointer"
+            >
+              {viewMode === 'week' ? (lang === 'ko' ? '이번 주' : 'This Week') : (lang === 'ko' ? '오늘' : 'Today')}
+            </button>
           </div>
 
           <select
+            data-testid="room-branch-filter"
             value={branchFilter}
             onChange={(e) => {
               setLoading(true);
@@ -730,18 +896,36 @@ export default function AdminRoomCalendar({
 
         <div className="flex flex-wrap items-center gap-4 text-xs">
           <div>
-            <span className="text-[#5c6560]">{lang === 'ko' ? '확정/완료: ' : 'Active: '}</span>
-            <strong className="text-[#061910]">{summary.activeCount}</strong>
+            <span className="text-[#5c6560]">
+              {viewMode === 'week'
+                ? lang === 'ko'
+                  ? '주간 확정/완료: '
+                  : 'Weekly Active: '
+                : lang === 'ko'
+                  ? '확정/완료: '
+                  : 'Active: '}
+            </span>
+            <strong className="text-[#061910]">{displaySummary.activeCount}</strong>
           </div>
           <div>
             <span className="text-[#5c6560]">{lang === 'ko' ? '취소/노쇼: ' : 'Canceled/No-Show: '}</span>
             <strong className="text-rose-700">
-              {summary.canceledCount + summary.noShowCount}
+              {displaySummary.canceledCount + displaySummary.noShowCount}
             </strong>
           </div>
           <div>
-            <span className="text-[#5c6560]">{lang === 'ko' ? '매출: ' : 'Revenue: '}</span>
-            <strong className="text-emerald-800">{formatCentsUsd(summary.totalRevenueCents)}</strong>
+            <span className="text-[#5c6560]">
+              {viewMode === 'week'
+                ? lang === 'ko'
+                  ? '주간 매출: '
+                  : 'Weekly Revenue: '
+                : lang === 'ko'
+                  ? '매출: '
+                  : 'Revenue: '}
+            </span>
+            <strong className="text-emerald-800">
+              {formatCentsUsd(displaySummary.totalRevenueCents)}
+            </strong>
           </div>
           <button
             type="button"
@@ -753,8 +937,8 @@ export default function AdminRoomCalendar({
             }`}
           >
             {lang === 'ko'
-              ? `취소 건 ${showCanceled ? '숨기기' : '보기'} (${summary.canceledCount})`
-              : `${showCanceled ? 'Hide' : 'Show'} Canceled (${summary.canceledCount})`}
+              ? `취소 건 ${showCanceled ? '숨기기' : '보기'} (${displaySummary.canceledCount})`
+              : `${showCanceled ? 'Hide' : 'Show'} Canceled (${displaySummary.canceledCount})`}
           </button>
           <button
             type="button"
@@ -1732,7 +1916,266 @@ export default function AdminRoomCalendar({
         </div>
       )}
 
-      {/* 5-Room Columns */}
+      {/* Weekly View (5 Rooms x Mon-Sun 7 Days) OR Daily View (5-Room Columns) */}
+      {viewMode === 'week' ? (
+        <div data-testid="weekly-room-calendar" className="space-y-4">
+          {/* Weekly Range & Totals Strip */}
+          <div
+            data-testid="weekly-summary-bar"
+            className="p-3.5 rounded-2xl bg-[#f4f8f5] border border-[#d1e8d9] flex flex-wrap items-center justify-between gap-3 text-xs"
+          >
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="px-2.5 py-0.5 rounded-full bg-[#061910] text-white text-[10px] font-bold uppercase tracking-wider">
+                {lang === 'ko' ? '주간 보기' : 'Weekly View'}
+              </span>
+              <strong className="text-[#061910]">
+                {formatDateKeyUs(weekStartKey)} – {formatDateKeyUs(weekEndKey)}
+              </strong>
+              <span className="text-[#5c6560]">
+                ({lang === 'ko'
+                  ? `월~일 · ${visibleRooms.length}개 룸`
+                  : `Mon–Sun · ${visibleRooms.length} ${visibleRooms.length === 1 ? 'Room' : 'Rooms'}`})
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-4">
+              <span>
+                <span className="text-[#5c6560]">{lang === 'ko' ? '주간 예약: ' : 'Weekly Bookings: '}</span>
+                <strong className="text-[#061910]">{displaySummary.activeCount}</strong>
+              </span>
+              <span>
+                <span className="text-[#5c6560]">{lang === 'ko' ? '룸 슬롯: ' : 'Room Slots: '}</span>
+                <strong className="text-[#061910]">{displaySummary.occupiedRoomSlots}</strong>
+              </span>
+              <span>
+                <span className="text-[#5c6560]">{lang === 'ko' ? '주간 총 매출: ' : 'Weekly Total: '}</span>
+                <strong className="text-emerald-800">
+                  {formatCentsUsd(displaySummary.totalRevenueCents)}
+                </strong>
+              </span>
+            </div>
+          </div>
+
+          {/* 5 Rooms x Mon-Sun 7-Day Matrix */}
+          <div className="overflow-x-auto rounded-2xl border border-[#ece0d8] bg-white">
+            <table className="w-full min-w-[960px] text-left border-collapse table-fixed">
+              <thead>
+                <tr className="bg-[#fef1e9] border-b border-[#ece0d8] text-[11px] text-[#061910]">
+                  <th className="w-[155px] py-3 px-3 font-bold border-r border-[#ece0d8] sticky left-0 z-10 bg-[#fef1e9]">
+                    {lang === 'ko' ? '룸 / 지점' : 'Room / Studio'}
+                  </th>
+                  {weekDateKeys.map((dk, idx) => {
+                    const isToday = dk === todayKey;
+                    const dayActiveCount = filteredBookingsForScope.filter(
+                      (b) =>
+                        b.dateKey === dk &&
+                        b.bookingRole !== 'companion' &&
+                        (b.status === 'CONFIRMED' || b.status === 'COMPLETED')
+                    ).length;
+                    return (
+                      <th
+                        key={dk}
+                        className={`py-2.5 px-2 font-bold border-r border-[#ece0d8] text-center ${
+                          isToday ? 'bg-[#ffdea5]/45' : ''
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setLoading(true);
+                            setSelectedDate(dk);
+                            setViewMode('day');
+                          }}
+                          className="w-full flex flex-col items-center gap-0.5 hover:text-[#775a19] transition cursor-pointer"
+                          title={lang === 'ko' ? '일간 보기로 열기' : 'Open daily view'}
+                        >
+                          <span className="text-[10px] uppercase tracking-wider text-[#775a19]">
+                            {lang === 'ko' ? WEEKDAY_LABELS_KO[idx] : WEEKDAY_LABELS_EN[idx]}
+                          </span>
+                          <span className="text-xs font-bold text-[#061910]">
+                            {formatShortMonthDay(dk)}
+                          </span>
+                          <span className="text-[9px] font-semibold px-1.5 py-0.5 rounded-full bg-white/80 border border-[#ece0d8] text-[#5c6560]">
+                            {lang === 'ko' ? `${dayActiveCount}건` : `${dayActiveCount} bk`}
+                          </span>
+                        </button>
+                      </th>
+                    );
+                  })}
+                  <th className="w-[115px] py-3 px-2.5 font-bold text-right bg-[#f8ece4]">
+                    {lang === 'ko' ? '주간 합계' : 'Weekly Total'}
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#ece0d8] text-[11px]">
+                {visibleRooms.map((room) => {
+                  const roomWeekBookingsAll = bookings.filter((b) => b.roomId === room.id);
+                  const roomWeekActiveSlots = roomWeekBookingsAll.filter(
+                    (b) => b.status === 'CONFIRMED' || b.status === 'COMPLETED'
+                  );
+                  const roomWeekRevenueCents = roomWeekActiveSlots
+                    .filter((b) => b.bookingRole !== 'companion')
+                    .reduce((acc, b) => acc + b.subtotalCents, 0);
+
+                  return (
+                    <tr key={room.id} data-testid={`weekly-room-row-${room.id}`} className="align-top">
+                      <td className="py-3 px-3 border-r border-[#ece0d8] sticky left-0 z-10 bg-white">
+                        <div className="font-bold text-[#061910] flex items-center gap-1">
+                          <DoorOpen className="w-3.5 h-3.5 text-[#775a19] shrink-0" />
+                          <span className="truncate">{room.name}</span>
+                        </div>
+                        <div className="text-[10px] text-[#737874] mt-0.5">
+                          {lang === 'ko' ? BRANCHES[room.branchId].nameKo : BRANCHES[room.branchId].nameEn}
+                        </div>
+                      </td>
+
+                      {weekDateKeys.map((dk) => {
+                        const cellBookings = bookings.filter(
+                          (b) =>
+                            b.roomId === room.id &&
+                            b.dateKey === dk &&
+                            (showCanceled || b.status !== 'CANCELED')
+                        );
+                        const cellBlocks = blocks.filter(
+                          (blk) => blk.roomId === room.id && blk.dateKey === dk
+                        );
+                        const closed =
+                          dk !== '2026-01-01' && isRoomClosedOnDate(room.branchId, room.id, dk);
+                        const isToday = dk === todayKey;
+
+                        return (
+                          <td
+                            key={dk}
+                            data-room-closed={closed ? 'true' : 'false'}
+                            className={`p-1.5 border-r border-[#ece0d8] min-h-[84px] ${
+                              closed
+                                ? 'bg-stone-50/90'
+                                : isToday
+                                  ? 'bg-[#fff8f0]'
+                                  : 'bg-white'
+                            }`}
+                          >
+                            <div className="space-y-1">
+                              {cellBlocks.map((blk) => (
+                                <div
+                                  key={blk.id}
+                                  className="px-1.5 py-1 rounded-lg bg-stone-100 border border-stone-300 text-[10px] flex items-center justify-between gap-1"
+                                >
+                                  <span className="truncate text-stone-700 font-semibold">
+                                    {formatMinutesLabel(blk.startMin)} {blk.reason}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteBlock(blk.id)}
+                                    className="text-rose-600 cursor-pointer shrink-0"
+                                  >
+                                    <Trash2 className="w-2.5 h-2.5" />
+                                  </button>
+                                </div>
+                              ))}
+
+                              {cellBookings.length === 0 && cellBlocks.length === 0 ? (
+                                closed ? (
+                                  <div className="py-3 text-center text-[10px] font-medium text-stone-400">
+                                    {lang === 'ko' ? '휴무' : 'Closed'}
+                                  </div>
+                                ) : (
+                                  <div className="py-3 text-center text-[10px] text-stone-300">
+                                    —
+                                  </div>
+                                )
+                              ) : (
+                                cellBookings.map((bk) => {
+                                  const isCompanion = bk.bookingRole === 'companion';
+                                  const pillTone = isCompanion
+                                    ? bk.status === 'CONFIRMED'
+                                      ? 'bg-indigo-50 border-dashed border-indigo-300 text-indigo-950 hover:border-indigo-500'
+                                      : bk.status === 'COMPLETED'
+                                        ? 'bg-amber-50 border-dashed border-amber-300 text-amber-950'
+                                        : 'bg-stone-100 border-dashed border-stone-300 text-stone-500 opacity-65'
+                                    : bk.status === 'CONFIRMED'
+                                      ? 'bg-emerald-50 border-emerald-200 text-[#061910] hover:border-emerald-500'
+                                      : bk.status === 'COMPLETED'
+                                        ? 'bg-amber-50 border-amber-200 text-[#061910]'
+                                        : 'bg-stone-100 border-stone-200 text-stone-500 opacity-65';
+                                  return (
+                                    <button
+                                      key={bk.id}
+                                      type="button"
+                                      onClick={() => setSelectedBooking(bk)}
+                                      className={`w-full text-left px-1.5 py-1 rounded-lg border text-[10px] leading-tight space-y-0.5 cursor-pointer transition ${pillTone}`}
+                                    >
+                                      <div className="flex items-center justify-between gap-1 font-bold">
+                                        <span className="truncate">{formatMinutesLabel(bk.startMin)}</span>
+                                        {isCompanion && <Link2 className="w-2.5 h-2.5 text-indigo-700 shrink-0" />}
+                                      </div>
+                                      <div className="font-semibold truncate">{bk.customerName}</div>
+                                      <div className="text-[9px] text-[#5c6560] truncate">
+                                        {bk.items[0]?.nameEn || ''}
+                                      </div>
+                                    </button>
+                                  );
+                                })
+                              )}
+                            </div>
+                          </td>
+                        );
+                      })}
+
+                      <td className="py-3 px-2.5 text-right bg-[#fef1e9]/45 whitespace-nowrap">
+                        <div className="font-bold text-[#061910]">
+                          {lang === 'ko'
+                            ? `${roomWeekActiveSlots.length}슬롯`
+                            : `${roomWeekActiveSlots.length} ${roomWeekActiveSlots.length === 1 ? 'slot' : 'slots'}`}
+                        </div>
+                        <div className="text-[10px] font-semibold text-emerald-800 mt-0.5">
+                          {formatCentsUsd(roomWeekRevenueCents)}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+              <tfoot>
+                <tr
+                  data-testid="weekly-totals-row"
+                  className="bg-[#f8ece4] border-t-2 border-[#e5c9a8] text-[11px] font-bold text-[#061910]"
+                >
+                  <td className="py-2.5 px-3 border-r border-[#ece0d8] sticky left-0 z-10 bg-[#f8ece4]">
+                    {lang === 'ko' ? '일별 합계' : 'Daily Totals'}
+                  </td>
+                  {weekDateKeys.map((dk) => {
+                    const dayPrimaryActive = primaryScopedBookings.filter(
+                      (b) =>
+                        b.dateKey === dk &&
+                        (b.status === 'CONFIRMED' || b.status === 'COMPLETED')
+                    );
+                    const dayRev = dayPrimaryActive.reduce((acc, b) => acc + b.subtotalCents, 0);
+                    return (
+                      <td key={dk} className="py-2.5 px-2 border-r border-[#ece0d8] text-center">
+                        <div className="text-[#061910]">
+                          {lang === 'ko' ? `${dayPrimaryActive.length}건` : `${dayPrimaryActive.length}`}
+                        </div>
+                        <div className="text-[10px] text-emerald-800 font-semibold">
+                          {formatCentsUsd(dayRev)}
+                        </div>
+                      </td>
+                    );
+                  })}
+                  <td className="py-2.5 px-2.5 text-right bg-[#ffdea5]/45 whitespace-nowrap">
+                    <div className="text-[#061910]">
+                      {lang === 'ko' ? `총 ${displaySummary.activeCount}건` : `${displaySummary.activeCount} Total`}
+                    </div>
+                    <div className="text-[11px] text-emerald-900 font-extrabold">
+                      {formatCentsUsd(displaySummary.totalRevenueCents)}
+                    </div>
+                  </td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        </div>
+      ) : (
+      /* 5-Room Columns (Daily View) */
       <div className="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-5 gap-3">
         {visibleRooms.map((room) => {
           const roomBookings = bookings.filter(
@@ -1907,6 +2350,7 @@ export default function AdminRoomCalendar({
           );
         })}
       </div>
+      )}
 
       {/* Room Block Quick Tool */}
       <div className="p-4 rounded-2xl bg-white border border-[#ece0d8] flex flex-wrap items-end gap-2">

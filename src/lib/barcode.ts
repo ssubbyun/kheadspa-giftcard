@@ -130,20 +130,20 @@ export function normalizeUsPhone(raw?: string): string | undefined {
   return undefined;
 }
 
-/**
- * ISO/IEC 15417 Code 128B 규격 1D 바코드 SVG 문자열을 생성합니다.
- */
-export function generateCode128Svg(
-  text: string,
-  opts?: { height?: number; moduleWidth?: number; showText?: boolean }
-): string {
-  const height = opts?.height ?? 68;
-  const moduleWidth = opts?.moduleWidth ?? 2;
-  const showText = opts?.showText ?? true;
+export interface EncodedCode128B {
+  cleanText: string;
+  barPatterns: string[];
+  quietModules: number;
+  totalModules: number;
+}
 
+/**
+ * ISO/IEC 15417 Code 128B 심볼 및 모듈 폭 시퀀스를 인코딩합니다.
+ */
+export function encodeCode128B(text: string): EncodedCode128B {
   const cleanText = (text || '').trim();
   if (!cleanText) {
-    return '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="40"></svg>';
+    return { cleanText: '', barPatterns: [], quietModules: 10, totalModules: 0 };
   }
 
   const START_CODE_B = 104;
@@ -174,6 +174,26 @@ export function generateCode128Svg(
     }
   }
 
+  return { cleanText, barPatterns, quietModules, totalModules };
+}
+
+/**
+ * ISO/IEC 15417 Code 128B 규격 1D 바코드 SVG 문자열을 생성합니다.
+ */
+export function generateCode128Svg(
+  text: string,
+  opts?: { height?: number; moduleWidth?: number; showText?: boolean }
+): string {
+  const height = opts?.height ?? 68;
+  const moduleWidth = opts?.moduleWidth ?? 2;
+  const showText = opts?.showText ?? true;
+
+  const encoded = encodeCode128B(text);
+  if (!encoded.cleanText) {
+    return '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="40"></svg>';
+  }
+
+  const { cleanText, barPatterns, quietModules, totalModules } = encoded;
   const totalWidth = totalModules * moduleWidth;
   const paddingTop = 8;
   const textHeight = showText ? 22 : 8;
@@ -393,6 +413,12 @@ export function localizeTxSummary(
   if (transactionType === 'INITIAL_PURCHASE') {
     if (!raw || raw.includes('Gift Card Issued') || /11월 20% 프로모션|기프트 카드/.test(raw)) {
       return lang === 'ko' ? '기프트 카드 충전 발급' : 'Gift Card Issued';
+    }
+    return raw;
+  }
+  if (transactionType === 'REFUND') {
+    if (!raw || raw === 'Gift Card Refund' || raw === '기프트 카드 환불') {
+      return lang === 'ko' ? '기프트 카드 환불' : 'Gift Card Refund';
     }
     return raw;
   }

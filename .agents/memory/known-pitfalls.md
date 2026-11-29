@@ -256,6 +256,24 @@
 
 ---
 
+## PITFALL-023: SMS 본문 내 `*.web.app` 공용 호스팅 URL 포함으로 인한 미국 통신사 A2P 10DLC 차단 (`undelivered`)
+- **증상**: Quo REST API(`POST /v1/messages`)는 `HTTP 202`로 정상 접수되지만 2~3초 후 `GET /v1/messages/{id}` 상태가 `undelivered`로 전환됨 (동일 발신·수신 번호에서 링크 없는 일반 문자는 `delivered` 성공).
+- **근본 원인**: 스테이징 `NEXT_PUBLIC_APP_URL`(`https://kheadspa-giftcard-staging.web.app`)이 SMS 본문에 그대로 삽입되면서 미국 이동통신사 A2P 10DLC 스팸 필터(Error 30007)가 공용 호스팅 도메인(`*.web.app`, `*.firebaseapp.com`) 링크를 피싱 의심으로 자동 차단함.
+- **절대 금지**: `*.web.app`, `*.firebaseapp.com`, `localhost` 등 공용/임시 호스팅 URL을 SMS 본문에 직접 삽입 금지.
+- **올바른 패턴**: `src/lib/notifications.ts`의 `isCarrierSafeSmsUrl()`로 공식 브랜드 도메인(`https://gift.kheadspawellness.com`)일 때만 링크를 포함하고 공용 호스팅 URL은 이메일 확인 안내 문구로 자동 대체하며, `SMS_INCLUDE_LINKS=false` 긴급 차단 스위치를 병행 지원.
+- **회귀 테스트 ID**: `QA-71`, `QA-72`
+
+---
+
+## PITFALL-024: `ExpressCheckoutElement`에 deprecated `wallets` 옵션 병기 시 `paymentMethods.link: 'never'` 런타임 증발
+- **증상**: `ExpressCheckoutElement`에 `paymentMethods: { ..., link: 'never', paypal: 'never', klarna: 'never' }`를 명시했는데도 실제 결제창에 Stripe `Link` 버튼이 노출됨.
+- **근본 원인**: `ExpressCheckoutElement` 옵션에 deprecated `wallets: { applePay: 'auto', googlePay: 'auto' }`를 함께 전달하면 `js.stripe.com/v3` 정규화 로직이 `paymentMethods` 객체 전체를 `wallets` 결과로 통째로 덮어써 `link: 'never'`·`paypal: 'never'`·`klarna: 'never'` 설정이 기본값 `'auto'`로 초기화됨.
+- **절대 금지**: `ExpressCheckoutElement` 옵션에 `wallets` 키 추가 또는 `paymentMethods`와 병기 금지. 상단 Express Checkout과 하단 `PaymentElement`에 월렛을 중복 `'auto'`로 노출하거나 가용 수단 확인 없이 고정 제목 하드코딩 금지.
+- **올바른 패턴**: `ExpressCheckoutElement`에는 `paymentMethods`만 단일 지정(`link: 'never'`, `paypal: 'never'`, `klarna: 'never'`)하고 `onReady({ availablePaymentMethods })`의 실제 노출 수단으로 동적 제목을 렌더링하며, 하단 `PaymentElement`는 `wallets: { applePay: 'never', googlePay: 'never', link: 'never' }`로 중복 월렛을 숨김.
+- **회귀 테스트 ID**: `QA-75`
+
+---
+
 ## 신규 버그 사후 기록 템플릿 (Postmortem Template)
 새로운 버그를 해결할 때마다 아래 형식으로 이 파일에 추가하고 대응하는 회귀 테스트를 `run-qa-suite.mjs`에 등록하세요:
 

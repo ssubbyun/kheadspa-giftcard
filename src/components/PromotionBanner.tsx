@@ -54,8 +54,8 @@ export default function PromotionBanner({ onScrollToBuy, lang }: PromotionBanner
             </strong>
             <span className="block text-[11px] leading-snug text-[#d1e8d9]/85 mt-0.5">
               {lang === 'ko'
-                ? '(기프트카드 전액 20% 할인 · 11/30까지 예약 시 시술 15% 할인 + $100 Glow Facial 무료 증정 · 유효기간 무제한)'
-                : '(All Gift Cards 20% Off · Book by Nov 30 for 15% Off Service + Free $100 Glow Facial · Never Expires)'}
+                ? '(기프트카드 전액 20% 할인 · 11/30까지 예약 시 시술 15% 할인 + Free Korean Aroma Glow Facial ($100) 증정 · 유효기간 무제한)'
+                : '(All Gift Cards 20% Off · Book by Nov 30 for 15% Off Service + Free Korean Aroma Glow Facial ($100) · Never Expires)'}
             </span>
           </p>
         </div>

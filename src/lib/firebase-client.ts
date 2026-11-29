@@ -3,7 +3,9 @@
 import { FirebaseApp, getApp, getApps, initializeApp } from 'firebase/app';
 import {
   Auth,
+  AuthProvider,
   GoogleAuthProvider,
+  OAuthProvider,
   User,
   getAuth,
   getRedirectResult,
@@ -58,58 +60,80 @@ export function getFirebaseClientAuth(): Auth | null {
   return app ? getAuth(app) : null;
 }
 
+export type SocialAuthProviderType = 'google' | 'apple';
+
 export interface GoogleSignInResult {
   uid: string;
   email: string;
   displayName: string;
   idToken: string;
+  provider?: SocialAuthProviderType;
   redirected?: boolean;
   handoffToAuthDomain?: string;
 }
 
-export function mapFirebaseAuthError(err: unknown, lang: 'ko' | 'en'): string {
+export type SocialSignInResult = GoogleSignInResult;
+
+export function mapFirebaseAuthError(
+  err: unknown,
+  lang: 'ko' | 'en',
+  provider: SocialAuthProviderType = 'google'
+): string {
+  const providerLabel = provider === 'apple' ? 'Apple' : 'Google';
   const code =
     typeof err === 'object' && err !== null && 'code' in err
       ? String((err as { code?: unknown }).code || '')
       : '';
   if (code === 'auth/popup-blocked') {
     return lang === 'ko'
-      ? '브라우저에서 팝업이 차단되어 리다이렉트 로그인으로 전환합니다. 계속 진행해 주세요.'
-      : 'Pop-up was blocked by your browser. Redirecting to Google Sign-In...';
+      ? `브라우저에서 팝업이 차단되어 ${providerLabel} 리다이렉트 로그인으로 전환합니다. 계속 진행해 주세요.`
+      : `Pop-up was blocked by your browser. Redirecting to ${providerLabel} Sign-In...`;
   }
-  if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request' || code === 'auth/redirect-cancelled-by-user') {
+  if (
+    code === 'auth/popup-closed-by-user' ||
+    code === 'auth/cancelled-popup-request' ||
+    code === 'auth/redirect-cancelled-by-user'
+  ) {
     return lang === 'ko'
-      ? 'Google 로그인이 취소되었습니다. 다시 시도하거나 아래 이메일 인증을 이용해 주세요.'
-      : 'Google sign-in was closed before completion. Please try again or use email verification below.';
+      ? `${providerLabel} 로그인이 취소되었습니다. 다시 시도하거나 아래 입력란에 직접 정보를 입력해 주세요.`
+      : `${providerLabel} sign-in was closed before completion. Please try again or enter your details below.`;
   }
   if (code === 'auth/web-storage-unsupported' || code === 'auth/missing-or-invalid-nonce') {
     return lang === 'ko'
-      ? '모바일 브라우저 쿠키/저장소 제한으로 Google 리다이렉트를 완료할 수 없습니다. 아래 이메일 인증을 이용해 주세요.'
-      : 'Browser storage restrictions prevented Google Sign-In. Please use email verification below.';
+      ? `모바일 브라우저 쿠키/저장소 제한으로 ${providerLabel} 리다이렉트를 완료할 수 없습니다. 아래 입력란에 직접 정보를 입력해 주세요.`
+      : `Browser storage restrictions prevented ${providerLabel} Sign-In. Please enter your details below.`;
   }
-  if (code === 'auth/configuration-not-found') {
+  if (code === 'auth/configuration-not-found' || code === 'auth/operation-not-allowed') {
     return lang === 'ko'
-      ? 'Google 로그인이 아직 활성화되지 않았습니다. 아래 이메일 6자리 인증을 이용해 주세요.'
-      : 'Google Sign-In is not enabled on this project yet. Please use email verification below.';
+      ? `${providerLabel} 로그인이 아직 이 환경에 활성화되지 않았습니다. 다른 로그인 방식 또는 직접 입력을 이용해 주세요.`
+      : `${providerLabel} Sign-In is not enabled on this environment yet. Please use another sign-in option or enter your details manually.`;
+  }
+  if (code === 'auth/account-exists-with-different-credential') {
+    return lang === 'ko'
+      ? '동일한 이메일이 다른 로그인 방식으로 이미 등록되어 있습니다. 기존 로그인 방식 또는 직접 입력을 이용해 주세요.'
+      : 'An account with this email already exists with a different sign-in provider. Please use your original provider or enter your details below.';
   }
   if (code === 'auth/unauthorized-domain') {
     return lang === 'ko'
-      ? '현재 도메인에서 Google 로그인이 승인되지 않았습니다. 아래 이메일 인증을 이용해 주세요.'
-      : 'This domain is not authorized for Google Sign-In. Please use email verification below.';
+      ? `현재 도메인에서 ${providerLabel} 로그인이 승인되지 않았습니다. 아래 입력란에 직접 정보를 입력해 주세요.`
+      : `This domain is not authorized for ${providerLabel} Sign-In. Please enter your details below.`;
   }
   if (code === 'auth/network-request-failed') {
     return lang === 'ko'
-      ? '네트워크 연결 오류로 Google 로그인에 실패했습니다. 다시 시도해 주세요.'
-      : 'Network error during Google Sign-In. Please check your connection and try again.';
+      ? `네트워크 연결 오류로 ${providerLabel} 로그인에 실패했습니다. 다시 시도해 주세요.`
+      : `Network error during ${providerLabel} Sign-In. Please check your connection and try again.`;
   }
-  if (err instanceof Error && err.message === 'GOOGLE_POPUP_TIMEOUT') {
+  if (
+    err instanceof Error &&
+    (err.message === 'GOOGLE_POPUP_TIMEOUT' || err.message === 'OAUTH_POPUP_TIMEOUT')
+  ) {
     return lang === 'ko'
-      ? 'Google 로그인 팝업 응답이 지연되거나 차단되었습니다. 팝업 차단을 해제하거나 아래 이메일 인증을 이용해 주세요.'
-      : 'Google Sign-In pop-up timed out or was blocked. Please allow pop-ups or use email verification below.';
+      ? `${providerLabel} 로그인 팝업 응답이 지연되거나 차단되었습니다. 팝업 차단을 해제하거나 아래 입력란에 직접 입력해 주세요.`
+      : `${providerLabel} Sign-In pop-up timed out or was blocked. Please allow pop-ups or enter your details below.`;
   }
   return lang === 'ko'
-    ? 'Google 로그인 중 문제가 발생했습니다. 아래 이메일 인증을 이용해 주세요.'
-    : 'Unable to complete Google Sign-In. Please try again or use email verification below.';
+    ? `${providerLabel} 로그인 중 문제가 발생했습니다. 아래 입력란에 직접 정보를 입력해 주세요.`
+    : `Unable to complete ${providerLabel} Sign-In. Please try again or enter your details below.`;
 }
 
 export function shouldHandoffToAuthDomainForRedirect(): boolean {
@@ -128,31 +152,66 @@ function isMobileOrIosBrowser(): boolean {
   return /iPhone|iPad|iPod|Android|CriOS|FxiOS|EdgiOS|Mobile/i.test(ua) || isIpadOs;
 }
 
-async function userToGoogleSignInResult(user: User | null): Promise<GoogleSignInResult | null> {
+function detectUserAuthProvider(user: User): SocialAuthProviderType {
+  const hasApple = user.providerData?.some((p) => p?.providerId === 'apple.com');
+  return hasApple ? 'apple' : 'google';
+}
+
+async function userToGoogleSignInResult(
+  user: User | null,
+  providerOverride?: SocialAuthProviderType
+): Promise<GoogleSignInResult | null> {
   if (!user) return null;
-  const email = (user.email || '').trim().toLowerCase();
+  const email = (user.email || user.providerData?.find((p) => p?.email)?.email || '')
+    .trim()
+    .toLowerCase();
   if (!email) return null;
   const idToken = await user.getIdToken();
+  const displayName = (
+    user.displayName ||
+    user.providerData?.find((p) => p?.displayName)?.displayName ||
+    ''
+  ).trim();
   return {
     uid: user.uid,
     email,
-    displayName: (user.displayName || '').trim(),
+    displayName,
     idToken,
+    provider: providerOverride || detectUserAuthProvider(user),
   };
 }
 
-export async function signInWithGoogleForBooking(options?: {
-  forceRedirect?: boolean;
-}): Promise<GoogleSignInResult> {
+function createSocialProvider(providerType: SocialAuthProviderType): AuthProvider {
+  if (providerType === 'apple') {
+    const apple = new OAuthProvider('apple.com');
+    apple.addScope('email');
+    apple.addScope('name');
+    return apple;
+  }
+  const google = new GoogleAuthProvider();
+  google.setCustomParameters({ prompt: 'select_account' });
+  return google;
+}
+
+async function signInWithSocialProvider(
+  providerType: SocialAuthProviderType,
+  options?: { forceRedirect?: boolean }
+): Promise<SocialSignInResult> {
   const auth = getFirebaseClientAuth();
+  const label = providerType === 'apple' ? 'Apple' : 'Google';
   if (!auth) {
-    throw new Error('Google Sign-In is not configured for this environment yet.');
+    throw new Error(`${label} Sign-In is not configured for this environment yet.`);
   }
 
-  // Reuse an already signed-in Firebase user without triggering another popup/redirect.
-  if (auth.currentUser) {
+  const targetProviderId = providerType === 'apple' ? 'apple.com' : 'google.com';
+
+  // Reuse an already signed-in Firebase user matching the requested provider without another popup/redirect.
+  if (
+    auth.currentUser &&
+    auth.currentUser.providerData?.some((p) => p?.providerId === targetProviderId)
+  ) {
     try {
-      const existing = await userToGoogleSignInResult(auth.currentUser);
+      const existing = await userToGoogleSignInResult(auth.currentUser, providerType);
       if (existing) {
         return existing;
       }
@@ -161,16 +220,16 @@ export async function signInWithGoogleForBooking(options?: {
     }
   }
 
-  const provider = new GoogleAuthProvider();
-  provider.setCustomParameters({ prompt: 'select_account' });
+  const provider = createSocialProvider(providerType);
 
-  const triggerRedirectOrHandoff = async (): Promise<GoogleSignInResult> => {
+  const triggerRedirectOrHandoff = async (): Promise<SocialSignInResult> => {
     if (shouldHandoffToAuthDomainForRedirect()) {
       return {
         uid: '',
         email: '',
         displayName: '',
         idToken: '',
+        provider: providerType,
         handoffToAuthDomain: firebaseConfig.authDomain,
       };
     }
@@ -180,11 +239,12 @@ export async function signInWithGoogleForBooking(options?: {
       email: '',
       displayName: '',
       idToken: '',
+      provider: providerType,
       redirected: true,
     };
   };
 
-  // On mobile/iOS browsers (including iOS Chrome), skip signInWithPopup and redirect directly
+  // On mobile/iOS browsers (including iOS Safari & iOS Chrome), skip signInWithPopup and redirect directly
   // so WKWebView does not lose user activation or crash on popup-to-redirect fallback.
   if (isMobileOrIosBrowser() || options?.forceRedirect) {
     return triggerRedirectOrHandoff();
@@ -193,14 +253,17 @@ export async function signInWithGoogleForBooking(options?: {
   try {
     let timeoutId: ReturnType<typeof setTimeout> | undefined;
     const popupTimeout = new Promise<never>((_, reject) => {
-      timeoutId = setTimeout(() => reject(new Error('GOOGLE_POPUP_TIMEOUT')), 12000);
+      timeoutId = setTimeout(
+        () => reject(new Error(providerType === 'google' ? 'GOOGLE_POPUP_TIMEOUT' : 'OAUTH_POPUP_TIMEOUT')),
+        12000
+      );
     });
     const cred = await Promise.race([signInWithPopup(auth, provider), popupTimeout]).finally(() => {
       if (timeoutId) clearTimeout(timeoutId);
     });
-    const result = await userToGoogleSignInResult(cred.user);
+    const result = await userToGoogleSignInResult(cred.user, providerType);
     if (!result) {
-      throw new Error('Google account did not return an email address.');
+      throw new Error(`${label} account did not return an email address.`);
     }
     return result;
   } catch (err) {
@@ -213,6 +276,18 @@ export async function signInWithGoogleForBooking(options?: {
     }
     throw err;
   }
+}
+
+export async function signInWithGoogleForBooking(options?: {
+  forceRedirect?: boolean;
+}): Promise<GoogleSignInResult> {
+  return signInWithSocialProvider('google', options);
+}
+
+export async function signInWithAppleForAuth(options?: {
+  forceRedirect?: boolean;
+}): Promise<SocialSignInResult> {
+  return signInWithSocialProvider('apple', options);
 }
 
 export async function consumeGoogleRedirectResult(): Promise<GoogleSignInResult | null> {

@@ -42,8 +42,10 @@ import {
   getNextOpenDateKey,
   getNyTodayDateKey,
   getRequiredRoomsForServices,
+  getSameDayMinLeadMinutes,
   getServicesForBranch,
   isBranchClosedOnDate,
+  isSameDayOnlineBookingAllowed,
   isValidBranchId,
 } from '@/lib/booking-catalog';
 import {
@@ -280,6 +282,7 @@ export default function BookingClient() {
   const [slotsLoading, setSlotsLoading] = useState(false);
   const [closedDay, setClosedDay] = useState(false);
   const [sameDayBlocked, setSameDayBlocked] = useState(false);
+  const [sameDayEarliestStartMin, setSameDayEarliestStartMin] = useState<number | null>(null);
   const [availabilityDateKey, setAvailabilityDateKey] = useState<string>('');
   const [demoCheckoutAvailable, setDemoCheckoutAvailable] = useState(
     process.env.NEXT_PUBLIC_DEMO_CHECKOUT === 'true'
@@ -289,6 +292,7 @@ export default function BookingClient() {
   const resetAvailabilityForReload = () => {
     setSlotsLoading(true);
     setSameDayBlocked(false);
+    setSameDayEarliestStartMin(null);
     setClosedDay(false);
     setSlots([]);
     setAvailabilityDateKey('');
@@ -387,7 +391,12 @@ export default function BookingClient() {
   );
   const isIdentityVerified = googleVerifiedForEmail || Boolean(emailToken);
 
+  const branchAllowsSameDay = isSameDayOnlineBookingAllowed(branchId);
+  const branchSameDayMinLeadMin = getSameDayMinLeadMinutes(branchId);
+  const branchSameDayMinLeadHours =
+    branchSameDayMinLeadMin !== null ? Math.round(branchSameDayMinLeadMin / 60) : 0;
   const isSameDaySelected = nyToday !== '2026-01-01' && activeDate === nyToday;
+  const isSameDayBlockedForBranch = isSameDaySelected && !branchAllowsSameDay;
   const isAvailabilityForActiveDate = !slotsLoading && availabilityDateKey === activeDate;
   const effectiveSameDayBlocked = isAvailabilityForActiveDate && sameDayBlocked;
   const effectiveClosedDay = isAvailabilityForActiveDate && closedDay;
@@ -452,6 +461,9 @@ export default function BookingClient() {
         setSlots(Array.isArray(data.slots) ? data.slots : []);
         setClosedDay(Boolean(data.closed));
         setSameDayBlocked(Boolean(data.sameDayBlocked));
+        setSameDayEarliestStartMin(
+          typeof data.sameDayEarliestStartMin === 'number' ? data.sameDayEarliestStartMin : null
+        );
         setAvailabilityDateKey(activeDate);
         if (data.scheduleMap && typeof data.scheduleMap === 'object') {
           setDynamicSchedules((prev) => ({
@@ -469,6 +481,7 @@ export default function BookingClient() {
           setSlots([]);
           setClosedDay(false);
           setSameDayBlocked(false);
+          setSameDayEarliestStartMin(null);
           setAvailabilityDateKey(activeDate);
           setSlotsLoading(false);
         }
@@ -826,6 +839,7 @@ export default function BookingClient() {
       if (
         res.status === 409 ||
         data.code === 'SAME_DAY_BOOKING_BLOCKED' ||
+        data.code === 'SAME_DAY_LEAD_TIME_REQUIRED' ||
         data.code === 'BRANCH_CLOSED_DAY' ||
         data.code === 'OUTSIDE_BUSINESS_HOURS'
       ) {
@@ -1396,10 +1410,10 @@ export default function BookingClient() {
                             isClosedChip
                               ? 'bg-stone-100 text-stone-400 border-stone-200 cursor-not-allowed opacity-75'
                               : active
-                                ? isTodayChip
+                                ? isTodayChip && !branchAllowsSameDay
                                   ? 'bg-[#775a19] text-white border-[#775a19] cursor-pointer'
                                   : 'bg-[#061910] text-white border-[#061910] cursor-pointer'
-                                : isTodayChip
+                                : isTodayChip && !branchAllowsSameDay
                                   ? 'bg-[#fef1e9] text-[#775a19] border-[#e5c9a8] hover:border-[#775a19] cursor-pointer'
                                   : isSpecialOpenChip
                                     ? 'bg-amber-50 text-[#775a19] border-amber-300 hover:border-[#061910] cursor-pointer'
@@ -1418,9 +1432,13 @@ export default function BookingClient() {
                                 ? '휴무'
                                 : 'Closed'
                               : isTodayChip
-                                ? lang === 'ko'
-                                  ? '전화/문자'
-                                  : 'Call/Text'
+                                ? branchAllowsSameDay
+                                  ? lang === 'ko'
+                                    ? `${branchSameDayMinLeadHours}시간+`
+                                    : `${branchSameDayMinLeadHours}h+`
+                                  : lang === 'ko'
+                                    ? '전화/문자'
+                                    : 'Call/Text'
                                 : isSpecialOpenChip
                                   ? lang === 'ko'
                                     ? '특별오픈'
@@ -1528,7 +1546,7 @@ export default function BookingClient() {
                         </div>
                       )}
                     </div>
-                  ) : isSameDaySelected || effectiveSameDayBlocked ? (
+                  ) : isSameDayBlockedForBranch || effectiveSameDayBlocked ? (
                     <div
                       data-testid="same-day-booking-notice"
                       className="p-5 sm:p-6 rounded-2xl bg-[#fef1e9] border border-[#e5c9a8] text-center space-y-4"
@@ -1610,6 +1628,19 @@ export default function BookingClient() {
                     </div>
                   ) : (
                     <>
+                      {isSameDaySelected && branchAllowsSameDay && (
+                        <div
+                          data-testid="same-day-lead-notice"
+                          className="p-3 rounded-xl bg-[#fef1e9] border border-[#e5c9a8] text-xs text-[#775a19] font-medium flex items-center gap-2"
+                        >
+                          <Clock className="w-4 h-4 shrink-0 text-[#775a19]" />
+                          <span>
+                            {lang === 'ko'
+                              ? `${BRANCHES[branchId].nameKo} 당일 예약은 현재 시각(미국 동부시간 ET) 기준 최소 ${branchSameDayMinLeadHours}시간 이후 시간대부터 가능합니다.${sameDayEarliestStartMin !== null && slots.length > 0 ? ` (가장 빠른 예약 가능 시간: ${formatMinutesLabel(slots[0].startMin)})` : ''}`
+                              : `${BRANCHES[branchId].nameEn} same-day online booking is available at least ${branchSameDayMinLeadHours} hours from the current time (ET).${sameDayEarliestStartMin !== null && slots.length > 0 ? ` Earliest slot: ${formatMinutesLabel(slots[0].startMin)}.` : ''}`}
+                          </span>
+                        </div>
+                      )}
                       {slots.length > 0 && slots.every((s) => !s.available) && (
                         <div
                           data-testid={
@@ -1627,6 +1658,90 @@ export default function BookingClient() {
                               ? '선택하신 날짜는 금일 영업시간이 종료되었거나 예약 가능한 시간이 모두 마감되었습니다. 위 달력에서 다른 날짜를 선택해 주세요.'
                               : 'All times for this date have passed or are fully booked. Please select another date above.'}
                         </div>
+                      )}
+                      {isSameDaySelected && branchAllowsSameDay && slots.length === 0 ? (
+                        <div
+                          data-testid="same-day-no-slots-notice"
+                          className="p-5 sm:p-6 rounded-2xl bg-[#fef1e9] border border-[#e5c9a8] text-center space-y-4"
+                        >
+                          <div className="space-y-1.5 max-w-md mx-auto">
+                            <h3 className="font-serif-luxury text-lg font-semibold text-[#061910]">
+                              {lang === 'ko'
+                                ? '오늘 당일 예약 가능한 시간이 마감되었습니다'
+                                : 'No Remaining Same-Day Slots Today'}
+                            </h3>
+                            <p className="text-xs sm:text-sm text-[#424844] leading-relaxed">
+                              {lang === 'ko'
+                                ? `${BRANCHES[branchId].nameKo} 당일 예약은 현재 시각(ET) 기준 최소 ${branchSameDayMinLeadHours}시간 이후 시간대부터 가능합니다. 금일 잔여 가능 시간대가 없어 다음 영업일을 선택하거나 ${STUDIO_CONTACT_PHONE_DISPLAY}로 문의해 주세요.`
+                                : `${BRANCHES[branchId].nameEn} requires at least ${branchSameDayMinLeadHours} hours advance notice (ET) for same-day booking. Please choose the next open date or call/text ${STUDIO_CONTACT_PHONE_DISPLAY}.`}
+                            </p>
+                          </div>
+                          <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-center gap-2.5 max-w-md mx-auto">
+                            <a
+                              href={`tel:${STUDIO_CONTACT_PHONE_E164}`}
+                              className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#061910] text-white text-xs font-semibold hover:bg-[#1b2e24] transition"
+                            >
+                              <Phone className="w-3.5 h-3.5 text-[#ffdea5]" />
+                              <span>
+                                {lang === 'ko'
+                                  ? `전화 문의 ${STUDIO_CONTACT_PHONE_DISPLAY}`
+                                  : `Call ${STUDIO_CONTACT_PHONE_DISPLAY}`}
+                              </span>
+                            </a>
+                            <a
+                              href={`sms:${STUDIO_CONTACT_PHONE_E164}`}
+                              className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-[#061910] bg-white text-[#061910] text-xs font-semibold hover:bg-[#fff8f5] transition"
+                            >
+                              <MessageSquare className="w-3.5 h-3.5 text-[#775a19]" />
+                              <span>
+                                {lang === 'ko'
+                                  ? `문자 문의 ${STUDIO_CONTACT_PHONE_DISPLAY}`
+                                  : `Text ${STUDIO_CONTACT_PHONE_DISPLAY}`}
+                              </span>
+                            </a>
+                          </div>
+                          {nextOpenDateKey && (
+                            <div>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  resetAvailabilityForReload();
+                                  setManualDate(nextOpenDateKey);
+                                  setWeekOffsetDays(0);
+                                  setSelectedStartMin(null);
+                                  setSlotsReloadTick((t) => t + 1);
+                                }}
+                                className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#775a19] hover:text-[#061910] underline underline-offset-4 cursor-pointer"
+                              >
+                                <span>
+                                  {lang === 'ko'
+                                    ? `다음 영업일(${nextOpenDateKey}) 예약 가능 시간 보기 →`
+                                    : `View Next Open Date (${nextOpenDateKey}) Available Times →`}
+                                </span>
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      ) : (
+                        slots.length > 0 &&
+                        slots.every((s) => !s.available) && (
+                          <div
+                            data-testid={
+                              requiredRooms > activeDateRoomsCount
+                                ? 'insufficient-rooms-notice'
+                                : 'no-slots-notice'
+                            }
+                            className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 font-medium"
+                          >
+                            {requiredRooms > activeDateRoomsCount
+                              ? lang === 'ko'
+                                ? `선택하신 날짜(${activeDate})는 ${activeDateRoomsCount}개 방만 특별 오픈되어 2인 동시 시술(for Two)을 예약할 수 없습니다. 1인 시술을 선택하거나 다른 영업일을 선택해 주세요.`
+                                : `Only ${activeDateRoomsCount} room is open on ${activeDate}, so 2-room 'for Two' treatments are unavailable on this date. Please select a single-guest service or choose another open date.`
+                              : lang === 'ko'
+                                ? '선택하신 날짜는 금일 영업시간이 종료되었거나 예약 가능한 시간이 모두 마감되었습니다. 위 달력에서 다른 날짜를 선택해 주세요.'
+                                : 'All times for this date have passed or are fully booked. Please select another date above.'}
+                          </div>
+                        )
                       )}
                       {[
                         { key: 'morning', title: lang === 'ko' ? '오전 (Morning)' : 'Morning', list: morningSlots },
@@ -1801,8 +1916,8 @@ export default function BookingClient() {
                     />
                     <p className="text-[11px] text-[#775a19] mt-1">
                       {lang === 'ko'
-                        ? '※ SMS 알림은 Twilio A2P 승인 후 2차 오픈 예정입니다.'
-                        : '※ SMS reminders will be enabled in Phase 2 upon Twilio A2P approval.'}
+                        ? '※ 예약 확정 및 변경 알림이 문자(SMS)로 발송됩니다.'
+                        : '※ Appointment confirmation and update alerts are sent via SMS.'}
                     </p>
                   </div>
                   <div>
@@ -2030,6 +2145,7 @@ export default function BookingClient() {
                   lang={lang}
                   branchId={branchId}
                   dateKey={activeDate}
+                  startMin={selectedStartMin ?? undefined}
                   serviceIds={effectiveServiceIds}
                   blowoutOption={blowoutOption}
                   customerEmail={customerEmail}
@@ -2178,7 +2294,12 @@ export default function BookingClient() {
             {step === 2 && (
               <button
                 type="button"
-                disabled={selectedStartMin === null || slotsLoading || isSameDaySelected || effectiveSameDayBlocked}
+                disabled={
+                  selectedStartMin === null ||
+                  slotsLoading ||
+                  isSameDayBlockedForBranch ||
+                  effectiveSameDayBlocked
+                }
                 onClick={() => setStep(3)}
                 className="px-6 py-3 rounded-xl bg-[#061910] text-white text-xs sm:text-sm font-semibold disabled:opacity-40 cursor-pointer shrink-0"
               >

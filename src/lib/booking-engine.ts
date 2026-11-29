@@ -10,7 +10,7 @@ import {
   isValidEmail,
   normalizeUsPhone,
 } from './barcode';
-import { ChannelDispatchResult, sendTwilioSms } from './notifications';
+import { ChannelDispatchResult, isCarrierSafeSmsUrl, sendSms } from './notifications';
 import {
   BLOWOUT_ADDON_OPTIONS,
   BOOKING_POLICY_VERSION,
@@ -39,6 +39,8 @@ import {
   getNyTodayDateKey,
   getRequiredRoomsForServices,
   getRoomHoursForDate,
+  getSameDayEarliestStartMin,
+  getSameDayMinLeadMinutes,
   getSlotKeysForRange,
   getSlotPeriod,
   isForTwoServiceSelection,
@@ -866,6 +868,8 @@ export async function getAvailabilityForDate(params: {
   slots: AvailabilitySlot[];
   closed: boolean;
   sameDayBlocked: boolean;
+  sameDayMinLeadMin: number | null;
+  sameDayEarliestStartMin: number | null;
   requiredRooms: number;
   activeRoomsCount: number;
   dateOverride: BranchDateOverride | null;
@@ -887,6 +891,7 @@ export async function getAvailabilityForDate(params: {
   const allBranchRooms = getBranchRooms(branchId);
   const rooms = getBranchRoomsForDate(branchId, dateKey, scheduleMap);
   const dateOverride = getBranchDateOverride(branchId, dateKey, scheduleMap);
+  const sameDayMinLeadMin = getSameDayMinLeadMinutes(branchId);
   if (
     Array.isArray(params.serviceIds) &&
     params.serviceIds.length > 0 &&
@@ -912,6 +917,8 @@ export async function getAvailabilityForDate(params: {
       slots: [],
       closed: true,
       sameDayBlocked: false,
+      sameDayMinLeadMin,
+      sameDayEarliestStartMin: null,
       requiredRooms: resolvedRequiredRooms,
       activeRoomsCount: 0,
       dateOverride,
@@ -928,14 +935,18 @@ export async function getAvailabilityForDate(params: {
   const isToday = dateKey === todayKey;
   const isPastDate = dateKey < todayKey;
   const allowSameDay = Boolean(params.allowSameDay);
+  const sameDayEarliestStartMin =
+    isToday && !allowSameDay ? getSameDayEarliestStartMin(branchId, nowMs) : null;
 
-  if (isToday && !allowSameDay) {
+  if (isToday && !allowSameDay && sameDayEarliestStartMin === null) {
     return {
       branchId,
       dateKey,
       slots: [],
       closed: false,
       sameDayBlocked: true,
+      sameDayMinLeadMin: null,
+      sameDayEarliestStartMin: null,
       requiredRooms: resolvedRequiredRooms,
       activeRoomsCount: rooms.length,
       dateOverride,
@@ -962,10 +973,22 @@ export async function getAvailabilityForDate(params: {
     startMin + durationMin <= hours.closeMin;
     startMin += SLOT_INTERVAL_MIN
   ) {
+    // For same-day online bookings on branches with lead-time rules (e.g. Manhattan 3h),
+    // do not expose past slots or slots within the minimum lead-time window.
+    if (isToday && !allowSameDay && sameDayEarliestStartMin !== null && startMin < sameDayEarliestStartMin) {
+      continue;
+    }
+
     const occupiedEndMin = startMin + durationMin + bufferMin;
     let availableRoomsCount = 0;
 
-    if (!isPastDate && (!isToday || startMin > currentNyMin + 15)) {
+    const meetsSameDayTime =
+      !isToday ||
+      (allowSameDay
+        ? startMin > currentNyMin + 15
+        : sameDayEarliestStartMin !== null && startMin >= sameDayEarliestStartMin);
+
+    if (!isPastDate && meetsSameDayTime) {
       for (const room of rooms) {
         const roomHours = getRoomHoursForDate(branchId, room.id, dateKey, scheduleMap);
         if (!roomHours || startMin < roomHours.openMin || startMin + durationMin > roomHours.closeMin) {
@@ -1002,6 +1025,8 @@ export async function getAvailabilityForDate(params: {
     slots,
     closed: false,
     sameDayBlocked: false,
+    sameDayMinLeadMin,
+    sameDayEarliestStartMin,
     requiredRooms: resolvedRequiredRooms,
     activeRoomsCount: rooms.length,
     dateOverride,
@@ -1047,7 +1072,8 @@ export async function createConfirmedBooking(params: {
 }> {
   const env = getAppEnv();
   const branch = BRANCHES[params.branchId];
-  const todayKey = getNyTodayDateKey(params.nowMs);
+  const nowMs = params.nowMs ?? Date.now();
+  const todayKey = getNyTodayDateKey(nowMs);
   if (!params.allowSameDay && params.dateKey < todayKey) {
     const err = new Error('지난 날짜는 예약할 수 없습니다.');
     (err as Error & { code?: string }).code = 'PAST_DATE_BLOCKED';
@@ -1064,11 +1090,23 @@ export async function createConfirmedBooking(params: {
   }
 
   if (!params.allowSameDay && params.dateKey === todayKey) {
-    const err = new Error(
-      `당일 예약은 온라인으로 진행할 수 없습니다. ${STUDIO_CONTACT_PHONE_DISPLAY}로 전화 또는 문자 문의해 주세요.`
-    );
-    (err as Error & { code?: string }).code = 'SAME_DAY_BOOKING_BLOCKED';
-    throw err;
+    const earliestStartMin = getSameDayEarliestStartMin(params.branchId, nowMs);
+    if (earliestStartMin === null) {
+      const err = new Error(
+        `당일 예약은 온라인으로 진행할 수 없습니다. ${STUDIO_CONTACT_PHONE_DISPLAY}로 전화 또는 문자 문의해 주세요.`
+      );
+      (err as Error & { code?: string }).code = 'SAME_DAY_BOOKING_BLOCKED';
+      throw err;
+    }
+    if (params.startMin < earliestStartMin) {
+      const minLeadMin = getSameDayMinLeadMinutes(params.branchId) ?? 180;
+      const minLeadHours = Math.round(minLeadMin / 60);
+      const err = new Error(
+        `${branch.nameKo} 당일 예약은 현재 시각(ET) 기준 최소 ${minLeadHours}시간 이후 시간대부터 가능합니다. 긴급 당일 문의는 ${STUDIO_CONTACT_PHONE_DISPLAY}로 전화 또는 문자 문의해 주세요.`
+      );
+      (err as Error & { code?: string }).code = 'SAME_DAY_LEAD_TIME_REQUIRED';
+      throw err;
+    }
   }
 
   const pricing = calculateBookingPricing({
@@ -1755,6 +1793,68 @@ export async function getAdminBookingsForDate(params: {
           (!params.branchId || blk.branchId === params.branchId)
       )
       .sort((a, b) => a.startMin - b.startMin),
+  };
+}
+
+export async function getAdminBookingsForDateRange(params: {
+  dateKeys: string[];
+  branchId?: BranchId;
+}): Promise<{ bookings: BookingRecord[]; blocks: RoomBlockRecord[] }> {
+  const uniqueDateKeys = Array.from(new Set(params.dateKeys)).sort();
+  if (uniqueDateKeys.length === 0) {
+    return { bookings: [], blocks: [] };
+  }
+
+  const env = getAppEnv();
+  if (isFirebaseConfigured() && db) {
+    // PITFALL-003: Use parallel single-field equality queries per dateKey (zero composite index dependency)
+    const perDayResults = await Promise.all(
+      uniqueDateKeys.map(async (dk) => {
+        const [bSnap, blkSnap] = await Promise.all([
+          db!.collection('bookings').where('dateKey', '==', dk).get(),
+          db!.collection('booking_room_blocks').where('dateKey', '==', dk).get(),
+        ]);
+        return {
+          bookings: bSnap.docs
+            .map((d) => d.data() as BookingRecord)
+            .filter((b) => b.env === env && (!params.branchId || b.branchId === params.branchId)),
+          blocks: blkSnap.docs
+            .map((d) => d.data() as RoomBlockRecord)
+            .filter(
+              (blk) => blk.env === env && (!params.branchId || blk.branchId === params.branchId)
+            ),
+        };
+      })
+    );
+
+    const bookings = perDayResults
+      .flatMap((r) => r.bookings)
+      .sort((a, b) => a.dateKey.localeCompare(b.dateKey) || a.startMin - b.startMin);
+    const blocks = perDayResults
+      .flatMap((r) => r.blocks)
+      .sort((a, b) => a.dateKey.localeCompare(b.dateKey) || a.startMin - b.startMin);
+    return { bookings, blocks };
+  }
+
+  const dateSet = new Set(uniqueDateKeys);
+  const store = readLocalStore();
+  return {
+    bookings: store.bookings
+      .filter(
+        (b) =>
+          b.env === env &&
+          dateSet.has(b.dateKey) &&
+          (!params.branchId || b.branchId === params.branchId)
+      )
+      .sort((a, b) => a.dateKey.localeCompare(b.dateKey) || a.startMin - b.startMin),
+    blocks: store.blocks
+      .filter(
+        (blk) =>
+          blk.env === env &&
+          dateSet.has(blk.dateKey) &&
+          (!params.branchId || blk.branchId === params.branchId)
+      )
+      .sort((a, b) => a.dateKey.localeCompare(b.dateKey) || a.startMin - b.startMin),
   };
 }
 
@@ -2678,6 +2778,21 @@ export async function sendAdminBookingNotificationEmail(
   }
 }
 
+export function buildBookingConfirmationSmsBody(booking: BookingRecord): string {
+  const branch = BRANCHES[booking.branchId];
+  const branchName = branch ? branch.nameEn : booking.branchId;
+  const appBaseUrl = (
+    process.env.NEXT_PUBLIC_APP_URL || 'https://kheadspa-giftcard-staging.web.app'
+  ).replace(/\/+$/, '');
+  const manageUrl = `${appBaseUrl}/book?tab=lookup`;
+  const subjectPrefix = isTestEnvironment() ? '[TEST] ' : '';
+  const tailSegment = isCarrierSafeSmsUrl(manageUrl)
+    ? `Manage: ${manageUrl}`
+    : 'Check your email for details.';
+
+  return `${subjectPrefix}K-headspa & wellness: Appointment confirmed (${booking.bookingCode}) at ${branchName} on ${booking.dateKey} at ${formatMinutesLabel(booking.startMin)} ET. ${tailSegment}`;
+}
+
 export async function sendBookingConfirmationSms(
   booking: BookingRecord
 ): Promise<ChannelDispatchResult> {
@@ -2692,20 +2807,13 @@ export async function sendBookingConfirmationSms(
     return { sent: false, skipped: true, reason: 'Customer opted out of text notifications' };
   }
 
-  const branch = BRANCHES[booking.branchId];
-  const branchName = branch ? branch.nameEn : booking.branchId;
-  const appBaseUrl = (
-    process.env.NEXT_PUBLIC_APP_URL || 'https://kheadspa-giftcard-staging.web.app'
-  ).replace(/\/+$/, '');
-  const manageUrl = `${appBaseUrl}/book?tab=lookup`;
-  const subjectPrefix = isTestEnvironment() ? '[TEST] ' : '';
-
-  const smsBody = `${subjectPrefix}[K-headspa & wellness] Appointment Confirmed! Code: ${booking.bookingCode}. Studio: ${branchName}. Date: ${booking.dateKey} at ${formatMinutesLabel(booking.startMin)} (ET). Manage your appointment: ${manageUrl}`;
+  const smsBody = buildBookingConfirmationSmsBody(booking);
 
   try {
-    return await sendTwilioSms({
+    return await sendSms({
       to: phone,
       body: smsBody,
+      channel: 'booking',
     });
   } catch (err: unknown) {
     const errorMsg = getErrorMessage(err, 'Failed to dispatch booking confirmation SMS');
@@ -2724,12 +2832,13 @@ export async function sendBookingCancellationSms(
   const branch = BRANCHES[booking.branchId];
   const branchName = branch ? branch.nameEn : booking.branchId;
   const subjectPrefix = isTestEnvironment() ? '[TEST] ' : '';
-  const smsBody = `${subjectPrefix}[K-headspa & wellness] Your appointment (${booking.bookingCode}) at ${branchName} on ${booking.dateKey} has been canceled.`;
+  const smsBody = `${subjectPrefix}K-headspa & wellness: Your appointment (${booking.bookingCode}) at ${branchName} on ${booking.dateKey} has been canceled.`;
 
   try {
-    return await sendTwilioSms({
+    return await sendSms({
       to: phone,
       body: smsBody,
+      channel: 'booking',
     });
   } catch (err: unknown) {
     const errorMsg = getErrorMessage(err, 'Failed to dispatch booking cancellation SMS');

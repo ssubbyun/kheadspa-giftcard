@@ -2791,6 +2791,1068 @@ async function runTests() {
     }
   });
 
+  await test('QA-82', 'Code128B pure-JS PNG, Resend CID inline email (zero data:image/), and lastEmailId/lastEmailError logging', async () => {
+    const png = mod.generateCode128PngBuffer('TEST-CID1-2345-ABCD');
+    assert(Buffer.isBuffer(png.buffer) && png.buffer.length > 100, 'PNG buffer must be non-empty');
+    assert.deepStrictEqual(
+      Array.from(png.buffer.subarray(0, 8)),
+      [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a],
+      'PNG magic signature mismatch'
+    );
+    assert(png.width > 400 && png.height >= 80, 'Unexpected PNG dimensions');
+
+    const card = await mod.issueGiftCard({
+      faceValue: 100,
+      paidAmount: 80,
+      designId: 'thanksgiving',
+      buyerName: 'CID Buyer',
+      buyerEmail: 'buyer.cid@example.com',
+      recipientType: 'gift',
+      recipientName: 'CID Recipient',
+      recipientEmail: 'recipient.cid@example.com',
+      message: 'Enjoy your spa day!',
+      stripePaymentIntentId: 'pi_qa66_cid_email',
+    });
+
+    const payload = mod.buildRecipientEmailPayload(card);
+    assert(!payload.html.includes('data:image/'), 'Email HTML must not contain any data:image/ URI');
+    assert(payload.html.includes('src="cid:giftcard-barcode"'), 'Email HTML must reference cid:giftcard-barcode');
+    assert(payload.html.includes('src="cid:giftcard-qr"'), 'Email HTML must reference cid:giftcard-qr');
+    assert(payload.html.includes(card.code), 'Email HTML must retain readable card code text');
+    assert(payload.html.includes('Open Barcode Voucher'), 'Email HTML must retain voucher link button');
+    assert.strictEqual(payload.attachments.length, 2, 'Should attach barcode and QR PNGs');
+    const barcodeAtt = payload.attachments.find((a) => a.content_id === 'giftcard-barcode');
+    const qrAtt = payload.attachments.find((a) => a.content_id === 'giftcard-qr');
+    assert(barcodeAtt && barcodeAtt.content_type === 'image/png' && barcodeAtt.filename === 'giftcard-barcode.png');
+    assert(qrAtt && qrAtt.content_type === 'image/png' && qrAtt.filename === 'giftcard-qr.png');
+    const qrBuf = Buffer.from(qrAtt.content, 'base64');
+    assert.deepStrictEqual(Array.from(qrBuf.subarray(0, 4)), [0x89, 0x50, 0x4e, 0x47], 'QR CID attachment must be valid PNG');
+
+    // Mock Resend API 200 -> lastEmailId recorded, then 500 -> lastEmailError recorded without leaking key
+    const origFetch = global.fetch;
+    const prevKey = process.env.RESEND_API_KEY;
+    const sentBodies = [];
+    try {
+      process.env.RESEND_API_KEY = 're_qa66_secret_should_never_leak';
+      global.fetch = async (url, init) => {
+        if (String(url).includes('api.resend.com/emails')) {
+          sentBodies.push(JSON.parse(init.body));
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ id: 're_email_qa66_001' }),
+            text: async () => '{"id":"re_email_qa66_001"}',
+          };
+        }
+        throw new Error('Unexpected fetch url: ' + url);
+      };
+
+      const dispatchOk = await mod.dispatchGiftCardNotifications(card);
+      assert.strictEqual(dispatchOk.deliveryStatus, 'SENT');
+      assert.strictEqual(dispatchOk.email.messageId, 're_email_qa66_001');
+      assert(sentBodies.length === 2, 'Gift card should send recipient email + buyer receipt');
+      const recipientReq = sentBodies.find((b) => b.to[0] === 'recipient.cid@example.com');
+      assert(recipientReq && Array.isArray(recipientReq.attachments) && recipientReq.attachments.length === 2);
+
+      const storedAfterOk = (await mod.getGiftCardByCodeAsync(card.code)).card;
+      assert.strictEqual(storedAfterOk.lastEmailId, 're_email_qa66_001');
+      assert.strictEqual(storedAfterOk.lastEmailError, null);
+      assert(Boolean(storedAfterOk.lastEmailAttemptAt));
+
+      // Now simulate Resend 503 failure with secret echoed in error body
+      global.fetch = async () => ({
+        ok: false,
+        status: 503,
+        statusText: 'Service Unavailable',
+        text: async () => 'upstream error Bearer re_qa66_secret_should_never_leak temporary outage',
+      });
+      const dispatchFail = await mod.dispatchGiftCardNotifications(card);
+      assert.strictEqual(dispatchFail.deliveryStatus, 'FAILED');
+      assert.strictEqual(dispatchFail.email.retryable, true);
+      const storedAfterFail = (await mod.getGiftCardByCodeAsync(card.code)).card;
+      assert(storedAfterFail.lastEmailError && storedAfterFail.lastEmailError.includes('503'));
+      assert(!storedAfterFail.lastEmailError.includes('re_qa66_secret_should_never_leak'), 'API key must be redacted from lastEmailError');
+    } finally {
+      global.fetch = origFetch;
+      if (prevKey === undefined) delete process.env.RESEND_API_KEY;
+      else process.env.RESEND_API_KEY = prevKey;
+    }
+  });
+
+  await test('QA-83', 'Stripe webhook rawBody signature verification, livemode cross-env guard, and pending_gift_orders validation', async () => {
+    const Stripe = require('stripe');
+    const prevWebhookSecret = process.env.STRIPE_WEBHOOK_SECRET;
+    const prevAppEnv = process.env.APP_ENV;
+    const prevPubEnv = process.env.NEXT_PUBLIC_APP_ENV;
+    const prevStripeKey = process.env.STRIPE_SECRET_KEY;
+
+    const testSecret = 'whsec_qa67_test_signing_secret_12345';
+    try {
+      process.env.STRIPE_WEBHOOK_SECRET = testSecret;
+      process.env.APP_ENV = 'staging';
+      process.env.NEXT_PUBLIC_APP_ENV = 'staging';
+      process.env.STRIPE_SECRET_KEY = 'sk_test_sample';
+
+      const makeSigned = (eventObj) => {
+        const raw = JSON.stringify(eventObj);
+        const sig = Stripe.webhooks.generateTestHeaderString({ payload: raw, secret: testSecret });
+        return { raw, sig };
+      };
+
+      // 1. Missing or forged signature -> 400
+      const noSigRes = await mod.handleStripeWebhookEvent('{}', '');
+      assert.strictEqual(noSigRes.status, 400);
+      const badSigRes = await mod.handleStripeWebhookEvent('{"id":"evt_bad"}', 't=123,v1=deadbeef');
+      assert.strictEqual(badSigRes.status, 400);
+
+      // 2. Cross-env guard: staging must reject livemode: true -> 400
+      const liveEvt = makeSigned({
+        id: 'evt_qa67_live_on_staging',
+        object: 'event',
+        type: 'payment_intent.succeeded',
+        livemode: true,
+        data: { object: { id: 'pi_qa67_live', status: 'succeeded', amount: 16000, amount_received: 16000, metadata: { orderType: 'gift_card' } } },
+      });
+      const liveOnStaging = await mod.handleStripeWebhookEvent(liveEvt.raw, liveEvt.sig);
+      assert.strictEqual(liveOnStaging.status, 400);
+
+      // 3. Non-succeeded event type -> 200 ignored
+      const otherType = makeSigned({
+        id: 'evt_qa67_other_type',
+        object: 'event',
+        type: 'payment_intent.created',
+        livemode: false,
+        data: { object: { id: 'pi_qa67_created' } },
+      });
+      const otherTypeRes = await mod.handleStripeWebhookEvent(otherType.raw, otherType.sig);
+      assert.strictEqual(otherTypeRes.status, 200);
+      assert.strictEqual(otherTypeRes.body.action, 'ignored_event_type');
+
+      // 4. Non-giftcard PI -> 200 ignored
+      const nonGift = makeSigned({
+        id: 'evt_qa67_non_gift',
+        object: 'event',
+        type: 'payment_intent.succeeded',
+        livemode: false,
+        data: { object: { id: 'pi_qa67_booking', status: 'succeeded', amount: 5000, amount_received: 5000, metadata: { orderType: 'booking' } } },
+      });
+      const nonGiftRes = await mod.handleStripeWebhookEvent(nonGift.raw, nonGift.sig);
+      assert.strictEqual(nonGiftRes.status, 200);
+      assert.strictEqual(nonGiftRes.body.action, 'ignored_non_gift_card');
+
+      // 5. Draft amount mismatch -> 400
+      await mod.recordPendingGiftOrderDraft({
+        paymentIntentId: 'pi_qa67_mismatch',
+        faceValue: 200,
+        expectedChargeAmount: 160,
+        discountRate: 20,
+        discountAmount: 40,
+        designId: 'thanksgiving',
+        buyerName: 'Draft Tester',
+        buyerEmail: 'draft@example.com',
+        recipientType: 'self',
+      });
+      const mismatchEvt = makeSigned({
+        id: 'evt_qa67_mismatch',
+        object: 'event',
+        type: 'payment_intent.succeeded',
+        livemode: false,
+        data: { object: { id: 'pi_qa67_mismatch', status: 'succeeded', amount: 100, amount_received: 100, metadata: { orderType: 'gift_card' } } },
+      });
+      const mismatchRes = await mod.handleStripeWebhookEvent(mismatchEvt.raw, mismatchEvt.sig);
+      assert.strictEqual(mismatchRes.status, 400);
+    } finally {
+      if (prevWebhookSecret === undefined) delete process.env.STRIPE_WEBHOOK_SECRET;
+      else process.env.STRIPE_WEBHOOK_SECRET = prevWebhookSecret;
+      if (prevAppEnv === undefined) delete process.env.APP_ENV;
+      else process.env.APP_ENV = prevAppEnv;
+      if (prevPubEnv === undefined) delete process.env.NEXT_PUBLIC_APP_ENV;
+      else process.env.NEXT_PUBLIC_APP_ENV = prevPubEnv;
+      if (prevStripeKey === undefined) delete process.env.STRIPE_SECRET_KEY;
+      else process.env.STRIPE_SECRET_KEY = prevStripeKey;
+    }
+  });
+
+  await test('QA-84', 'Shared idempotency across Webhook & Client issue (race winner/loser, 403 hijack block, 5xx email retry lock)', async () => {
+    const Stripe = require('stripe');
+    const origFetch = global.fetch;
+    const prevWebhookSecret = process.env.STRIPE_WEBHOOK_SECRET;
+    const prevAppEnv = process.env.APP_ENV;
+    const prevPubEnv = process.env.NEXT_PUBLIC_APP_ENV;
+    const prevResendKey = process.env.RESEND_API_KEY;
+    const testSecret = 'whsec_qa68_idempotency_secret_98765';
+
+    try {
+      process.env.STRIPE_WEBHOOK_SECRET = testSecret;
+      process.env.APP_ENV = 'staging';
+      process.env.NEXT_PUBLIC_APP_ENV = 'staging';
+      process.env.RESEND_API_KEY = 're_qa68_mock_key';
+
+      const makeSignedPi = (piId, amountCents) => {
+        const raw = JSON.stringify({
+          id: 'evt_' + piId,
+          object: 'event',
+          type: 'payment_intent.succeeded',
+          livemode: false,
+          data: {
+            object: {
+              id: piId,
+              status: 'succeeded',
+              amount: amountCents,
+              amount_received: amountCents,
+              metadata: { orderType: 'gift_card', appEnv: 'staging' },
+            },
+          },
+        });
+        const sig = Stripe.webhooks.generateTestHeaderString({ payload: raw, secret: testSecret });
+        return { raw, sig };
+      };
+
+      let emailCalls = 0;
+      global.fetch = async () => {
+        emailCalls += 1;
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ id: 're_qa68_msg_' + emailCalls }),
+          text: async () => '{}',
+        };
+      };
+
+      // Case A: Webhook wins first (browser abandoned), then Client arrives later -> same card, 200 idempotent, 1 email total
+      const piWebhookFirst = 'pi_qa68_webhook_first';
+      await mod.recordPendingGiftOrderDraft({
+        paymentIntentId: piWebhookFirst,
+        faceValue: 200,
+        expectedChargeAmount: 160,
+        discountRate: 20,
+        discountAmount: 40,
+        designId: 'thanksgiving',
+        buyerName: 'Browser Leaver',
+        buyerEmail: 'leaver@example.com',
+        recipientType: 'self',
+        message: 'Private draft message',
+      });
+
+      const signedA = makeSignedPi(piWebhookFirst, 16000);
+      const whResA = await mod.handleStripeWebhookEvent(signedA.raw, signedA.sig);
+      assert.strictEqual(whResA.status, 200);
+      assert.strictEqual(whResA.body.action, 'issued');
+      assert.strictEqual(whResA.body.issuedVia, 'webhook');
+      assert.strictEqual(emailCalls, 1);
+
+      // Draft must be transitioned to ISSUED with PII stripped
+      const draftAfterA = await mod.getPendingGiftOrderAsync(piWebhookFirst);
+      assert.strictEqual(draftAfterA.status, 'ISSUED');
+      assert.strictEqual(draftAfterA.giftCardCode, whResA.body.code);
+      assert.strictEqual(draftAfterA.message, undefined);
+
+      // Client arrives with matching buyerEmail & faceValue -> HTTP 200 idempotent, ZERO extra emails
+      const clientAfterWh = await mod.fulfillVerifiedGiftCardFromClient({
+        faceValue: 200,
+        paidAmount: 160,
+        designId: 'thanksgiving',
+        buyerName: 'Browser Leaver',
+        buyerEmail: 'leaver@example.com',
+        recipientType: 'self',
+        stripePaymentIntentId: piWebhookFirst,
+      });
+      assert.strictEqual(clientAfterWh.status, 200);
+      assert.strictEqual(clientAfterWh.body.idempotent, true);
+      assert.strictEqual(clientAfterWh.body.giftCard.code, whResA.body.code);
+      assert.strictEqual(emailCalls, 1, 'Client loser must not resend email');
+
+      // Hijack attempt with mismatched email -> HTTP 403
+      const hijackRes = await mod.fulfillVerifiedGiftCardFromClient({
+        faceValue: 200,
+        paidAmount: 160,
+        buyerName: 'Attacker',
+        buyerEmail: 'attacker@example.com',
+        recipientType: 'self',
+        stripePaymentIntentId: piWebhookFirst,
+      });
+      assert.strictEqual(hijackRes.status, 403);
+
+      // Case B: Client wins first, then Webhook arrives -> 200 already_processed, ZERO extra emails
+      const piClientFirst = 'pi_qa68_client_first';
+      await mod.recordPendingGiftOrderDraft({
+        paymentIntentId: piClientFirst,
+        faceValue: 150,
+        expectedChargeAmount: 120,
+        discountRate: 20,
+        discountAmount: 30,
+        buyerName: 'Fast Client',
+        buyerEmail: 'fast@example.com',
+        recipientType: 'self',
+      });
+      const clientResB = await mod.fulfillVerifiedGiftCardFromClient({
+        faceValue: 150,
+        paidAmount: 120,
+        buyerName: 'Fast Client',
+        buyerEmail: 'fast@example.com',
+        recipientType: 'self',
+        stripePaymentIntentId: piClientFirst,
+      });
+      assert.strictEqual(clientResB.status, 200);
+      assert.strictEqual(clientResB.body.idempotent, false);
+      assert.strictEqual(emailCalls, 2);
+
+      const signedB = makeSignedPi(piClientFirst, 12000);
+      const whResB = await mod.handleStripeWebhookEvent(signedB.raw, signedB.sig);
+      assert.strictEqual(whResB.status, 200);
+      assert.strictEqual(whResB.body.action, 'already_processed');
+      assert.strictEqual(whResB.body.code, clientResB.body.giftCard.code);
+      assert.strictEqual(emailCalls, 2, 'Webhook loser must not resend email');
+
+      // Case C: Webhook issues card, Resend fails with 503 -> HTTP 500; Stripe retries -> email-only retry succeeds -> 200
+      const piRetry = 'pi_qa68_email_retry';
+      await mod.recordPendingGiftOrderDraft({
+        paymentIntentId: piRetry,
+        faceValue: 100,
+        expectedChargeAmount: 80,
+        discountRate: 20,
+        discountAmount: 20,
+        buyerName: 'Retry Buyer',
+        buyerEmail: 'retry.buyer@example.com',
+        recipientType: 'gift',
+        recipientName: 'Retry Recip',
+        recipientEmail: 'retry.recip@example.com',
+      });
+
+      let retryAttemptCalls = 0;
+      global.fetch = async () => {
+        retryAttemptCalls += 1;
+        if (retryAttemptCalls <= 2) {
+          return { ok: false, status: 503, statusText: 'Service Unavailable', text: async () => 'temp 503' };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ id: 're_qa68_recovered_01' }),
+          text: async () => '{}',
+        };
+      };
+
+      const signedC = makeSignedPi(piRetry, 8000);
+      const whFail500 = await mod.handleStripeWebhookEvent(signedC.raw, signedC.sig);
+      assert.strictEqual(whFail500.status, 500, '5xx Resend failure should return HTTP 500 to trigger Stripe retry');
+      const codeC = whFail500.body.code;
+
+      const whRecover200 = await mod.handleStripeWebhookEvent(signedC.raw, signedC.sig);
+      assert.strictEqual(whRecover200.status, 200);
+      assert.strictEqual(whRecover200.body.action, 'notification_retried');
+      assert.strictEqual(whRecover200.body.code, codeC);
+      assert.strictEqual(retryAttemptCalls, 3, 'Retry should send recipient email only (1 call)');
+
+      const cardAfterRecover = (await mod.getGiftCardByCodeAsync(codeC)).card;
+      assert.strictEqual(cardAfterRecover.deliveryStatus, 'SENT');
+      assert.strictEqual(cardAfterRecover.lastEmailId, 're_qa68_recovered_01');
+      assert.strictEqual(cardAfterRecover.lastEmailError, null);
+
+      // Third delivery must be a no-op
+      const whNoop = await mod.handleStripeWebhookEvent(signedC.raw, signedC.sig);
+      assert.strictEqual(whNoop.status, 200);
+      assert.strictEqual(whNoop.body.action, 'already_processed');
+      assert.strictEqual(retryAttemptCalls, 3);
+    } finally {
+      global.fetch = origFetch;
+      if (prevWebhookSecret === undefined) delete process.env.STRIPE_WEBHOOK_SECRET;
+      else process.env.STRIPE_WEBHOOK_SECRET = prevWebhookSecret;
+      if (prevAppEnv === undefined) delete process.env.APP_ENV;
+      else process.env.APP_ENV = prevAppEnv;
+      if (prevPubEnv === undefined) delete process.env.NEXT_PUBLIC_APP_ENV;
+      else process.env.NEXT_PUBLIC_APP_ENV = prevPubEnv;
+      if (prevResendKey === undefined) delete process.env.RESEND_API_KEY;
+      else process.env.RESEND_API_KEY = prevResendKey;
+    }
+  });
+
+  await test('QA-85', 'scheduledGiftCardDelivery pre-send SENDING claim lock, stale lock recovery, and failure retry handling', async () => {
+    const origFetch = global.fetch;
+    const prevResendKey = process.env.RESEND_API_KEY;
+    const prevAppEnv = process.env.APP_ENV;
+    const prevPubEnv = process.env.NEXT_PUBLIC_APP_ENV;
+
+    try {
+      process.env.APP_ENV = 'staging';
+      process.env.NEXT_PUBLIC_APP_ENV = 'staging';
+      process.env.RESEND_API_KEY = 're_qa69_mock_key';
+
+      // Create a scheduled card due on 2026-12-25
+      const schedCard = await mod.issueGiftCard({
+        faceValue: 100,
+        paidAmount: 100,
+        buyerName: 'Sched Buyer',
+        buyerEmail: 'sched.buyer@example.com',
+        recipientType: 'self',
+        scheduledDeliveryDate: '2026-12-25',
+        stripePaymentIntentId: 'pi_qa69_sched_1',
+      });
+      await mod.updateGiftCardDeliveryAsync(schedCard.code, { deliveryStatus: 'PENDING_SCHEDULED' });
+
+      // 1. Pre-send lock prevents concurrent duplicate claim
+      const firstClaim = await mod.claimScheduledDeliveryCardAsync(schedCard.code, '2026-12-25');
+      assert.strictEqual(firstClaim.acquired, true);
+      assert.strictEqual(firstClaim.card.deliveryStatus, 'SENDING');
+      const secondClaim = await mod.claimScheduledDeliveryCardAsync(schedCard.code, '2026-12-25');
+      assert.strictEqual(secondClaim.acquired, false, 'Active SENDING lock must block concurrent second claim');
+
+      // 2. Stale SENDING lock recovery + retryable 503 failure requeues to PENDING_SCHEDULED
+      await mod.updateGiftCardDeliveryAsync(schedCard.code, {
+        deliveryStatus: 'SENDING',
+        scheduledLockUntil: new Date(Date.now() - 60_000).toISOString(),
+        scheduledRetryCount: 0,
+      });
+
+      let cronCalls = 0;
+      global.fetch = async () => {
+        cronCalls += 1;
+        if (cronCalls === 1) {
+          return { ok: false, status: 503, statusText: 'Service Unavailable', text: async () => 'transient 503' };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ id: 're_qa69_cron_ok' }),
+          text: async () => '{}',
+        };
+      };
+
+      const run1 = await mod.runScheduledGiftCardDelivery({ todayEst: '2026-12-25' });
+      assert.strictEqual(run1.claimed, 1);
+      assert.strictEqual(run1.requeuedForRetry, 1);
+      const afterRun1 = (await mod.getGiftCardByCodeAsync(schedCard.code)).card;
+      assert.strictEqual(afterRun1.deliveryStatus, 'PENDING_SCHEDULED');
+      assert.strictEqual(afterRun1.scheduledRetryCount, 1);
+      assert.strictEqual(afterRun1.scheduledLockUntil, null);
+
+      // 3. Second run succeeds -> SENT, third run skips completely
+      const run2 = await mod.runScheduledGiftCardDelivery({ todayEst: '2026-12-25' });
+      assert.strictEqual(run2.sent, 1);
+      const afterRun2 = (await mod.getGiftCardByCodeAsync(schedCard.code)).card;
+      assert.strictEqual(afterRun2.deliveryStatus, 'SENT');
+      assert.strictEqual(afterRun2.lastEmailId, 're_qa69_cron_ok');
+
+      const run3 = await mod.runScheduledGiftCardDelivery({ todayEst: '2026-12-25' });
+      assert.strictEqual(run3.claimed, 0);
+      assert.strictEqual(cronCalls, 2);
+    } finally {
+      global.fetch = origFetch;
+      if (prevResendKey === undefined) delete process.env.RESEND_API_KEY;
+      else process.env.RESEND_API_KEY = prevResendKey;
+      if (prevAppEnv === undefined) delete process.env.APP_ENV;
+      else process.env.APP_ENV = prevAppEnv;
+      if (prevPubEnv === undefined) delete process.env.NEXT_PUBLIC_APP_ENV;
+      else process.env.NEXT_PUBLIC_APP_ENV = prevPubEnv;
+    }
+  });
+
+  await test('QA-86', 'Quo SMS dispatch (no-Bearer auth, phoneNumberId, US +1 guard, 402/429 non-fatal, Twilio rollback switch, branch+message SMS, booking SMS, sales message)', async () => {
+    const origFetch = global.fetch;
+    const savedEnv = {
+      APP_ENV: process.env.APP_ENV,
+      NEXT_PUBLIC_APP_ENV: process.env.NEXT_PUBLIC_APP_ENV,
+      SMS_PROVIDER: process.env.SMS_PROVIDER,
+      GIFT_SMS_PROVIDER: process.env.GIFT_SMS_PROVIDER,
+      BOOKING_SMS_PROVIDER: process.env.BOOKING_SMS_PROVIDER,
+      SMS_INCLUDE_LINKS: process.env.SMS_INCLUDE_LINKS,
+      NEXT_PUBLIC_APP_URL: process.env.NEXT_PUBLIC_APP_URL,
+      QUO_API_KEY: process.env.QUO_API_KEY,
+      QUO_PHONE_NUMBER_ID: process.env.QUO_PHONE_NUMBER_ID,
+      QUO_FROM_NUMBER: process.env.QUO_FROM_NUMBER,
+      QUO_USER_ID: process.env.QUO_USER_ID,
+      QUO_BASE_URL: process.env.QUO_BASE_URL,
+      QUO_INBOX_STATUS: process.env.QUO_INBOX_STATUS,
+      TWILIO_ACCOUNT_SID: process.env.TWILIO_ACCOUNT_SID,
+      TWILIO_AUTH_TOKEN: process.env.TWILIO_AUTH_TOKEN,
+      TWILIO_FROM_NUMBER: process.env.TWILIO_FROM_NUMBER,
+    };
+
+    try {
+      process.env.APP_ENV = 'staging';
+      process.env.NEXT_PUBLIC_APP_ENV = 'staging';
+      process.env.SMS_PROVIDER = 'quo';
+      process.env.GIFT_SMS_PROVIDER = '';
+      process.env.BOOKING_SMS_PROVIDER = '';
+      process.env.QUO_API_KEY = 'quo_mock_secret_key_for_qa71_only_1234567890';
+      process.env.QUO_PHONE_NUMBER_ID = 'PNqXJGRwBp';
+      process.env.QUO_FROM_NUMBER = '+15513054770';
+      process.env.QUO_USER_ID = 'UST5DQnEhw';
+      process.env.QUO_BASE_URL = 'https://api.quo.com/v1';
+      process.env.QUO_INBOX_STATUS = 'done';
+      process.env.TWILIO_ACCOUNT_SID = 'AC_mock_sid_qa71';
+      process.env.TWILIO_AUTH_TOKEN = 'mock_twilio_token_qa71';
+      process.env.TWILIO_FROM_NUMBER = '+15512641119';
+
+      const capturedRequests = [];
+      global.fetch = async (url, init) => {
+        capturedRequests.push({ url: String(url), init });
+        if (String(url).includes('api.quo.com')) {
+          return {
+            ok: true,
+            status: 202,
+            json: async () => ({ data: { id: 'AC_quo_qa71_msg_01', status: 'queued' } }),
+            text: async () => '{}',
+          };
+        }
+        return {
+          ok: true,
+          status: 201,
+          json: async () => ({ sid: 'SM_twilio_qa71_fallback', status: 'queued' }),
+          text: async () => '{}',
+        };
+      };
+
+      // 1. Gift card SMS body includes branch guide, GSM-7 normalized personal message (no HTML escape), code & voucher link
+      const sampleCard = {
+        id: 'gc_qa71',
+        code: 'TEST-QA71-QUO1-MSG1',
+        initialBalance: 200,
+        currentBalance: 200,
+        paidAmount: 160,
+        currency: 'USD',
+        status: 'ACTIVE',
+        buyerName: 'June',
+        buyerEmail: 'june@example.com',
+        recipientType: 'gift',
+        recipientName: 'Minseo',
+        recipientEmail: 'minseo@example.com',
+        recipientPhone: '+12018991724',
+        message: 'With heartfelt gratitude\\u2014enjoy & relax!\\nSee you soon.',
+        createdAt: new Date().toISOString(),
+        expiresAt: null,
+      };
+      const smsBody = mod.buildGiftCardSmsBody(sampleCard);
+      assert(smsBody.includes('Manhattan, Norwood & Fort Lee'), 'Gift SMS must include branch guide');
+      assert(smsBody.includes('TEST-QA71-QUO1-MSG1'), 'Gift SMS must include 16-char code');
+      assert(smsBody.includes('With heartfelt gratitude-enjoy & relax! See you soon.'), 'Gift SMS must normalize em-dash/newline without HTML escaping &');
+      assert(!smsBody.includes('&amp;'), 'Gift SMS must never HTML-escape characters');
+      assert(smsBody.includes('?card=TEST-QA71-QUO1-MSG1'), 'Gift SMS must include voucher URL on brand domain');
+
+      // 1b. Shared hosting domains (*.web.app / *.firebaseapp.com) and SMS_INCLUDE_LINKS=false must omit URLs to avoid US carrier 30007 filtering
+      assert.strictEqual(mod.isCarrierSafeSmsUrl('https://gift.kheadspawellness.com/?card=1'), true);
+      assert.strictEqual(mod.isCarrierSafeSmsUrl('https://kheadspa-giftcard-staging.web.app/?card=1'), false);
+      assert.strictEqual(mod.isCarrierSafeSmsUrl('https://kheadspa-giftcard-staging.firebaseapp.com/book'), false);
+
+      process.env.NEXT_PUBLIC_APP_URL = 'https://kheadspa-giftcard-staging.web.app';
+      const stagingGiftSms = mod.buildGiftCardSmsBody(sampleCard);
+      assert(!stagingGiftSms.includes('web.app'), 'Staging gift SMS must omit *.web.app shared hosting URL');
+      assert(stagingGiftSms.includes('TEST-QA71-QUO1-MSG1'), 'Staging gift SMS must still include code');
+      assert(stagingGiftSms.includes('Manhattan, Norwood & Fort Lee'), 'Staging gift SMS must still include branch guide');
+
+      const stagingBkSms = mod.buildBookingConfirmationSmsBody({
+        id: 'bk_qa71_stg',
+        bookingCode: 'TEST-BK-URL01',
+        branchId: 'fort-lee',
+        dateKey: '2026-12-05',
+        startMin: 600,
+      });
+      assert(!stagingBkSms.includes('web.app'), 'Staging booking SMS must omit *.web.app shared hosting URL');
+      assert(stagingBkSms.includes('TEST-BK-URL01'), 'Staging booking SMS must include booking code');
+
+      process.env.NEXT_PUBLIC_APP_URL = 'https://gift.kheadspawellness.com';
+      process.env.SMS_INCLUDE_LINKS = 'false';
+      assert.strictEqual(mod.isCarrierSafeSmsUrl('https://gift.kheadspawellness.com/?card=1'), false);
+      assert(!mod.buildGiftCardSmsBody(sampleCard).includes('https://'), 'SMS_INCLUDE_LINKS=false must strip links');
+      process.env.SMS_INCLUDE_LINKS = 'auto';
+
+      // 2. Quo dispatch uses raw API key (NO Bearer), phoneNumberId, userId, setInboxStatus
+      const quoRes = await mod.sendSms({ to: '(201) 899-1724', body: smsBody, channel: 'gift' });
+      assert.strictEqual(quoRes.sent, true);
+      assert.strictEqual(quoRes.provider, 'quo');
+      assert.strictEqual(quoRes.messageId, 'AC_quo_qa71_msg_01');
+      const req1 = capturedRequests[0];
+      assert.strictEqual(req1.url, 'https://api.quo.com/v1/messages');
+      assert.strictEqual(req1.init.headers.Authorization, process.env.QUO_API_KEY);
+      assert(!String(req1.init.headers.Authorization).startsWith('Bearer '), 'Quo Authorization header must NOT include Bearer prefix');
+      const parsed1 = JSON.parse(req1.init.body);
+      assert.strictEqual(parsed1.from, 'PNqXJGRwBp');
+      assert.deepStrictEqual(parsed1.to, ['+12018991724']);
+      assert.strictEqual(parsed1.userId, 'UST5DQnEhw');
+      assert.strictEqual(parsed1.setInboxStatus, 'done');
+
+      // 3. International non-+1 number is cleanly skipped on Quo
+      const intlRes = await mod.sendSms({ to: '+821012345678', body: 'Hello', channel: 'gift' });
+      assert.strictEqual(intlRes.sent, false);
+      assert.strictEqual(intlRes.skipped, true);
+      assert.strictEqual(capturedRequests.length, 1, 'Intl number must not call Quo API');
+
+      // 4. Booking confirmation & cancellation SMS route through Quo
+      const mockBooking = {
+        id: 'bk_qa71',
+        bookingCode: 'KHS-QA71-0001',
+        branchId: 'fort-lee',
+        dateKey: '2026-12-05',
+        startMin: 600,
+        customerPhone: '+12018991724',
+        notificationPrefs: { appointmentReminder: 'both' },
+      };
+      const bkConfirmRes = await mod.sendBookingConfirmationSms(mockBooking);
+      assert.strictEqual(bkConfirmRes.sent, true);
+      assert.strictEqual(bkConfirmRes.provider, 'quo');
+      const bkCancelRes = await mod.sendBookingCancellationSms(mockBooking);
+      assert.strictEqual(bkCancelRes.sent, true);
+      assert.strictEqual(bkCancelRes.provider, 'quo');
+      assert.strictEqual(capturedRequests.length, 3);
+
+      // 5. Rollback switch: SMS_PROVIDER=twilio routes cleanly to Twilio without code change
+      process.env.SMS_PROVIDER = 'twilio';
+      const rbRes = await mod.sendSms({ to: '+12018991724', body: 'Rollback check', channel: 'booking' });
+      assert.strictEqual(rbRes.sent, true);
+      assert.strictEqual(rbRes.provider, 'twilio');
+      assert.strictEqual(rbRes.messageId, 'SM_twilio_qa71_fallback');
+
+      // 6. Non-fatal 402 Not Enough Credits + key redaction in error string
+      process.env.SMS_PROVIDER = 'quo';
+      global.fetch = async () => ({
+        ok: false,
+        status: 402,
+        statusText: 'Payment Required',
+        text: async () => JSON.stringify({ code: '0200402', message: 'Not enough credits for ' + process.env.QUO_API_KEY }),
+      });
+      const err402 = await mod.sendSms({ to: '+12018991724', body: 'Credit check', channel: 'gift' });
+      assert.strictEqual(err402.sent, false);
+      assert.strictEqual(err402.statusCode, 402);
+      assert.strictEqual(err402.retryable, false);
+      assert(!String(err402.error).includes(process.env.QUO_API_KEY), 'Quo API key must be redacted from error output');
+
+      // 7. GiftCardSalesHistory backend item includes message & recipientPhone
+      const salesRes = mod.filterAndPaginateGiftCardSales([sampleCard], { search: 'gratitude' });
+      assert.strictEqual(salesRes.items.length, 1);
+      assert.strictEqual(salesRes.items[0].message, sampleCard.message);
+      assert.strictEqual(salesRes.items[0].recipientPhone, '+12018991724');
+    } finally {
+      global.fetch = origFetch;
+      for (const [k, v] of Object.entries(savedEnv)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+  });
+
+  // QA-87: Staff POS Gift Card Sales (phone search, usedAmount, Refund workflow & boundaries)
+  await test('QA-87', 'Staff POS Gift Card Sales: buyer/recipient phone digits search, usedAmount calc, atomic Refund & double-refund block', async () => {
+    const prevEnv = process.env.APP_ENV;
+    const prevDemo = process.env.ALLOW_DEMO_CHECKOUT;
+    process.env.APP_ENV = 'staging';
+    process.env.ALLOW_DEMO_CHECKOUT = 'true';
+    try {
+      const pi = await mod.createStripePaymentIntent({
+        amountInDollars: 160,
+        faceValue: 200,
+        buyerEmail: 'refund.buyer@example.com',
+        demoMode: true,
+      });
+      const issued = await mod.issueGiftCardIdempotent({
+        faceValue: 200,
+        paidAmount: 160,
+        buyerName: 'Refund Buyer',
+        buyerEmail: 'refund.buyer@example.com',
+        buyerPhone: '(201) 555-8899',
+        recipientType: 'gift',
+        recipientName: 'Refund Recipient',
+        recipientEmail: 'refund.recipient@example.com',
+        recipientPhone: '(917) 555-3344',
+        message: 'Enjoy your relaxing head spa!',
+        stripePaymentIntentId: pi.paymentIntentId,
+      });
+      const code = issued.card.code;
+
+      // Partial redemption of $50 => usedAmount=$50, currentBalance=$150, maxRefundable=$120 (160 * 150/200)
+      const redeemRes = await mod.redeemGiftCardAsync({
+        code,
+        redeemAmount: 50,
+        location: 'Manhattan',
+        staffName: 'QA Staff',
+        staffNote: 'Partial test',
+      });
+      assert.strictEqual(redeemRes.success, true);
+
+      // Search by formatted buyer phone (digits normalized) & recipient phone
+      const salesByBuyerPhone = await mod.handleListGiftCardSales({ search: '201-555-8899' });
+      assert.strictEqual(salesByBuyerPhone.status, 200);
+      const found = salesByBuyerPhone.body.items.find((i) => i.code === code);
+      assert(found, 'Must find card by formatted buyerPhone digits');
+      assert.strictEqual(found.buyerPhone, '+12015558899');
+      assert.strictEqual(found.recipientPhone, '+19175553344');
+      assert.strictEqual(found.usedAmount, 50);
+      assert.strictEqual(found.currentBalance, 150);
+      assert.strictEqual(found.maxRefundableAmount, 120);
+      assert.strictEqual(found.message, 'Enjoy your relaxing head spa!');
+
+      const salesByRecipientPhone = await mod.handleListGiftCardSales({ search: '9175553344' });
+      assert(salesByRecipientPhone.body.items.some((i) => i.code === code), 'Must find card by recipientPhone digits');
+
+      // Over-max refund rejected
+      const overMax = await mod.handleRefundGiftCard({
+        code,
+        refundAmount: 150,
+        staffName: 'QA Manager',
+      });
+      assert.strictEqual(overMax.status, 400);
+
+      // Valid refund of $120 succeeds, zeroes balance, cancels card, preserves usedAmount=$50
+      const refundOk = await mod.handleRefundGiftCard({
+        code,
+        refundAmount: 120,
+        staffName: 'QA Manager',
+        reason: 'Customer requested partial unused refund',
+      });
+      assert.strictEqual(refundOk.status, 200);
+      assert.strictEqual(refundOk.body.success, true);
+      assert.strictEqual(refundOk.body.refundedAmount, 120);
+      assert.strictEqual(refundOk.body.cancelledBalance, 150);
+      assert.strictEqual(refundOk.body.card.status, 'CANCELLED');
+      assert.strictEqual(refundOk.body.card.currentBalance, 0);
+      assert.strictEqual(refundOk.body.card.usedAmount, 50);
+      assert.strictEqual(refundOk.body.card.maxRefundableAmount, 0);
+      assert(String(refundOk.body.refundId || '').startsWith('re_demo_'));
+
+      // Double refund strictly blocked
+      const doubleRef = await mod.handleRefundGiftCard({
+        code,
+        refundAmount: 10,
+        staffName: 'QA Manager',
+      });
+      assert.strictEqual(doubleRef.status, 400);
+    } finally {
+      if (prevEnv === undefined) delete process.env.APP_ENV;
+      else process.env.APP_ENV = prevEnv;
+      if (prevDemo === undefined) delete process.env.ALLOW_DEMO_CHECKOUT;
+      else process.env.ALLOW_DEMO_CHECKOUT = prevDemo;
+    }
+  });
+
+  // QA-88: Staff POS Room Bookings Weekly Range API (Mon-Sun 7-day range, dailySummaries, branchId filter, validation)
+  await test('QA-88', 'Staff POS Room Bookings Weekly range API returns 7-day Mon-Sun matrix, dailySummaries, branch filter, and rejects >14d range', async () => {
+    const prevEnabled = process.env.NEXT_PUBLIC_INTERNAL_BOOKING_ENABLED;
+    process.env.NEXT_PUBLIC_INTERNAL_BOOKING_ENABLED = 'true';
+    try {
+      const weekRes = await mod.handleAdminBookings({
+        method: 'GET',
+        startDateKey: '2026-12-07',
+        endDateKey: '2026-12-13',
+      });
+      assert.strictEqual(weekRes.status, 200);
+      assert.strictEqual(weekRes.body.dateKeys.length, 7);
+      assert.strictEqual(weekRes.body.dateKeys[0], '2026-12-07');
+      assert.strictEqual(weekRes.body.dateKeys[6], '2026-12-13');
+      assert(weekRes.body.dailySummaries && Object.keys(weekRes.body.dailySummaries).length === 7);
+      assert(typeof weekRes.body.summary.totalRevenueCents === 'number');
+
+      const branchRes = await mod.handleAdminBookings({
+        method: 'GET',
+        startDateKey: '2026-12-07',
+        endDateKey: '2026-12-13',
+        branchId: 'manhattan',
+      });
+      assert.strictEqual(branchRes.status, 200);
+      assert(branchRes.body.bookings.every((b) => b.branchId === 'manhattan'));
+
+      const tooLongRes = await mod.handleAdminBookings({
+        method: 'GET',
+        startDateKey: '2026-12-01',
+        endDateKey: '2026-12-20',
+      });
+      assert.strictEqual(tooLongRes.status, 400);
+    } finally {
+      if (prevEnabled === undefined) delete process.env.NEXT_PUBLIC_INTERNAL_BOOKING_ENABLED;
+      else process.env.NEXT_PUBLIC_INTERNAL_BOOKING_ENABLED = prevEnabled;
+    }
+  });
+
+  // QA-89: Manhattan same-day online booking >= 3h lead time (Room 1 open daily Mon-Sun, Thanksgiving 2026-11-26 closed)
+  await test('QA-89', 'Manhattan allows same-day online bookings >=3h from America/New_York now (hiding & rejecting <3h/past slots) while Fort Lee & Norwood stay blocked', async () => {
+    const prevEnv = process.env.APP_ENV;
+    const prevPubEnv = process.env.NEXT_PUBLIC_APP_ENV;
+    const prevFlag = process.env.NEXT_PUBLIC_INTERNAL_BOOKING_ENABLED;
+    const prevDemo = process.env.ALLOW_DEMO_CHECKOUT;
+    // 2026-11-28 is Saturday (EST = UTC-5): Manhattan open 10:00 AM-6:00 PM, Fort Lee & Norwood open 9:00 AM-6:00 PM
+    const satOpenDate = '2026-11-28';
+    const thanksgivingClosedDate = '2026-11-26';
+    const at1000ExactMs = Date.parse('2026-11-28T15:00:00.000Z'); // 10:00:00.000 AM ET -> earliest = 780 (1:00 PM)
+    const at100001Ms = Date.parse('2026-11-28T15:00:01.000Z');    // 10:00:01.000 AM ET -> earliest = 781 (1:00 PM blocked, 1:15 PM allowed)
+    const at1401Ms = Date.parse('2026-11-28T19:01:00.000Z');      // 2:01:00 PM ET -> earliest = 1021 (> 1020 last 60m start -> 0 slots)
+    const thanksgivingNoonMs = Date.parse('2026-11-26T17:00:00.000Z'); // Thanksgiving 12:00 PM ET (Manhattan closed all day)
+    try {
+      process.env.APP_ENV = 'staging';
+      process.env.NEXT_PUBLIC_APP_ENV = 'staging';
+      process.env.NEXT_PUBLIC_INTERNAL_BOOKING_ENABLED = 'true';
+      process.env.ALLOW_DEMO_CHECKOUT = 'true';
+
+      assert.strictEqual(mod.isSameDayOnlineBookingAllowed('manhattan'), true);
+      assert.strictEqual(mod.getSameDayMinLeadMinutes('manhattan'), 180);
+      assert.strictEqual(mod.isSameDayOnlineBookingAllowed('fort-lee'), false);
+      assert.strictEqual(mod.isSameDayOnlineBookingAllowed('norwood'), false);
+
+      // 1. Manhattan at 10:00:00 AM ET: 1:00 PM (780) is earliest exposed & bookable; 12:45 PM (765) & past slots omitted
+      const mhAvailExact = await mod.handleGetAvailability(
+        { branchId: 'manhattan', date: satOpenDate, durationMin: '60', serviceIds: 'service-stillness-ritual' },
+        { nowMs: at1000ExactMs }
+      );
+      assert.strictEqual(mhAvailExact.status, 200);
+      assert.strictEqual(mhAvailExact.body.closed, false);
+      assert.strictEqual(mhAvailExact.body.sameDayBlocked, false);
+      assert.strictEqual(mhAvailExact.body.sameDayMinLeadMin, 180);
+      assert.strictEqual(mhAvailExact.body.sameDayEarliestStartMin, 780);
+      assert.ok(mhAvailExact.body.slots.length > 0, 'Manhattan should expose >=3h slots at 10:00 AM ET');
+      assert.strictEqual(mhAvailExact.body.slots[0].startMin, 780, 'First exposed slot at 10:00:00 AM ET must be 1:00 PM (780)');
+      assert.strictEqual(mhAvailExact.body.slots[mhAvailExact.body.slots.length - 1].startMin, 1020, 'Last 60m slot before 6:00 PM close must be 5:00 PM (1020)');
+      assert.ok(mhAvailExact.body.slots.every((s) => s.startMin >= 780), 'No slot < 3h may be exposed');
+
+      // 2. Manhattan at 10:00:01 AM ET: 1:00 PM (780) is 2h59m59s away -> omitted & rejected; 1:15 PM (795) is first exposed
+      const mhAvailPlus1s = await mod.handleGetAvailability(
+        { branchId: 'manhattan', date: satOpenDate, durationMin: '60', serviceIds: 'service-stillness-ritual' },
+        { nowMs: at100001Ms }
+      );
+      assert.strictEqual(mhAvailPlus1s.status, 200);
+      assert.strictEqual(mhAvailPlus1s.body.sameDayEarliestStartMin, 781);
+      assert.strictEqual(mhAvailPlus1s.body.slots[0].startMin, 795, 'At 10:00:01 AM ET, 1:00 PM (780) must be omitted and 1:15 PM (795) must be first');
+
+      // 3. PaymentIntent & Confirm handler boundary enforcement at 10:00:00 AM ET (765 blocked, 780 allowed)
+      const piUnder3h = await mod.handleCreateBookingPaymentIntent(
+        {
+          branchId: 'manhattan',
+          dateKey: satOpenDate,
+          startMin: 765,
+          serviceIds: ['service-stillness-ritual'],
+          customerEmail: 'mh-under3h@example.com',
+          demoMode: true,
+        },
+        { nowMs: at1000ExactMs }
+      );
+      assert.strictEqual(piUnder3h.status, 400);
+      assert.strictEqual(piUnder3h.body.code, 'SAME_DAY_LEAD_TIME_REQUIRED');
+
+      const piAt3h = await mod.handleCreateBookingPaymentIntent(
+        {
+          branchId: 'manhattan',
+          dateKey: satOpenDate,
+          startMin: 780,
+          serviceIds: ['service-stillness-ritual'],
+          customerEmail: 'mh-at3h@example.com',
+          demoMode: true,
+        },
+        { nowMs: at1000ExactMs }
+      );
+      assert.strictEqual(piAt3h.status, 200);
+      assert.ok(piAt3h.body.setupIntentId);
+
+      const confirmUnder3h = await mod.handleConfirmBooking(
+        {
+          branchId: 'manhattan',
+          dateKey: satOpenDate,
+          startMin: 765,
+          serviceIds: ['service-stillness-ritual'],
+          customerName: 'MH Under 3h',
+          customerEmail: 'mh-under3h@example.com',
+          customerPhone: '5513054770',
+        },
+        '127.0.0.1',
+        { nowMs: at1000ExactMs }
+      );
+      assert.strictEqual(confirmUnder3h.status, 400);
+      assert.strictEqual(confirmUnder3h.body.code, 'SAME_DAY_LEAD_TIME_REQUIRED');
+
+      // At 10:00:01 AM ET, startMin=780 (1:00 PM) is now 2h59m59s away -> rejected by handler and engine
+      const confirmAt3hMinus1s = await mod.handleConfirmBooking(
+        {
+          branchId: 'manhattan',
+          dateKey: satOpenDate,
+          startMin: 780,
+          serviceIds: ['service-stillness-ritual'],
+          customerName: 'MH 2h59m59s',
+          customerEmail: 'mh-259@example.com',
+          customerPhone: '5513054770',
+        },
+        '127.0.0.1',
+        { nowMs: at100001Ms }
+      );
+      assert.strictEqual(confirmAt3hMinus1s.status, 400);
+      assert.strictEqual(confirmAt3hMinus1s.body.code, 'SAME_DAY_LEAD_TIME_REQUIRED');
+
+      // Engine createConfirmedBooking rejects 765 (<3h) and succeeds for 780 (exact 3h) at 10:00:00 AM ET
+      let engineRejectedCode = '';
+      try {
+        await mod.createConfirmedBooking({
+          branchId: 'manhattan',
+          dateKey: satOpenDate,
+          startMin: 765,
+          serviceIds: ['service-stillness-ritual'],
+          customerName: 'MH Engine Under 3h',
+          customerEmail: 'mh-eng-under@example.com',
+          customerPhone: '5513054770',
+          emailVerified: true,
+          intake: {
+            formVersion: 'v2-10q',
+            answers: {},
+            consentElectronic: true,
+            signatureDataUrl: 'data:image/png;base64,TEST',
+            signedAtIso: new Date().toISOString(),
+          },
+          paymentMethod: 'demo',
+          totalChargedCents: 0,
+          idempotencyKey: 'qa77_mh_under_' + Date.now(),
+          policyAcceptedAtIso: new Date().toISOString(),
+          nowMs: at1000ExactMs,
+        });
+      } catch (err) {
+        engineRejectedCode = err.code || '';
+      }
+      assert.strictEqual(engineRejectedCode, 'SAME_DAY_LEAD_TIME_REQUIRED');
+
+      const mhAllowedBooking = await mod.createConfirmedBooking({
+        branchId: 'manhattan',
+        dateKey: satOpenDate,
+        startMin: 780,
+        serviceIds: ['service-stillness-ritual'],
+        customerName: 'MH Engine Exact 3h',
+        customerEmail: 'mh-eng-ok@example.com',
+        customerPhone: '5513054770',
+        emailVerified: true,
+        intake: {
+          formVersion: 'v2-10q',
+          answers: {},
+          consentElectronic: true,
+          signatureDataUrl: 'data:image/png;base64,TEST',
+          signedAtIso: new Date().toISOString(),
+        },
+        paymentMethod: 'demo',
+        totalChargedCents: 0,
+        idempotencyKey: 'qa77_mh_ok_' + Date.now(),
+        policyAcceptedAtIso: new Date().toISOString(),
+        nowMs: at1000ExactMs,
+      });
+      assert.strictEqual(mhAllowedBooking.booking.branchId, 'manhattan');
+      assert.strictEqual(mhAllowedBooking.booking.dateKey, satOpenDate);
+      assert.strictEqual(mhAllowedBooking.booking.startMin, 780);
+
+      // Admin walk-in (allowSameDay: true) on Manhattan <3h stays allowed
+      const mhAdminWalkin = await mod.createConfirmedBooking({
+        branchId: 'manhattan',
+        dateKey: satOpenDate,
+        startMin: 630,
+        serviceIds: ['service-stillness-ritual'],
+        customerName: 'MH Walk-in',
+        customerEmail: 'mh-walkin@example.com',
+        customerPhone: '5513054770',
+        emailVerified: true,
+        intake: {
+          formVersion: 'v2-10q',
+          answers: {},
+          consentElectronic: true,
+          signatureDataUrl: 'data:image/png;base64,TEST',
+          signedAtIso: new Date().toISOString(),
+        },
+        paymentMethod: 'onsite',
+        totalChargedCents: 0,
+        idempotencyKey: 'qa77_mh_walkin_' + Date.now(),
+        policyAcceptedAtIso: new Date().toISOString(),
+        allowSameDay: true,
+        nowMs: at1000ExactMs,
+      });
+      assert.strictEqual(mhAdminWalkin.booking.startMin, 630);
+
+      // 4. Manhattan after same-day cutoff (2:01 PM ET for 60m service before 6:00 PM close -> 0 slots)
+      const mhLateAvail = await mod.handleGetAvailability(
+        { branchId: 'manhattan', date: satOpenDate, durationMin: '60', serviceIds: 'service-stillness-ritual' },
+        { nowMs: at1401Ms }
+      );
+      assert.strictEqual(mhLateAvail.status, 200);
+      assert.strictEqual(mhLateAvail.body.closed, false);
+      assert.strictEqual(mhLateAvail.body.sameDayBlocked, false);
+      assert.strictEqual(mhLateAvail.body.slots.length, 0);
+
+      const piLate = await mod.handleCreateBookingPaymentIntent(
+        {
+          branchId: 'manhattan',
+          dateKey: satOpenDate,
+          serviceIds: ['service-stillness-ritual'],
+          customerEmail: 'mh-late@example.com',
+          demoMode: true,
+        },
+        { nowMs: at1401Ms }
+      );
+      assert.strictEqual(piLate.status, 400);
+      assert.strictEqual(piLate.body.code, 'SAME_DAY_LEAD_TIME_REQUIRED');
+
+      // 5. Manhattan on CLOSED day (Thanksgiving 2026-11-26) stays BRANCH_CLOSED_DAY
+      const mhClosedAvail = await mod.handleGetAvailability(
+        { branchId: 'manhattan', date: thanksgivingClosedDate, durationMin: '60' },
+        { nowMs: thanksgivingNoonMs }
+      );
+      assert.strictEqual(mhClosedAvail.status, 200);
+      assert.strictEqual(mhClosedAvail.body.closed, true);
+      assert.strictEqual(mhClosedAvail.body.slots.length, 0);
+
+      const mhClosedConfirm = await mod.handleConfirmBooking(
+        {
+          branchId: 'manhattan',
+          dateKey: thanksgivingClosedDate,
+          startMin: 900,
+          serviceIds: ['service-stillness-ritual'],
+          customerName: 'MH Closed TG',
+          customerEmail: 'mh-tg@example.com',
+          customerPhone: '5513054770',
+        },
+        '127.0.0.1',
+        { nowMs: thanksgivingNoonMs }
+      );
+      assert.strictEqual(mhClosedConfirm.status, 400);
+      assert.strictEqual(mhClosedConfirm.body.code, 'BRANCH_CLOSED_DAY');
+
+      // 6. Fort Lee & Norwood remain strictly blocked on same-day even at 10:00 AM ET for 3:00 PM (5h away)
+      for (const blockedBranch of ['fort-lee', 'norwood']) {
+        const avail = await mod.handleGetAvailability(
+          { branchId: blockedBranch, date: satOpenDate, durationMin: '60', serviceIds: 'service-stillness-ritual' },
+          { nowMs: at1000ExactMs }
+        );
+        assert.strictEqual(avail.status, 200);
+        assert.strictEqual(avail.body.sameDayBlocked, true, blockedBranch + ' must remain sameDayBlocked: true');
+        assert.strictEqual(avail.body.slots.length, 0, blockedBranch + ' must return 0 same-day slots');
+
+        const piBlocked = await mod.handleCreateBookingPaymentIntent(
+          {
+            branchId: blockedBranch,
+            dateKey: satOpenDate,
+            startMin: 900,
+            serviceIds: ['service-stillness-ritual'],
+            customerEmail: blockedBranch + '@example.com',
+            demoMode: true,
+          },
+          { nowMs: at1000ExactMs }
+        );
+        assert.strictEqual(piBlocked.status, 400);
+        assert.strictEqual(piBlocked.body.code, 'SAME_DAY_BOOKING_BLOCKED');
+
+        const confirmBlocked = await mod.handleConfirmBooking(
+          {
+            branchId: blockedBranch,
+            dateKey: satOpenDate,
+            startMin: 900,
+            serviceIds: ['service-stillness-ritual'],
+            customerName: 'Blocked Guest',
+            customerEmail: blockedBranch + '@example.com',
+            customerPhone: '5513054770',
+          },
+          '127.0.0.1',
+          { nowMs: at1000ExactMs }
+        );
+        assert.strictEqual(confirmBlocked.status, 400);
+        assert.strictEqual(confirmBlocked.body.code, 'SAME_DAY_BOOKING_BLOCKED');
+      }
+    } finally {
+      if (prevEnv === undefined) delete process.env.APP_ENV;
+      else process.env.APP_ENV = prevEnv;
+      if (prevPubEnv === undefined) delete process.env.NEXT_PUBLIC_APP_ENV;
+      else process.env.NEXT_PUBLIC_APP_ENV = prevPubEnv;
+      if (prevFlag === undefined) delete process.env.NEXT_PUBLIC_INTERNAL_BOOKING_ENABLED;
+      else process.env.NEXT_PUBLIC_INTERNAL_BOOKING_ENABLED = prevFlag;
+      if (prevDemo === undefined) delete process.env.ALLOW_DEMO_CHECKOUT;
+      else process.env.ALLOW_DEMO_CHECKOUT = prevDemo;
+    }
+  });
+
   // QA-72: Phase 2 CRM & Scalp SOAP Charts (privatePii isolation, TECHNICIAN PII masking & chart write, location boundary)
   await test('QA-72', 'Phase 2 CRM enforces privatePii isolation, TECHNICIAN/HQ PII masking, non-PII search, and technician SOAP chart creation', async () => {
     const prevEnv = process.env.APP_ENV;
@@ -4738,10 +5800,10 @@ function runStaticChecks(invariants) {
     }
   );
 
-  // QA-47: Black Friday Special Promotion ($330 Total Value: Pay $160, Get $330 in Spa Care)
+  // QA-47: Black Friday Special Promotion ($330 Total Value: Pay $160, Get $330 in Spa Care + Unified Free Korean Aroma Glow Facial ($100))
   check(
     'QA-47',
-    'Black Friday Special Promotion $330 copy (EN+KO, PC+mobile), Order Summary spacing, and preserved Happy Thanksgiving seasonal card design',
+    'Black Friday Special Promotion $330 copy with unified Free Korean Aroma Glow Facial ($100), Order Summary spacing, and preserved Happy Thanksgiving seasonal card design',
     () => {
       const bannerSrc = readText('src/components/PromotionBanner.tsx');
       const formSrc = readText('src/components/GiftCardForm.tsx');
@@ -4757,10 +5819,10 @@ function runStaticChecks(invariants) {
       if (!bannerSrc.includes('블랙 프라이데이 스페셜 · $160 결제하고 $330 스파 케어 혜택 (11/30까지)')) {
         throw new Error('PromotionBanner.tsx must render exact $330 Black Friday Special promo banner title (KO)');
       }
-      if (!bannerSrc.includes('(All Gift Cards 20% Off · Book by Nov 30 for 15% Off Service + Free $100 Glow Facial · Never Expires)')) {
+      if (!bannerSrc.includes('(All Gift Cards 20% Off · Book by Nov 30 for 15% Off Service + Free Korean Aroma Glow Facial ($100) · Never Expires)')) {
         throw new Error('PromotionBanner.tsx must render exact $330 Black Friday Special promo banner subtitle (EN)');
       }
-      if (!bannerSrc.includes('(기프트카드 전액 20% 할인 · 11/30까지 예약 시 시술 15% 할인 + $100 Glow Facial 무료 증정 · 유효기간 무제한)')) {
+      if (!bannerSrc.includes('(기프트카드 전액 20% 할인 · 11/30까지 예약 시 시술 15% 할인 + Free Korean Aroma Glow Facial ($100) 증정 · 유효기간 무제한)')) {
         throw new Error('PromotionBanner.tsx must render exact $330 Black Friday Special promo banner subtitle (KO)');
       }
       if (/Thanksgiving|추수감사절|땡스기빙/i.test(bannerSrc)) {
@@ -4783,17 +5845,28 @@ function runStaticChecks(invariants) {
       if (/Thanksgiving Special|땡스기빙 스페셜/i.test(formSrc)) {
         throw new Error('GiftCardForm.tsx must not contain legacy Thanksgiving Special promotion copy');
       }
-      if (!formSrc.includes('OFF GIFT CARD + 15% OFF SERVICE + FREE $100 FACIAL')) {
+      if (!formSrc.includes('OFF GIFT CARD + 15% OFF SERVICE + Free Korean Aroma Glow Facial ($100)')) {
         throw new Error('GiftCardForm.tsx must render exact Select Stored Value promo subheading (EN)');
       }
-      if (!formSrc.includes('기프트카드 ${discountRate}% 할인 + 시술 15% 할인 + $100 페이셜 무료')) {
+      if (!formSrc.includes('기프트카드 ${discountRate}% 할인 + 시술 15% 할인 + Free Korean Aroma Glow Facial ($100)')) {
         throw new Error('GiftCardForm.tsx must render exact Select Stored Value promo subheading (KO)');
       }
-      if (!formSrc.includes('Buy a $200 Gift Card for $160 + Book by Nov 30 for 15% Off Service & Free $100 Glow Facial ($330 Total Value)')) {
+      if (!formSrc.includes('Buy a $200 Gift Card for $160 + Book by Nov 30 for 15% Off Service & Free Korean Aroma Glow Facial ($100) ($330 Total Value)')) {
         throw new Error('GiftCardForm.tsx must render exact $330 Black Friday Special callout body copy (EN)');
       }
-      if (!formSrc.includes('$200 기프트카드를 $160에 구매 + 11/30까지 예약 시 시술 15% 할인 & $100 Glow Facial 무료 증정 ($330 상당 혜택)')) {
+      if (!formSrc.includes('$200 기프트카드를 $160에 구매 + 11/30까지 예약 시 시술 15% 할인 & Free Korean Aroma Glow Facial ($100) 증정 ($330 상당 혜택)')) {
         throw new Error('GiftCardForm.tsx must render exact $330 Black Friday Special callout body copy (KO)');
+      }
+      if (!formSrc.includes('20% OFF + Gift')) {
+        throw new Error('GiftCardForm.tsx must render exact 20% OFF + Gift callout pill');
+      }
+      for (const [label, src] of [
+        ['PromotionBanner.tsx', bannerSrc],
+        ['GiftCardForm.tsx', formSrc],
+      ]) {
+        if (/\$100 Glow Facial|FREE \$100 FACIAL|\$100 페이셜 무료/i.test(src)) {
+          throw new Error(`${label} must use unified "Free Korean Aroma Glow Facial ($100)" instead of abbreviated $100 Glow Facial / FREE $100 FACIAL`);
+        }
       }
       if (formSrc.includes('$136') || formSrc.includes('$300')) {
         throw new Error('GiftCardForm.tsx must not contain legacy $136 or $300 promo figures');
@@ -4805,10 +5878,8 @@ function runStaticChecks(invariants) {
           !formSrc.includes('shrink-0 whitespace-nowrap tabular-nums">-${formatUsd(discountAmount)}')) {
         throw new Error('GiftCardForm.tsx Order Summary discount row must keep gap-3 and non-wrapping amount spacing for mobile KO');
       }
-      if (!voucherSrc.includes('Black Friday Special Privilege Included') ||
-          !voucherSrc.includes('Korean Aroma Glow Facial') ||
-          !voucherSrc.includes('card.initialBalance >= 200')) {
-        throw new Error('GiftCardVoucher.tsx must render Black Friday Special privilege banner while preserving $200+ glow facial condition');
+      if (voucherSrc.includes('Korean Aroma Glow Facial') || voucherSrc.includes('Thanksgiving Special Privilege Included')) {
+        throw new Error('GiftCardVoucher.tsx must not contain legacy Korean Aroma Glow Facial privilege banner');
       }
       if (!designsSrc.includes("labelEn: 'Happy Thanksgiving'") ||
           !designsSrc.includes('With Gratitude') ||
@@ -5132,14 +6203,17 @@ function runStaticChecks(invariants) {
         'const isAvailabilityForActiveDate = !slotsLoading && availabilityDateKey === activeDate;',
         'const effectiveSameDayBlocked = isAvailabilityForActiveDate && sameDayBlocked;',
         'const effectiveClosedDay = isAvailabilityForActiveDate && closedDay;',
-        'isSameDaySelected || effectiveSameDayBlocked',
+        'isSameDayBlockedForBranch || effectiveSameDayBlocked',
         'if (isClosedChip || dk === activeDate) return;',
       ]) {
         if (!bookingClientSrc.includes(token)) {
           throw new Error(`BookingClient.tsx missing stale-date-state guard token: ${token}`);
         }
       }
-      if (bookingClientSrc.includes('isSameDaySelected || sameDayBlocked')) {
+      if (
+        bookingClientSrc.includes('isSameDaySelected || sameDayBlocked') ||
+        bookingClientSrc.includes('isSameDayBlockedForBranch || sameDayBlocked')
+      ) {
         throw new Error('BookingClient.tsx must use effectiveSameDayBlocked instead of unguarded sameDayBlocked');
       }
     }
@@ -5441,6 +6515,40 @@ function runStaticChecks(invariants) {
     }
   );
 
+  // QA-90: Static parity for Stripe Webhook rawBody, CID email zero data:image/, cron timeoutSeconds: 300, and draft fields
+  check(
+    'QA-90',
+    'Dual-backend Stripe Webhook rawBody parity, CID email guard, cron timeoutSeconds: 300, and draft field wiring',
+    () => {
+      const nextWebhookSrc = readText('src/app/api/webhooks/stripe/route.ts');
+      const fnSrc = readText('functions/src/index.ts');
+      const notifSrc = readText('src/lib/notifications.ts');
+      const formSrc = readText('src/components/GiftCardForm.tsx');
+      const prepSrc = readText('scripts/prepare-firebase-deploy.mjs');
+
+      if (!nextWebhookSrc.includes('req.text()') || !nextWebhookSrc.includes('handleStripeWebhookEvent') || !nextWebhookSrc.includes('no-store')) {
+        throw new Error('src/app/api/webhooks/stripe/route.ts must read raw body via req.text(), call handleStripeWebhookEvent, and set no-store');
+      }
+      if (!fnSrc.includes("'/api/webhooks/stripe'") || !fnSrc.includes('req.rawBody') || !fnSrc.includes('handleStripeWebhookEvent')) {
+        throw new Error('functions/src/index.ts must handle /api/webhooks/stripe with req.rawBody and handleStripeWebhookEvent');
+      }
+      if (!fnSrc.includes('timeoutSeconds: 300') || !fnSrc.includes('runScheduledGiftCardDelivery')) {
+        throw new Error('functions/src/index.ts scheduledGiftCardDelivery must set timeoutSeconds: 300 and call runScheduledGiftCardDelivery');
+      }
+      if (!notifSrc.includes('cid:${BARCODE_CONTENT_ID}') || !notifSrc.includes('cid:${QR_CONTENT_ID}') || !notifSrc.includes('content_id:')) {
+        throw new Error('src/lib/notifications.ts must use Resend CID attachments for barcode and QR');
+      }
+      for (const field of ['designId,', 'buyerPhone:', 'recipientPhone:', 'message:', 'scheduledDeliveryDate:']) {
+        if (!formSrc.includes(field)) {
+          throw new Error(`GiftCardForm.tsx missing draft field in create-payment-intent payload: ${field}`);
+        }
+      }
+      if (!prepSrc.includes('STRIPE_WEBHOOK_SECRET')) {
+        throw new Error('scripts/prepare-firebase-deploy.mjs must sync STRIPE_WEBHOOK_SECRET to functions/.env');
+      }
+    }
+  );
+
   // QA-76: Phase 2 Dual-Backend Parity (8 CRM/POS routes in Next.js & Functions, no-store, React 19 / Next 16 safety)
   check(
     'QA-76',
@@ -5605,6 +6713,276 @@ function runStaticChecks(invariants) {
     }
   );
 
+  // QA-91: Static parity for Quo SMS provider switch, env sync, personal message in Sales/POS, and zero secret leakage
+  check(
+    'QA-91',
+    'Quo SMS env sync, dual-backend staffMeta parity, Sales/POS personal message UI, and zero tracked secrets',
+    () => {
+      const notifSrc = readText('src/lib/notifications.ts');
+      const engineSrc = readText('src/lib/booking-engine.ts');
+      const prepSrc = readText('scripts/prepare-firebase-deploy.mjs');
+      const nextCheckSrc = readText('src/app/api/gift-cards/check/route.ts');
+      const fnSrc = readText('functions/src/index.ts');
+      const salesUiSrc = readText('src/components/GiftCardSalesHistory.tsx');
+      const staffUiSrc = readText('src/components/StaffTerminal.tsx');
+
+      for (const fnName of ['export async function sendQuoSms', 'export async function sendSms', 'export function buildGiftCardSmsBody', 'export function isQuoConfigured']) {
+        if (!notifSrc.includes(fnName)) {
+          throw new Error(`notifications.ts missing ${fnName}`);
+        }
+      }
+      if (!engineSrc.includes("channel: 'booking'")) {
+        throw new Error('booking-engine.ts must route booking SMS through sendSms with channel: booking');
+      }
+      for (const envKey of ['SMS_PROVIDER', 'SMS_INCLUDE_LINKS', 'QUO_API_KEY', 'QUO_PHONE_NUMBER_ID', 'QUO_FROM_NUMBER', 'QUO_USER_ID', 'QUO_BASE_URL', 'QUO_INBOX_STATUS']) {
+        if (!prepSrc.includes(envKey)) {
+          throw new Error(`prepare-firebase-deploy.mjs missing ${envKey}`);
+        }
+      }
+      if (!nextCheckSrc.includes('staffMeta') || !fnSrc.includes('staffMeta')) {
+        throw new Error('Both check/route.ts and functions/src/index.ts must sync authenticated staffMeta');
+      }
+      if (!salesUiSrc.includes('sales-personal-message') || !staffUiSrc.includes('pos-personal-message')) {
+        throw new Error('GiftCardSalesHistory.tsx and StaffTerminal.tsx must render personal message');
+      }
+      for (const trackedEnv of ['.env.example', '.env.staging.example', '.env.production.example']) {
+        const txt = readText(trackedEnv);
+        if (/QUO_API_KEY=\S+/.test(txt)) {
+          throw new Error(`Tracked file ${trackedEnv} must not contain a real QUO_API_KEY value`);
+        }
+      }
+    }
+  );
+
+  // QA-92: Unified Free Korean Aroma Glow Facial ($100) copy & Option-A remnant guard + Google/Apple Sign-In + Stripe ExpressCheckout wallets guard & dynamic title + Apple Pay domain file
+  check(
+    'QA-92',
+    'Unified Free Korean Aroma Glow Facial ($100) copy (zero Option-A remnants), Gift Card Step 3 Google/Apple login, ExpressCheckout no deprecated wallets + dynamic title + PaymentElement dedupe, and Apple Pay domain file',
+    () => {
+      const bannerSrc = readText('src/components/PromotionBanner.tsx');
+      const formSrc = readText('src/components/GiftCardForm.tsx');
+
+      // Ensure Option-A stripped promo copy remnants do not reappear in banner/form, while allowing unified Free Korean Aroma Glow Facial ($100)
+      for (const [rel, src] of [
+        ['src/components/PromotionBanner.tsx', bannerSrc],
+        ['src/components/GiftCardForm.tsx', formSrc],
+      ]) {
+        if (!src.includes('Free Korean Aroma Glow Facial ($100)')) {
+          throw new Error(`${rel} must include unified "Free Korean Aroma Glow Facial ($100)" promo naming`);
+        }
+        if (/Valid Through Nov 30|OFF ALL GIFT CARDS · NEVER EXPIRES|20% Off All Gift Cards through Nov 30|기프트카드 전액 20% 할인 · 11\/30까지 · 유효기간 무제한|기프트카드 전액 \$\{discountRate\}% 할인 · 유효기간 무제한/.test(src)) {
+          throw new Error(`${rel} still contains Option-A stripped promo copy remnant`);
+        }
+      }
+
+      const firebaseClientSrc = readText('src/lib/firebase-client.ts');
+      for (const tok of ["new OAuthProvider('apple.com')", 'signInWithAppleForAuth', 'signInWithGoogleForBooking']) {
+        if (!firebaseClientSrc.includes(tok)) {
+          throw new Error(`src/lib/firebase-client.ts missing ${tok}`);
+        }
+      }
+
+      for (const tok of [
+        'giftcard-google-signin',
+        'giftcard-apple-signin',
+        'signInWithAppleForAuth',
+        'ExpressCheckoutElement',
+        'availableExpressLabels',
+        'expressMethodSummary',
+        "paymentMethodOrder: ['apple_pay', 'google_pay', 'amazon_pay', 'card']",
+        "link: 'never'",
+      ]) {
+        if (!formSrc.includes(tok)) {
+          throw new Error(`src/components/GiftCardForm.tsx missing ${tok}`);
+        }
+      }
+      if (formSrc.includes('Express Checkout (Apple Pay · Google Pay · Amazon Pay)') || formSrc.includes('간편 결제 (Apple Pay · Google Pay · Amazon Pay)')) {
+        throw new Error('src/components/GiftCardForm.tsx must use dynamic Express Checkout title instead of hardcoded method list');
+      }
+
+      const bookingPaySrc = readText('src/components/booking/BookingPaymentStep.tsx');
+      for (const tok of [
+        'ExpressCheckoutElement',
+        'availableExpressLabels',
+        'expressMethodSummary',
+        "paymentMethodOrder: ['apple_pay', 'google_pay', 'amazon_pay', 'card']",
+        "link: 'never'",
+        "klarna: 'never'",
+      ]) {
+        if (!bookingPaySrc.includes(tok)) {
+          throw new Error(`src/components/booking/BookingPaymentStep.tsx missing ${tok}`);
+        }
+      }
+      if (bookingPaySrc.includes('Express Card on File (Apple Pay · Google Pay · Amazon Pay)') || bookingPaySrc.includes('간편 결제 수단 등록 (Apple Pay · Google Pay · Amazon Pay)')) {
+        throw new Error('src/components/booking/BookingPaymentStep.tsx must use dynamic Express Card on File title instead of hardcoded method list');
+      }
+
+      // Prevent deprecated `wallets` option in ExpressCheckoutElement (Stripe v3 overwrites paymentMethods & drops link: 'never')
+      // and ensure lower PaymentElement hides duplicate wallets (applePay/googlePay/link: 'never').
+      for (const [rel, src] of [
+        ['src/components/GiftCardForm.tsx', formSrc],
+        ['src/components/booking/BookingPaymentStep.tsx', bookingPaySrc],
+      ]) {
+        const expressMatch = src.match(/<ExpressCheckoutElement[\s\S]*?\/>/);
+        if (!expressMatch) {
+          throw new Error(`${rel} missing <ExpressCheckoutElement ... /> block`);
+        }
+        if (/\bwallets\s*:/.test(expressMatch[0])) {
+          throw new Error(`${rel} ExpressCheckoutElement must NOT pass deprecated wallets option (overwrites paymentMethods and drops link:'never')`);
+        }
+        if (!expressMatch[0].includes("link: 'never'") || !expressMatch[0].includes("paypal: 'never'") || !expressMatch[0].includes("klarna: 'never'")) {
+          throw new Error(`${rel} ExpressCheckoutElement must explicitly set link/paypal/klarna: 'never' in paymentMethods`);
+        }
+        const payElMatch = src.match(/<PaymentElement[\s\S]*?\/>/);
+        if (!payElMatch) {
+          throw new Error(`${rel} missing <PaymentElement ... /> block`);
+        }
+        if (!payElMatch[0].includes("applePay: 'never'") || !payElMatch[0].includes("googlePay: 'never'") || !payElMatch[0].includes("link: 'never'")) {
+          throw new Error(`${rel} PaymentElement must hide duplicate wallets with applePay:'never', googlePay:'never', link:'never'`);
+        }
+      }
+
+      const stripeSrc = readText('src/lib/stripe.ts');
+      if (stripeSrc.includes('automatic_payment_methods')) {
+        throw new Error('src/lib/stripe.ts must not use automatic_payment_methods (must explicitly restrict to card + amazon_pay)');
+      }
+      if (!stripeSrc.includes("ALLOWED_STRIPE_PAYMENT_METHOD_TYPES = ['card', 'amazon_pay']") || !stripeSrc.includes('createStripeRefund')) {
+        throw new Error('src/lib/stripe.ts must define ALLOWED_STRIPE_PAYMENT_METHOD_TYPES and createStripeRefund');
+      }
+
+      const appleAssocPath = path.join(ROOT_DIR, 'public', '.well-known', 'apple-developer-merchantid-domain-association');
+      if (!fs.existsSync(appleAssocPath) || fs.statSync(appleAssocPath).size < 100) {
+        throw new Error('Apple Pay domain association file missing or empty for Mobile Safari');
+      }
+    }
+  );
+
+  // QA-93: Dual-backend Refund & Weekly Room Bookings parity + Staff POS UI elements
+  check(
+    'QA-93',
+    'Dual-backend /api/gift-cards/refund & /api/bookings/admin range parity, Sales 4 items UI, and Weekly 5-Room x 7-Day calendar UI',
+    () => {
+      const nextRefundRoute = readText('src/app/api/gift-cards/refund/route.ts');
+      const nextAdminRoute = readText('src/app/api/bookings/admin/route.ts');
+      const fnSrc = readText('functions/src/index.ts');
+      const salesUiSrc = readText('src/components/GiftCardSalesHistory.tsx');
+      const calUiSrc = readText('src/components/booking/AdminRoomCalendar.tsx');
+      const engineSrc = readText('src/lib/booking-engine.ts');
+
+      for (const tok of ['verifyStaffAuth', 'no-store', 'handleRefundGiftCard']) {
+        if (!nextRefundRoute.includes(tok)) {
+          throw new Error(`src/app/api/gift-cards/refund/route.ts missing ${tok}`);
+        }
+      }
+      for (const tok of ["'/api/gift-cards/refund'", 'handleRefundGiftCard', 'startDateKey:', 'endDateKey:']) {
+        if (!fnSrc.includes(tok)) {
+          throw new Error(`functions/src/index.ts missing ${tok}`);
+        }
+      }
+      if (!nextAdminRoute.includes("searchParams.get('startDate')") || !nextAdminRoute.includes("searchParams.get('endDate')")) {
+        throw new Error('src/app/api/bookings/admin/route.ts must forward startDate and endDate');
+      }
+      if (!engineSrc.includes('export async function getAdminBookingsForDateRange')) {
+        throw new Error('src/lib/booking-engine.ts missing getAdminBookingsForDateRange');
+      }
+      for (const tok of [
+        'sales-buyer-phone',
+        'sales-used-amount',
+        'sales-refund-btn',
+        'sales-refund-modal',
+        'sales-personal-message',
+        '/api/gift-cards/refund',
+      ]) {
+        if (!salesUiSrc.includes(tok)) {
+          throw new Error(`src/components/GiftCardSalesHistory.tsx missing ${tok}`);
+        }
+      }
+      for (const tok of [
+        'room-view-day',
+        'room-view-week',
+        'weekly-room-calendar',
+        'weekly-summary-bar',
+        'weekly-totals-row',
+        'room-branch-filter',
+        'getMondayWeekDateKeys',
+      ]) {
+        if (!calUiSrc.includes(tok)) {
+          throw new Error(`src/components/booking/AdminRoomCalendar.tsx missing ${tok}`);
+        }
+      }
+    }
+  );
+
+  // QA-94: Manhattan 3h Same-Day UI & PaymentIntent startMin parity
+  check(
+    'QA-94',
+    'Manhattan 3h same-day Step 2 UI, lead-time/no-slots notices, and PaymentIntent startMin forwarding parity',
+    () => {
+      const bookingClientSrc = readText('src/components/booking/BookingClient.tsx');
+      const paymentStepSrc = readText('src/components/booking/BookingPaymentStep.tsx');
+      const catalogSrc = readText('src/lib/booking-catalog.ts');
+      const handlersSrc = readText('src/lib/booking-handlers.ts');
+
+      for (const tok of [
+        'SAME_DAY_MIN_LEAD_MINUTES_BY_BRANCH',
+        'manhattan: 180',
+        'getSameDayEarliestStartMin',
+        'isSameDayOnlineBookingAllowed',
+      ]) {
+        if (!catalogSrc.includes(tok)) {
+          throw new Error(`src/lib/booking-catalog.ts missing ${tok}`);
+        }
+      }
+      for (const tok of [
+        'isSameDayOnlineBookingAllowed',
+        'same-day-lead-notice',
+        'same-day-no-slots-notice',
+        'SAME_DAY_LEAD_TIME_REQUIRED',
+        'startMin={selectedStartMin ?? undefined}',
+      ]) {
+        if (!bookingClientSrc.includes(tok)) {
+          throw new Error(`src/components/booking/BookingClient.tsx missing ${tok}`);
+        }
+      }
+      if (!paymentStepSrc.includes('startMin?: number;') || !paymentStepSrc.includes('startMin,')) {
+        throw new Error('src/components/booking/BookingPaymentStep.tsx must forward startMin to /api/bookings/create-payment-intent');
+      }
+      if (!handlersSrc.includes('SAME_DAY_LEAD_TIME_REQUIRED')) {
+        throw new Error('src/lib/booking-handlers.ts must enforce SAME_DAY_LEAD_TIME_REQUIRED');
+      }
+    }
+  );
+
+  // QA-95: Gift card header links to official homepage (https://kheadspawellness.com) across mobile & desktop
+  check(
+    'QA-95',
+    'Gift card Header brand logo & desktop Main Site button link to https://kheadspawellness.com with mobile overflow protection',
+    () => {
+      const headerSrc = readText('src/components/Header.tsx');
+      for (const tok of [
+        "const OFFICIAL_HOME_URL = 'https://kheadspawellness.com';",
+        'href={OFFICIAL_HOME_URL}',
+        'data-testid="header-home-logo"',
+        'data-testid="header-home-link"',
+        '← Main Site',
+        '← 공식 홈페이지',
+        'Main Site',
+        '공식 홈',
+        'overflow-x-clip',
+        'min-w-0',
+        'truncate',
+      ]) {
+        if (!headerSrc.includes(tok)) {
+          throw new Error(`src/components/Header.tsx missing ${tok}`);
+        }
+      }
+      const hrefMatches = headerSrc.match(/href=\{OFFICIAL_HOME_URL\}/g) || [];
+      if (hrefMatches.length < 2) {
+        throw new Error('src/components/Header.tsx must bind OFFICIAL_HOME_URL to both brand logo and Main Site button');
+      }
+    }
+  );
+
   return results;
 }
 
@@ -5622,9 +7000,11 @@ async function main() {
 
     const entryContent = [
       `export * from ${JSON.stringify(path.join(ROOT_DIR, 'src/lib/barcode.ts').replace(/\\/g, '/'))};`,
+      `export * from ${JSON.stringify(path.join(ROOT_DIR, 'src/lib/barcode-png.ts').replace(/\\/g, '/'))};`,
       `export * from ${JSON.stringify(path.join(ROOT_DIR, 'src/lib/card-designs.ts').replace(/\\/g, '/'))};`,
       `export * from ${JSON.stringify(path.join(ROOT_DIR, 'src/lib/storage.ts').replace(/\\/g, '/'))};`,
       `export * from ${JSON.stringify(path.join(ROOT_DIR, 'src/lib/gift-card-sales.ts').replace(/\\/g, '/'))};`,
+      `export * from ${JSON.stringify(path.join(ROOT_DIR, 'src/lib/gift-card-fulfillment.ts').replace(/\\/g, '/'))};`,
       `export * from ${JSON.stringify(path.join(ROOT_DIR, 'src/lib/notifications.ts').replace(/\\/g, '/'))};`,
       `export * from ${JSON.stringify(path.join(ROOT_DIR, 'src/lib/auth.ts').replace(/\\/g, '/'))};`,
       `export * from ${JSON.stringify(path.join(ROOT_DIR, 'src/lib/stripe.ts').replace(/\\/g, '/'))};`,
@@ -5662,6 +7042,15 @@ async function main() {
       NEXT_PUBLIC_APP_URL: 'https://gift.kheadspawellness.com',
       NEXT_PUBLIC_BOOKING_URL: 'https://kheadspawellness.glossgenius.com',
       RESEND_API_KEY: '',
+      SMS_PROVIDER: '',
+      GIFT_SMS_PROVIDER: '',
+      BOOKING_SMS_PROVIDER: '',
+      QUO_API_KEY: '',
+      QUO_PHONE_NUMBER_ID: '',
+      QUO_FROM_NUMBER: '',
+      QUO_USER_ID: '',
+      QUO_BASE_URL: '',
+      QUO_INBOX_STATUS: '',
       TWILIO_ACCOUNT_SID: '',
       TWILIO_AUTH_TOKEN: '',
       TWILIO_FROM_NUMBER: '',

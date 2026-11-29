@@ -29,6 +29,11 @@
       "path": "/api/gift-cards/resend",
       "nextRouteFile": "src/app/api/gift-cards/resend/route.ts",
       "functionsPattern": "'/api/gift-cards/resend'"
+    },
+    {
+      "path": "/api/webhooks/stripe",
+      "nextRouteFile": "src/app/api/webhooks/stripe/route.ts",
+      "functionsPattern": "'/api/webhooks/stripe'"
     }
   ],
   "forbiddenPublicCheckFields": [
@@ -69,6 +74,7 @@
         "src/app/api/gift-cards/issue/route.ts",
         "src/app/api/gift-cards/redeem/route.ts",
         "src/app/api/gift-cards/resend/route.ts",
+        "src/app/api/webhooks/stripe/route.ts",
         "functions/src/index.ts"
       ],
       "requiredToken": "no-store"

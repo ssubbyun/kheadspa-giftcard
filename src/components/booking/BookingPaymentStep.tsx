@@ -40,6 +40,9 @@ function StripeInnerForm({
   const stripe = useStripe();
   const elements = useElements();
   const [submitting, setSubmitting] = useState(false);
+  const [availableExpressLabels, setAvailableExpressLabels] = useState<string[]>([]);
+  const expressAvailable = availableExpressLabels.length > 0;
+  const expressMethodSummary = availableExpressLabels.join(' · ');
 
   const handleExpressConfirm = async () => {
     if (!stripe || !elements || disabled) return;
@@ -109,32 +112,53 @@ function StripeInnerForm({
 
   return (
     <div className="space-y-4">
-      {/* 1순위 Apple Pay / 2순위 Google Pay / 3순위 Amazon Pay 원클릭 월렛 상단 배치 */}
-      <div className="p-3.5 rounded-2xl border border-[#e2d7ce] bg-white">
-        <div className="text-[11px] font-medium text-stone-500 mb-2 px-0.5">
-          {lang === 'ko'
-            ? '간편 결제 수단 등록 (Apple Pay / Google Pay / Amazon Pay)'
-            : 'Express Card on File (Apple Pay / Google Pay / Amazon Pay)'}
-        </div>
+      {/* 1순위 Apple Pay / 2순위 Google Pay / 3순위 Amazon Pay 원클릭 월렛 상단 배치 (가용 월렛 없을 때 빈 박스 숨김) */}
+      <div
+        className={
+          expressAvailable
+            ? 'p-3.5 rounded-2xl border border-[#e2d7ce] bg-white'
+            : 'sr-only h-0 overflow-hidden'
+        }
+      >
+        {expressAvailable && (
+          <div className="text-[11px] font-medium text-stone-500 mb-2 px-0.5">
+            {lang === 'ko'
+              ? `간편 결제 수단 등록 (${expressMethodSummary})`
+              : `Express Card on File (${expressMethodSummary})`}
+          </div>
+        )}
         <ExpressCheckoutElement
+          onReady={({ availablePaymentMethods }) => {
+            const labels: string[] = [];
+            if (availablePaymentMethods?.applePay) labels.push('Apple Pay');
+            if (availablePaymentMethods?.googlePay) labels.push('Google Pay');
+            if (availablePaymentMethods?.amazonPay) labels.push('Amazon Pay');
+            setAvailableExpressLabels(labels);
+          }}
           onConfirm={handleExpressConfirm}
           options={{
             paymentMethodOrder: ['apple_pay', 'google_pay', 'amazon_pay'],
-            wallets: {
+            paymentMethods: {
               applePay: 'auto',
               googlePay: 'auto',
+              amazonPay: 'auto',
+              link: 'never',
+              paypal: 'never',
+              klarna: 'never',
             },
           }}
         />
       </div>
 
-      <div className="relative flex py-0.5 items-center">
-        <div className="flex-grow border-t border-stone-200"></div>
-        <span className="flex-shrink mx-3 text-xs text-stone-400 font-medium">
-          {lang === 'ko' ? '또는 직접 카드 입력' : 'Or pay with card'}
-        </span>
-        <div className="flex-grow border-t border-stone-200"></div>
-      </div>
+      {expressAvailable && (
+        <div className="relative flex py-0.5 items-center">
+          <div className="flex-grow border-t border-stone-200"></div>
+          <span className="flex-shrink mx-3 text-xs text-stone-400 font-medium">
+            {lang === 'ko' ? '또는 직접 카드 입력' : 'Or pay with card'}
+          </span>
+          <div className="flex-grow border-t border-stone-200"></div>
+        </div>
+      )}
 
       <div className="p-4 rounded-2xl border border-[#e2d7ce] bg-white">
         <PaymentElement
@@ -147,8 +171,9 @@ function StripeInnerForm({
             },
             paymentMethodOrder: ['apple_pay', 'google_pay', 'amazon_pay', 'card'],
             wallets: {
-              applePay: 'auto',
-              googlePay: 'auto',
+              applePay: 'never',
+              googlePay: 'never',
+              link: 'never',
             },
           }}
         />
@@ -178,6 +203,7 @@ interface BookingPaymentStepProps {
   lang: 'ko' | 'en';
   branchId: string;
   dateKey?: string;
+  startMin?: number;
   serviceIds: string[];
   blowoutOption: 'none' | 'short-medium' | 'long';
   customerEmail: string;
@@ -199,6 +225,7 @@ export default function BookingPaymentStep({
   lang,
   branchId,
   dateKey,
+  startMin,
   serviceIds,
   blowoutOption,
   customerEmail,
@@ -232,6 +259,7 @@ export default function BookingPaymentStep({
         body: JSON.stringify({
           branchId,
           dateKey,
+          startMin,
           serviceIds,
           blowoutOption,
           customerEmail,

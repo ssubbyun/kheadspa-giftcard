@@ -1,11 +1,11 @@
 import { DeliveryStatus, GiftCard } from '@/types/gift-card';
 import { getCardDesign } from './card-designs';
 import {
-  generateCode128DataUrl,
   getErrorMessage,
   isTestEnvironment,
   normalizeUsPhone,
 } from './barcode';
+import { generateCode128PngBuffer } from './barcode-png';
 import {
   getAppBaseUrl,
   getTodayEstDateString,
@@ -17,11 +17,30 @@ import { getAbsoluteBookingUrl } from './booking-config';
 
 export { getTodayEstDateString, isFutureScheduledDate };
 
+export interface ResendEmailAttachment {
+  filename: string;
+  content: string; // base64 encoded binary
+  content_type: string;
+  content_id?: string;
+}
+
+export interface RecipientEmailPayload {
+  html: string;
+  attachments: ResendEmailAttachment[];
+}
+
+export type SmsProviderType = 'quo' | 'twilio';
+export type SmsChannel = 'gift' | 'booking';
+
 export interface ChannelDispatchResult {
   sent: boolean;
+  provider?: SmsProviderType;
   skipped?: boolean;
   reason?: string;
   error?: string;
+  messageId?: string;
+  statusCode?: number;
+  retryable?: boolean;
 }
 
 export interface NotificationDispatchSummary {
@@ -30,6 +49,36 @@ export interface NotificationDispatchSummary {
   email: ChannelDispatchResult;
   sms: ChannelDispatchResult;
   buyerReceipt?: ChannelDispatchResult;
+}
+
+const EXTERNAL_DISPATCH_TIMEOUT_MS = 8000;
+const BARCODE_CONTENT_ID = 'giftcard-barcode';
+const QR_CONTENT_ID = 'giftcard-qr';
+const DEFAULT_QUO_BASE_URL = 'https://api.quo.com/v1';
+
+function sanitizeDispatchError(raw: string): string {
+  let cleaned = (raw || '')
+    .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, 'Bearer [REDACTED]')
+    .replace(/re_[A-Za-z0-9_-]{8,}/g, '[REDACTED_RESEND_KEY]');
+
+  const quoKey = (process.env.QUO_API_KEY || '').trim();
+  if (quoKey && quoKey.length >= 8) {
+    cleaned = cleaned.split(quoKey).join('[REDACTED_QUO_KEY]');
+  }
+  const twilioToken = (process.env.TWILIO_AUTH_TOKEN || '').trim();
+  if (twilioToken && twilioToken.length >= 8) {
+    cleaned = cleaned.split(twilioToken).join('[REDACTED_TWILIO_TOKEN]');
+  }
+
+  return cleaned.replace(/\s+/g, ' ').trim().slice(0, 300);
+}
+
+function extractPngBase64FromDataUrl(dataUrl?: string): string | null {
+  if (!dataUrl || typeof dataUrl !== 'string') return null;
+  const prefix = 'data:image/png;base64,';
+  if (!dataUrl.startsWith(prefix)) return null;
+  const b64 = dataUrl.slice(prefix.length).trim();
+  return b64.length > 0 ? b64 : null;
 }
 
 function getBookingUrl(): string {
@@ -50,6 +99,54 @@ function hasResendKey(): string | null {
     return null;
   }
   return key;
+}
+
+export function isQuoConfigured(): boolean {
+  return Boolean(getQuoCredentials());
+}
+
+export function getQuoFromIdentifier(): string | null {
+  const creds = getQuoCredentials();
+  return creds ? creds.from : null;
+}
+
+function getQuoCredentials(): {
+  apiKey: string;
+  from: string;
+  phoneNumberId?: string;
+  fromNumber?: string;
+  userId?: string;
+  baseUrl: string;
+  inboxStatus?: 'done';
+} | null {
+  const apiKey = (process.env.QUO_API_KEY || '').trim();
+  const phoneNumberId = (process.env.QUO_PHONE_NUMBER_ID || '').trim();
+  const fromNumber = (process.env.QUO_FROM_NUMBER || '').trim();
+  const userId = (process.env.QUO_USER_ID || '').trim();
+  const baseUrl = (process.env.QUO_BASE_URL || DEFAULT_QUO_BASE_URL)
+    .trim()
+    .replace(/\/+$/, '');
+  const rawInboxStatus = (process.env.QUO_INBOX_STATUS || 'done').trim().toLowerCase();
+  const from = phoneNumberId || fromNumber;
+
+  if (
+    !apiKey ||
+    !from ||
+    apiKey.includes('sample') ||
+    apiKey.includes('placeholder')
+  ) {
+    return null;
+  }
+
+  return {
+    apiKey,
+    from,
+    ...(phoneNumberId ? { phoneNumberId } : {}),
+    ...(fromNumber ? { fromNumber } : {}),
+    ...(userId ? { userId } : {}),
+    baseUrl: baseUrl || DEFAULT_QUO_BASE_URL,
+    ...(rawInboxStatus === 'done' ? { inboxStatus: 'done' as const } : {}),
+  };
 }
 
 export function isTwilioConfigured(): boolean {
@@ -82,18 +179,173 @@ function getTwilioCredentials(): {
   return { accountSid, authToken, fromNumber };
 }
 
-function buildRecipientEmailHtml(card: GiftCard): string {
+export function resolveSmsProviderPreference(
+  channel?: SmsChannel
+): 'quo' | 'twilio' | 'auto' {
+  const channelSpecific =
+    channel === 'gift'
+      ? process.env.GIFT_SMS_PROVIDER
+      : channel === 'booking'
+        ? process.env.BOOKING_SMS_PROVIDER
+        : undefined;
+  const raw = (channelSpecific || process.env.SMS_PROVIDER || 'auto')
+    .trim()
+    .toLowerCase();
+  if (raw === 'quo' || raw === 'openphone') return 'quo';
+  if (raw === 'twilio') return 'twilio';
+  return 'auto';
+}
+
+export function getActiveSmsProvider(channel?: SmsChannel): SmsProviderType | 'none' {
+  const pref = resolveSmsProviderPreference(channel);
+  if (pref === 'quo') return isQuoConfigured() ? 'quo' : 'none';
+  if (pref === 'twilio') return isTwilioConfigured() ? 'twilio' : 'none';
+  if (isQuoConfigured()) return 'quo';
+  if (isTwilioConfigured()) return 'twilio';
+  return 'none';
+}
+
+export function isUsOrCanadaE164(e164: string): boolean {
+  return /^\+1\d{10}$/.test(e164);
+}
+
+function isLikelyGsm7(text: string): boolean {
+  return /^[\x20-\x7E\r\n]*$/.test(text);
+}
+
+/**
+ * SMS 본문 삽입용 개인 메시지를 GSM-7 친화적으로 정규화하고 세그먼트 폭증을 방지하기 위해 안전하게 절단합니다.
+ * HTML 이스케이프는 절대 적용하지 않습니다(문자 원문 보존).
+ */
+export function formatSmsPersonalMessage(raw?: string): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const normalized = raw
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/[\u201C\u201D]/g, '"')
+    .replace(/[\u2013\u2014]/g, '-')
+    .replace(/\u2026/g, '...')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (!normalized) return undefined;
+
+  const maxLen = isLikelyGsm7(normalized) ? 120 : 80;
+  if (normalized.length <= maxLen) {
+    return normalized;
+  }
+  return `${normalized.slice(0, maxLen - 3).trimEnd()}...`;
+}
+
+const CARRIER_FILTERED_SHARED_HOST_SUFFIXES = [
+  '.web.app',
+  '.firebaseapp.com',
+  '.vercel.app',
+  '.netlify.app',
+  '.pages.dev',
+  '.ngrok.io',
+  '.ngrok-free.app',
+];
+
+/**
+ * 미국 A2P 10DLC 통신사 스팸 필터(Error 30007 / undelivered)는
+ * *.web.app 등 공용 호스팅 도메인 URL이 포함된 SMS를 차단합니다.
+ * - SMS_INCLUDE_LINKS=false|0|off: 브랜드 도메인 포함 모든 SMS URL 제외(긴급 스위치)
+ * - SMS_INCLUDE_LINKS=true|1|on: 명시적 허용
+ * - 기본(auto): 공식 브랜드 도메인만 포함, 공용 호스팅/localhost URL 자동 제외
+ */
+export function isCarrierSafeSmsUrl(rawUrl?: string): boolean {
+  if (!rawUrl || typeof rawUrl !== 'string') return false;
+  const flag = (process.env.SMS_INCLUDE_LINKS || 'auto').trim().toLowerCase();
+  if (flag === 'false' || flag === '0' || flag === 'off') return false;
+  if (flag === 'true' || flag === '1' || flag === 'on') return true;
+
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    if (!host || host === 'localhost' || host === '127.0.0.1') return false;
+    if (CARRIER_FILTERED_SHARED_HOST_SUFFIXES.some((suffix) => host.endsWith(suffix))) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function buildGiftCardSmsBody(card: GiftCard): string {
+  const subjectPrefix = isTestEnvironment() ? '[TEST] ' : '';
+  const voucherUrl = getVoucherUrl(card.code);
+  const personalMsg = formatSmsPersonalMessage(card.message);
+  const msgSegment = personalMsg ? ` Msg: "${personalMsg}"` : '';
+  const branchInfo = 'Valid at Manhattan, Norwood & Fort Lee.';
+  const tailSegment = isCarrierSafeSmsUrl(voucherUrl)
+    ? `Voucher: ${voucherUrl}`
+    : 'Check your email for your barcode voucher.';
+
+  if (card.recipientType === 'gift') {
+    const sender = (card.buyerName || 'A friend').replace(/\s+/g, ' ').trim();
+    return `${subjectPrefix}K-headspa & wellness: ${sender} sent you a $${card.initialBalance.toFixed(2)} Gift Card. Code: ${card.code}.${msgSegment} ${branchInfo} ${tailSegment}`;
+  }
+
+  return `${subjectPrefix}K-headspa & wellness: Your $${card.initialBalance.toFixed(2)} Gift Card is ready. Code: ${card.code}.${msgSegment} ${branchInfo} ${tailSegment}`;
+}
+
+export function buildRecipientEmailPayload(card: GiftCard): RecipientEmailPayload {
   const design = getCardDesign(card.designId);
   const voucherUrl = getVoucherUrl(card.code);
   const bookingUrl = getBookingUrl();
   const appUrl = getAppBaseUrl();
-  const barcodeSrc = card.barcodeDataUrl || generateCode128DataUrl(card.code);
+  const attachments: ResendEmailAttachment[] = [];
+
+  let hasBarcodeCid = false;
+  let barcodeDisplayHeight = 74;
+  try {
+    const png = generateCode128PngBuffer(card.code, { height: 68, moduleWidth: 2, paddingY: 10 });
+    attachments.push({
+      filename: 'giftcard-barcode.png',
+      content: png.base64,
+      content_type: 'image/png',
+      content_id: BARCODE_CONTENT_ID,
+    });
+    hasBarcodeCid = true;
+    barcodeDisplayHeight = Math.max(50, Math.round((440 * png.height) / png.width));
+  } catch (err) {
+    console.warn(
+      '[GiftCard Email] Failed to generate Code128 PNG, falling back to text code:',
+      getErrorMessage(err, 'Unknown barcode PNG error')
+    );
+  }
+
+  let hasQrCid = false;
+  const qrPngBase64 = extractPngBase64FromDataUrl(card.qrCodeDataUrl);
+  if (qrPngBase64) {
+    attachments.push({
+      filename: 'giftcard-qr.png',
+      content: qrPngBase64,
+      content_type: 'image/png',
+      content_id: QR_CONTENT_ID,
+    });
+    hasQrCid = true;
+  }
+
   const headline =
     card.recipientType === 'gift'
       ? `${escapeHtml(card.buyerName)} sent you a gift card`
       : 'Your K-headspa &amp; wellness Gift Card';
 
-  return `<!DOCTYPE html>
+  const barcodeBlockHtml = hasBarcodeCid
+    ? `<img src="cid:${BARCODE_CONTENT_ID}" alt="Gift card barcode ${escapeHtml(card.code)}" width="440" height="${barcodeDisplayHeight}" style="display:block;margin:0 auto;max-width:100%;height:auto;border-radius:6px;background:#FFFFFF;padding:6px;" />`
+    : '';
+
+  const qrBlockHtml = hasQrCid
+    ? `<div style="margin-top:12px;">
+          <img src="cid:${QR_CONTENT_ID}" alt="Gift card QR code" width="110" height="110" style="display:block;margin:0 auto;border-radius:8px;border:1px solid #E5E0D8;background:#FFFFFF;padding:4px;" />
+        </div>`
+    : '';
+
+  const html = `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
@@ -150,14 +402,11 @@ function buildRecipientEmailHtml(card: GiftCard): string {
         <div style="font-size:11px;text-transform:uppercase;letter-spacing:1.2px;color:#6E675F;font-weight:700;margin-bottom:10px;">
           Scan Barcode at Checkout
         </div>
-        <img src="${barcodeSrc}" alt="Gift card barcode ${escapeHtml(card.code)}" style="max-width:100%;height:auto;border-radius:6px;background:#FFFFFF;padding:6px;" />
-        ${
-          card.qrCodeDataUrl
-            ? `<div style="margin-top:12px;">
-          <img src="${card.qrCodeDataUrl}" alt="Gift card QR code" width="110" height="110" style="border-radius:8px;border:1px solid #E5E0D8;background:#FFFFFF;padding:4px;" />
-        </div>`
-            : ''
-        }
+        ${barcodeBlockHtml}
+        <div style="margin-top:10px;font-family:monospace;font-size:15px;font-weight:700;letter-spacing:1.5px;color:#1A1816;">
+          ${escapeHtml(card.code)}
+        </div>
+        ${qrBlockHtml}
       </div>
 
       <div style="margin-bottom:12px;">
@@ -182,6 +431,12 @@ function buildRecipientEmailHtml(card: GiftCard): string {
   </div>
 </body>
 </html>`;
+
+  return { html, attachments };
+}
+
+export function buildRecipientEmailHtml(card: GiftCard): string {
+  return buildRecipientEmailPayload(card).html;
 }
 
 function buildBuyerReceiptHtml(card: GiftCard, isScheduledFuture: boolean): string {
@@ -211,10 +466,11 @@ function buildBuyerReceiptHtml(card: GiftCard, isScheduledFuture: boolean): stri
 </html>`;
 }
 
-async function sendResendEmail(params: {
+export async function sendResendEmail(params: {
   to: string;
   subject: string;
   html: string;
+  attachments?: ResendEmailAttachment[];
 }): Promise<ChannelDispatchResult> {
   const apiKey = hasResendKey();
   if (!apiKey) {
@@ -225,6 +481,16 @@ async function sendResendEmail(params: {
     (process.env.EMAIL_FROM || '').trim() ||
     'K-headspa & wellness <noreply@kheadspawellness.com>';
 
+  const requestBody: Record<string, unknown> = {
+    from,
+    to: [params.to],
+    subject: params.subject,
+    html: params.html,
+  };
+  if (params.attachments && params.attachments.length > 0) {
+    requestBody.attachments = params.attachments;
+  }
+
   try {
     const res = await fetch('https://api.resend.com/emails', {
       method: 'POST',
@@ -232,22 +498,146 @@ async function sendResendEmail(params: {
         Authorization: `Bearer ${apiKey}`,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({
-        from,
-        to: [params.to],
-        subject: params.subject,
-        html: params.html,
-      }),
+      body: JSON.stringify(requestBody),
+      signal: AbortSignal.timeout(EXTERNAL_DISPATCH_TIMEOUT_MS),
     });
 
     if (!res.ok) {
-      const errText = await res.text();
-      return { sent: false, error: `Resend API ${res.status}: ${errText}` };
+      const rawErrText = await res.text().catch(() => '');
+      const safeErrText = sanitizeDispatchError(rawErrText || res.statusText || 'Unknown error');
+      const errorMsg = `Resend API ${res.status}: ${safeErrText}`;
+      console.error('[GiftCard Email] Resend API error:', res.status, safeErrText);
+      return {
+        sent: false,
+        statusCode: res.status,
+        retryable: res.status >= 500 || res.status === 429,
+        error: errorMsg,
+      };
     }
 
-    return { sent: true };
+    const resData = (await res.json().catch(() => ({}))) as { id?: string };
+    const messageId = typeof resData?.id === 'string' && resData.id.trim() ? resData.id.trim() : undefined;
+    return {
+      sent: true,
+      statusCode: res.status,
+      ...(messageId ? { messageId } : {}),
+    };
   } catch (err: unknown) {
-    return { sent: false, error: getErrorMessage(err, 'Resend request failed') };
+    const safeErr = sanitizeDispatchError(getErrorMessage(err, 'Resend request failed'));
+    console.error('[GiftCard Email] Resend request error:', safeErr);
+    return {
+      sent: false,
+      retryable: true,
+      error: safeErr,
+    };
+  }
+}
+
+export async function sendQuoSms(params: {
+  to?: string;
+  body: string;
+}): Promise<ChannelDispatchResult> {
+  const creds = getQuoCredentials();
+  if (!creds) {
+    return { sent: false, provider: 'quo', skipped: true, reason: 'Quo credentials not configured' };
+  }
+
+  const normalizedTo = normalizeUsPhone(params.to);
+  if (!normalizedTo) {
+    return { sent: false, provider: 'quo', skipped: true, reason: 'No valid recipient phone number' };
+  }
+
+  if (!isUsOrCanadaE164(normalizedTo)) {
+    return {
+      sent: false,
+      provider: 'quo',
+      skipped: true,
+      reason: 'Quo SMS supports US/Canada (+1) phone numbers only',
+    };
+  }
+
+  const requestBody: Record<string, unknown> = {
+    content: params.body,
+    from: creds.from,
+    to: [normalizedTo],
+  };
+  if (creds.userId) {
+    requestBody.userId = creds.userId;
+  }
+  if (creds.inboxStatus) {
+    requestBody.setInboxStatus = creds.inboxStatus;
+  }
+
+  try {
+    const res = await fetch(`${creds.baseUrl}/messages`, {
+      method: 'POST',
+      headers: {
+        // Quo (OpenPhone) REST API uses raw API key without "Bearer " prefix
+        Authorization: creds.apiKey,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(requestBody),
+      signal: AbortSignal.timeout(EXTERNAL_DISPATCH_TIMEOUT_MS),
+    });
+
+    if (!res.ok) {
+      const rawText = await res.text().catch(() => '');
+      let parsedMessage = rawText || res.statusText || 'Unknown error';
+      let errorCode: string | number | undefined;
+      try {
+        const json = JSON.parse(rawText) as {
+          message?: string;
+          code?: string | number;
+          error?: string;
+        };
+        if (json && typeof json.message === 'string') {
+          parsedMessage = json.message;
+          errorCode = json.code;
+        } else if (json && typeof json.error === 'string') {
+          parsedMessage = json.error;
+          errorCode = json.code;
+        }
+      } catch {
+        // use rawText
+      }
+
+      const safeError = sanitizeDispatchError(
+        errorCode
+          ? `Quo API error ${errorCode} (${res.status}): ${parsedMessage}`
+          : `Quo API ${res.status}: ${parsedMessage}`
+      );
+      console.warn(`[Quo SMS] Non-fatal dispatch warning (${res.status}): ${safeError}`);
+      return {
+        sent: false,
+        provider: 'quo',
+        statusCode: res.status,
+        retryable: res.status >= 500 || res.status === 429,
+        error: safeError,
+      };
+    }
+
+    const resData = (await res.json().catch(() => ({}))) as {
+      id?: string;
+      status?: string;
+      data?: { id?: string; status?: string };
+    };
+    const messageId =
+      (typeof resData?.data?.id === 'string' && resData.data.id.trim()) ||
+      (typeof resData?.id === 'string' && resData.id.trim()) ||
+      undefined;
+    const statusLabel = resData?.data?.status || resData?.status || 'sent';
+
+    return {
+      sent: true,
+      provider: 'quo',
+      statusCode: res.status,
+      reason: messageId || statusLabel,
+      ...(messageId ? { messageId } : {}),
+    };
+  } catch (err: unknown) {
+    const errorMsg = sanitizeDispatchError(getErrorMessage(err, 'Quo request failed'));
+    console.warn('[Quo SMS] Non-fatal request error:', errorMsg);
+    return { sent: false, provider: 'quo', retryable: true, error: errorMsg };
   }
 }
 
@@ -257,12 +647,12 @@ export async function sendTwilioSms(params: {
 }): Promise<ChannelDispatchResult> {
   const creds = getTwilioCredentials();
   if (!creds) {
-    return { sent: false, skipped: true, reason: 'Twilio credentials not configured' };
+    return { sent: false, provider: 'twilio', skipped: true, reason: 'Twilio credentials not configured' };
   }
 
   const normalizedTo = normalizeUsPhone(params.to);
   if (!normalizedTo) {
-    return { sent: false, skipped: true, reason: 'No valid recipient phone number' };
+    return { sent: false, provider: 'twilio', skipped: true, reason: 'No valid recipient phone number' };
   }
 
   try {
@@ -282,6 +672,7 @@ export async function sendTwilioSms(params: {
           'Content-Type': 'application/x-www-form-urlencoded',
         },
         body: form.toString(),
+        signal: AbortSignal.timeout(EXTERNAL_DISPATCH_TIMEOUT_MS),
       }
     );
 
@@ -298,28 +689,67 @@ export async function sendTwilioSms(params: {
       } catch {
         // use rawText
       }
-      const safeError = errorCode
-        ? `Twilio API error ${errorCode}: ${parsedMessage}`
-        : `Twilio API ${res.status}: ${parsedMessage}`;
+      const safeError = sanitizeDispatchError(
+        errorCode
+          ? `Twilio API error ${errorCode}: ${parsedMessage}`
+          : `Twilio API ${res.status}: ${parsedMessage}`
+      );
       console.warn(`[Twilio SMS] Non-fatal dispatch warning (${res.status}): ${safeError}`);
-      return { sent: false, error: safeError };
+      return {
+        sent: false,
+        provider: 'twilio',
+        statusCode: res.status,
+        retryable: res.status >= 500 || res.status === 429,
+        error: safeError,
+      };
     }
 
     const resData = (await res.json().catch(() => ({}))) as {
       sid?: string;
       status?: string;
     };
-    return { sent: true, reason: resData.sid || resData.status || 'sent' };
+    return {
+      sent: true,
+      provider: 'twilio',
+      statusCode: res.status,
+      reason: resData.sid || resData.status || 'sent',
+      ...(resData.sid ? { messageId: resData.sid } : {}),
+    };
   } catch (err: unknown) {
-    const errorMsg = getErrorMessage(err, 'Twilio request failed');
+    const errorMsg = sanitizeDispatchError(getErrorMessage(err, 'Twilio request failed'));
     console.warn('[Twilio SMS] Non-fatal request error:', errorMsg);
-    return { sent: false, error: errorMsg };
+    return { sent: false, provider: 'twilio', retryable: true, error: errorMsg };
   }
+}
+
+export async function sendSms(params: {
+  to?: string;
+  body: string;
+  channel?: SmsChannel;
+}): Promise<ChannelDispatchResult> {
+  const pref = resolveSmsProviderPreference(params.channel);
+
+  if (pref === 'quo') {
+    return sendQuoSms({ to: params.to, body: params.body });
+  }
+  if (pref === 'twilio') {
+    return sendTwilioSms({ to: params.to, body: params.body });
+  }
+
+  // auto mode: prefer Quo when configured, fallback to Twilio for seamless rollback
+  if (isQuoConfigured()) {
+    return sendQuoSms({ to: params.to, body: params.body });
+  }
+  if (isTwilioConfigured()) {
+    return sendTwilioSms({ to: params.to, body: params.body });
+  }
+
+  return { sent: false, skipped: true, reason: 'SMS credentials not configured' };
 }
 
 export async function dispatchGiftCardNotifications(
   card: GiftCard,
-  opts?: { forceImmediate?: boolean }
+  opts?: { forceImmediate?: boolean; emailOnlyRetry?: boolean }
 ): Promise<NotificationDispatchSummary> {
   const isFuture = !opts?.forceImmediate && isFutureScheduledDate(card.scheduledDeliveryDate);
   const recipientEmail = (card.recipientEmail || card.buyerEmail || '').trim();
@@ -339,6 +769,8 @@ export async function dispatchGiftCardNotifications(
 
     await updateGiftCardDeliveryAsync(card.code, {
       deliveryStatus: 'PENDING_SCHEDULED',
+      notificationLockUntil: null,
+      ...(buyerReceipt?.messageId ? { buyerReceiptEmailId: buyerReceipt.messageId } : {}),
     });
 
     return {
@@ -350,36 +782,44 @@ export async function dispatchGiftCardNotifications(
     };
   }
 
-  // 즉시 발송 처리 (이메일 + SMS 동시 시도)
+  // 즉시 발송 처리 (이메일 CID PNG 첨부 + SMS 동시 시도; emailOnlyRetry 시 수령인 메일만 재시도)
   const recipientSubject =
     card.recipientType === 'gift'
       ? `${card.buyerName} sent you a $${card.initialBalance.toFixed(0)} K-headspa & wellness Gift Card`
       : `Your $${card.initialBalance.toFixed(0)} K-headspa & wellness Gift Card`;
 
-  const emailPromise = recipientEmail
-    ? sendResendEmail({
-        to: recipientEmail,
-        subject: `${subjectPrefix}${recipientSubject}`,
-        html: buildRecipientEmailHtml(card),
-      })
-    : Promise.resolve<ChannelDispatchResult>({
+  const recipientEmailPayload = recipientEmail ? buildRecipientEmailPayload(card) : null;
+
+  const emailPromise =
+    recipientEmail && recipientEmailPayload
+      ? sendResendEmail({
+          to: recipientEmail,
+          subject: `${subjectPrefix}${recipientSubject}`,
+          html: recipientEmailPayload.html,
+          attachments: recipientEmailPayload.attachments,
+        })
+      : Promise.resolve<ChannelDispatchResult>({
+          sent: false,
+          skipped: true,
+          reason: 'No recipient email',
+        });
+
+  const smsBody = buildGiftCardSmsBody(card);
+
+  const smsPromise = opts?.emailOnlyRetry
+    ? Promise.resolve<ChannelDispatchResult>({
         sent: false,
         skipped: true,
-        reason: 'No recipient email',
+        reason: 'Email-only retry mode',
+      })
+    : sendSms({
+        to: recipientPhone,
+        body: smsBody,
+        channel: 'gift',
       });
 
-  const voucherUrl = getVoucherUrl(card.code);
-  const smsBody =
-    card.recipientType === 'gift'
-      ? `${subjectPrefix}[K-headspa & wellness] ${card.buyerName} sent you a $${card.initialBalance.toFixed(2)} Gift Card! Code: ${card.code}. Show barcode at checkout or book a service: ${voucherUrl}`
-      : `${subjectPrefix}[K-headspa & wellness] Your $${card.initialBalance.toFixed(2)} Gift Card is ready! Code: ${card.code}. Show barcode or book a service: ${voucherUrl}`;
-
-  const smsPromise = sendTwilioSms({
-    to: recipientPhone,
-    body: smsBody,
-  });
-
   const buyerReceiptPromise =
+    !opts?.emailOnlyRetry &&
     card.recipientType === 'gift' &&
     card.buyerEmail &&
     card.buyerEmail.toLowerCase() !== recipientEmail.toLowerCase()
@@ -416,8 +856,28 @@ export async function dispatchGiftCardNotifications(
 
   await updateGiftCardDeliveryAsync(card.code, {
     deliveryStatus,
-    ...(emailRes.sent ? { emailSentAt: nowIso } : {}),
-    ...(smsRes.sent ? { smsSentAt: nowIso } : {}),
+    notificationLockUntil: null,
+    scheduledLockUntil: null,
+    ...(!emailRes.skipped ? { lastEmailAttemptAt: nowIso } : {}),
+    ...(emailRes.sent
+      ? {
+          emailSentAt: nowIso,
+          lastEmailError: null,
+          ...(emailRes.messageId ? { lastEmailId: emailRes.messageId } : {}),
+        }
+      : emailRes.error
+        ? { lastEmailError: sanitizeDispatchError(emailRes.error) }
+        : {}),
+    ...(buyerReceipt?.messageId ? { buyerReceiptEmailId: buyerReceipt.messageId } : {}),
+    ...(smsRes.sent
+      ? {
+          smsSentAt: nowIso,
+          lastSmsError: null,
+          ...(smsRes.messageId ? { lastSmsSid: smsRes.messageId } : {}),
+        }
+      : smsRes.error
+        ? { lastSmsError: sanitizeDispatchError(smsRes.error) }
+        : {}),
   });
 
   return {

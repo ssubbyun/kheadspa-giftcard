@@ -98,6 +98,14 @@ export async function GET(req: NextRequest) {
       {
         card: safeCard,
         transactions: safeTransactions,
+        ...(isPosLookup
+          ? {
+              staffMeta: {
+                message: card.message || null,
+                recipientPhone: card.recipientPhone || null,
+              },
+            }
+          : {}),
       },
       { headers: NO_STORE_HEADERS }
     );
