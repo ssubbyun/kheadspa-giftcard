@@ -40,6 +40,9 @@ import type {
 } from '@/types/admin';
 import type { BranchId } from '@/types/booking';
 
+const SHOW_UNLAUNCHED_ORG_TABS =
+  process.env.NEXT_PUBLIC_SHOW_FRANCHISE_TABS === 'true';
+
 const TAB_META: Record<
   AdminTabId,
   { labelEn: string; labelKo: string; icon: React.ComponentType<{ className?: string }> }
@@ -412,9 +415,12 @@ export default function AdminShell() {
   }
 
   const { me, locations, staffDirectory, capabilities } = bootstrap;
-  const activeTabSafe: AdminTabId = me.allowedTabs.includes(activeTab)
+  const visibleTabs: AdminTabId[] = me.allowedTabs.filter(
+    (tabId) => SHOW_UNLAUNCHED_ORG_TABS || (tabId !== 'franchise' && tabId !== 'hq')
+  );
+  const activeTabSafe: AdminTabId = visibleTabs.includes(activeTab)
     ? activeTab
-    : getDefaultTab(me.allowedTabs);
+    : getDefaultTab(visibleTabs);
   const currentOperator = actedByStaff || me.staffProfile || {
     id: me.uid,
     email: me.email,
@@ -544,7 +550,7 @@ export default function AdminShell() {
             {lang === 'ko' ? '허용된 관리 메뉴' : 'Authorized Modules'}
           </p>
           <nav className="mt-1 flex lg:flex-col gap-1 overflow-x-auto" aria-label="Admin sections">
-            {me.allowedTabs.map((tabId) => {
+            {visibleTabs.map((tabId) => {
               const meta = TAB_META[tabId];
               const Icon = meta.icon;
               const isActive = activeTabSafe === tabId;

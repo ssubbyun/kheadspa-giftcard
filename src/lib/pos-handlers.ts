@@ -23,8 +23,10 @@ import {
 } from '@/lib/pos-catalog';
 import { getGiftCardByCodeAsync, redeemGiftCardAsync } from '@/lib/storage';
 import {
+  cancelPosCardPaymentIntent,
   createPosCardPaymentIntent,
   createStripeTerminalConnectionToken,
+  getPosCardPaymentIntentStatus,
   hasRealStripeSecretKey,
   isDemoCheckoutAllowed,
   listStripeTerminalReaders,
@@ -57,6 +59,7 @@ const VALID_TENDER_METHODS: ReadonlySet<string> = new Set([
   'card_terminal',
   'card_tap_to_pay',
   'card_on_file',
+  'external_pos',
   'cash',
   'giftcard',
 ]);
@@ -1243,6 +1246,104 @@ export async function handleAdminCreateTerminalPaymentIntent(params: {
       status: 400,
       body: {
         error: getErrorMessage(err, 'POS 카드 PaymentIntent 생성에 실패했습니다.'),
+      },
+    };
+  }
+}
+
+/**
+ * Retrieve live status of a POS Card PaymentIntent (for polling Wi-Fi terminal confirmation).
+ */
+export async function handleAdminGetTerminalPaymentIntentStatus(params: {
+  getHeader: (name: string) => string | undefined;
+  paymentIntentId?: string | null;
+}): Promise<AdminHandlerResult> {
+  try {
+    const auth = await verifyStaffPinHeadersWithRbac({
+      getHeader: params.getHeader,
+      requiredTab: 'gift-cards',
+    });
+    if (!auth.authorized || !auth.context) {
+      return {
+        status: auth.status || 401,
+        retryAfterSec: auth.retryAfterSec,
+        body: {
+          error: auth.error || 'POS 결제 상태 조회 권한이 없습니다.',
+          ...(auth.code ? { code: auth.code } : {}),
+        },
+      };
+    }
+
+    const piId = (params.paymentIntentId || '').trim();
+    if (!piId) {
+      return { status: 400, body: { error: 'paymentIntentId 쿼리 파라미터가 필요합니다.' } };
+    }
+
+    const info = await getPosCardPaymentIntentStatus(piId);
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        ...info,
+      },
+    };
+  } catch (err: unknown) {
+    return {
+      status: 400,
+      body: {
+        error: getErrorMessage(err, 'POS 카드 결제 상태 조회에 실패했습니다.'),
+      },
+    };
+  }
+}
+
+/**
+ * Cancel an in-progress POS Card PaymentIntent and release the Wi-Fi reader.
+ */
+export async function handleAdminCancelTerminalPaymentIntent(params: {
+  getHeader: (name: string) => string | undefined;
+  paymentIntentId?: string | null;
+  readerId?: string | null;
+}): Promise<AdminHandlerResult> {
+  try {
+    const auth = await verifyStaffPinHeadersWithRbac({
+      getHeader: params.getHeader,
+      requiredTab: 'gift-cards',
+      requireWriteAccess: true,
+    });
+    if (!auth.authorized || !auth.context) {
+      return {
+        status: auth.status || 401,
+        retryAfterSec: auth.retryAfterSec,
+        body: {
+          error: auth.error || 'POS 카드 결제 취소 권한이 없습니다.',
+          ...(auth.code ? { code: auth.code } : {}),
+        },
+      };
+    }
+
+    const piId = (params.paymentIntentId || '').trim();
+    if (!piId) {
+      return { status: 400, body: { error: '취소할 paymentIntentId가 필요합니다.' } };
+    }
+
+    const readerId = (params.readerId || '').trim() || undefined;
+    const canceled = await cancelPosCardPaymentIntent({
+      paymentIntentId: piId,
+      readerId,
+    });
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        ...canceled,
+      },
+    };
+  } catch (err: unknown) {
+    return {
+      status: 400,
+      body: {
+        error: getErrorMessage(err, 'POS 카드 결제 취소에 실패했습니다.'),
       },
     };
   }

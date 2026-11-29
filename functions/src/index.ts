@@ -56,9 +56,11 @@ import {
   handleAdminUpdateClient,
 } from '../../src/lib/crm-handlers';
 import {
+  handleAdminCancelTerminalPaymentIntent,
   handleAdminCheckoutPosOrder,
   handleAdminCreatePosOrder,
   handleAdminCreateTerminalPaymentIntent,
+  handleAdminGetTerminalPaymentIntentStatus,
   handleAdminListPosOrders,
   handleAdminListTerminalReaders,
   handleAdminTerminalConnectionToken,
@@ -871,11 +873,40 @@ export const api = onRequest({ region: 'us-central1', invoker: 'public' }, async
     return;
   }
 
+  if (route === '/api/admin/pos/terminal/payment-intent' && method === 'GET') {
+    const result = await handleAdminGetTerminalPaymentIntentStatus({
+      getHeader: (name) => getHeaderString(req.headers[name.toLowerCase()]) || undefined,
+      paymentIntentId:
+        typeof req.query.paymentIntentId === 'string' ? req.query.paymentIntentId : undefined,
+    });
+    if (result.retryAfterSec) res.set('Retry-After', String(result.retryAfterSec));
+    res.status(result.status).json(result.body);
+    return;
+  }
+
   if (route === '/api/admin/pos/terminal/payment-intent' && method === 'POST') {
     const body = (parseJsonBody(req.body) || {}) as Record<string, unknown>;
     const result = await handleAdminCreateTerminalPaymentIntent({
       getHeader: (name) => getHeaderString(req.headers[name.toLowerCase()]) || undefined,
       body,
+    });
+    if (result.retryAfterSec) res.set('Retry-After', String(result.retryAfterSec));
+    res.status(result.status).json(result.body);
+    return;
+  }
+
+  if (route === '/api/admin/pos/terminal/payment-intent' && method === 'DELETE') {
+    const body = (parseJsonBody(req.body) || {}) as Record<string, unknown>;
+    const piId =
+      (typeof req.query.paymentIntentId === 'string' ? req.query.paymentIntentId : undefined) ||
+      (typeof body.paymentIntentId === 'string' ? body.paymentIntentId : undefined);
+    const readerId =
+      (typeof req.query.readerId === 'string' ? req.query.readerId : undefined) ||
+      (typeof body.readerId === 'string' ? body.readerId : undefined);
+    const result = await handleAdminCancelTerminalPaymentIntent({
+      getHeader: (name) => getHeaderString(req.headers[name.toLowerCase()]) || undefined,
+      paymentIntentId: piId,
+      readerId,
     });
     if (result.retryAfterSec) res.set('Retry-After', String(result.retryAfterSec));
     res.status(result.status).json(result.body);

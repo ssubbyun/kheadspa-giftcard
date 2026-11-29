@@ -3687,6 +3687,152 @@ async function runTests() {
     }
   });
 
+  // QA-80: Parallel External POS Recording, Split-Tender & Live Wi-Fi Reader Status/Cancel Handlers
+  await test('QA-80', 'Parallel external_pos tender (solo & split w/ giftcard) and Wi-Fi reader PaymentIntent GET status / DELETE cancel handlers', async () => {
+    const prevEnv = process.env.APP_ENV;
+    const prevPubEnv = process.env.NEXT_PUBLIC_APP_ENV;
+    const prevPin = process.env.STAFF_PORTAL_PIN;
+    const prevDemo = process.env.ALLOW_DEMO_CHECKOUT;
+    process.env.APP_ENV = 'staging';
+    process.env.NEXT_PUBLIC_APP_ENV = 'staging';
+    process.env.STAFF_PORTAL_PIN = '9090';
+    process.env.ALLOW_DEMO_CHECKOUT = 'true';
+
+    mod.resetLocalPosStoreForTests();
+    mod.resetAdminPinRateLimitForTests();
+    mod.resetPinRateLimitForTests();
+
+    const makeHeaders = (map) => (name) => {
+      const lower = name.toLowerCase();
+      for (const [k, v] of Object.entries(map)) {
+        if (k.toLowerCase() === lower) return v;
+      }
+      return undefined;
+    };
+
+    try {
+      const mgrHeaders = makeHeaders({
+        'x-staff-pin': '9090',
+        'x-admin-email': 'kheadspawellness@gmail.com',
+        'x-forwarded-for': '10.10.80.1',
+      });
+
+      // 1. Issue $100 test gift card & create Manhattan order ($188.10 = 18810c)
+      const gc = await mod.issueGiftCard({
+        faceValue: 100,
+        paidAmount: 100,
+        discountRate: 0,
+        designId: 'general',
+        buyerName: 'Parallel POS Buyer',
+        buyerEmail: 'parallel@example.com',
+        recipientType: 'self',
+        recipientName: 'Parallel POS Buyer',
+        recipientEmail: 'parallel@example.com',
+        stripePaymentIntentId: 'pi_qa80_gc_' + Date.now(),
+      });
+
+      const orderRes = await mod.handleAdminCreatePosOrder({
+        getHeader: mgrHeaders,
+        body: { locationId: 'manhattan', serviceIds: ['service-stillness-ritual'] },
+      });
+      assert.strictEqual(orderRes.status, 201);
+      const orderId = orderRes.body.order.id;
+      const totalCents = orderRes.body.order.totalCents;
+      assert.strictEqual(totalCents, 18810);
+
+      // 2. Split checkout using external_pos ($100) + giftcard ($50) + cash ($38.10) — zero Stripe charge needed
+      const splitRes = await mod.handleAdminCheckoutPosOrder({
+        getHeader: mgrHeaders,
+        orderId,
+        body: {
+          tenders: [
+            {
+              method: 'external_pos',
+              amountCents: 10000,
+              referenceNote: 'GlossGenius #GG-8801',
+            },
+            {
+              method: 'giftcard',
+              amountCents: 5000,
+              giftCardCode: gc.code,
+            },
+            {
+              method: 'cash',
+              amountCents: totalCents - 15000,
+            },
+          ],
+        },
+      });
+      assert.strictEqual(splitRes.status, 200);
+      assert.strictEqual(splitRes.body.order.status, 'PAID');
+      assert.strictEqual(splitRes.body.payments[0].method, 'external_pos');
+      assert.strictEqual(splitRes.body.payments[0].referenceNote, 'GlossGenius #GG-8801');
+
+      const gcAfter = await mod.getGiftCardByCodeAsync(gc.code);
+      assert.strictEqual(gcAfter.card.currentBalance, 50);
+
+      // 3. Real Wi-Fi reader GET status & DELETE cancel handlers
+      const unauthGet = await mod.handleAdminGetTerminalPaymentIntentStatus({
+        getHeader: makeHeaders({ 'x-forwarded-for': '10.10.80.2' }),
+        paymentIntentId: 'pi_pos_demo_test',
+      });
+      assert.strictEqual(unauthGet.status, 401);
+
+      const badGet = await mod.handleAdminGetTerminalPaymentIntentStatus({
+        getHeader: mgrHeaders,
+        paymentIntentId: '',
+      });
+      assert.strictEqual(badGet.status, 400);
+
+      const order2 = await mod.handleAdminCreatePosOrder({
+        getHeader: mgrHeaders,
+        body: { locationId: 'manhattan', serviceIds: ['service-stillness-ritual'] },
+      });
+      assert.strictEqual(order2.status, 201);
+
+      const readerPi = await mod.handleAdminCreateTerminalPaymentIntent({
+        getHeader: mgrHeaders,
+        body: {
+          orderId: order2.body.order.id,
+          amountCents: order2.body.order.totalCents,
+          mode: 'card_terminal',
+          readerId: 'tmr_sim_manhattan_s700',
+          demoMode: true,
+        },
+      });
+      assert.strictEqual(readerPi.status, 200);
+
+      const statusRes = await mod.handleAdminGetTerminalPaymentIntentStatus({
+        getHeader: mgrHeaders,
+        paymentIntentId: readerPi.body.paymentIntentId,
+      });
+      assert.strictEqual(statusRes.status, 200);
+      assert.strictEqual(statusRes.body.status, 'succeeded');
+      assert.strictEqual(statusRes.body.cardBrand, 'visa');
+
+      const cancelRes = await mod.handleAdminCancelTerminalPaymentIntent({
+        getHeader: mgrHeaders,
+        paymentIntentId: readerPi.body.paymentIntentId,
+        readerId: 'tmr_sim_manhattan_s700',
+      });
+      assert.strictEqual(cancelRes.status, 200);
+      assert.strictEqual(cancelRes.body.status, 'canceled');
+      assert.strictEqual(cancelRes.body.readerCanceled, true);
+    } finally {
+      mod.resetLocalPosStoreForTests();
+      mod.resetAdminPinRateLimitForTests();
+      mod.resetPinRateLimitForTests();
+      if (prevEnv === undefined) delete process.env.APP_ENV;
+      else process.env.APP_ENV = prevEnv;
+      if (prevPubEnv === undefined) delete process.env.NEXT_PUBLIC_APP_ENV;
+      else process.env.NEXT_PUBLIC_APP_ENV = prevPubEnv;
+      if (prevPin === undefined) delete process.env.STAFF_PORTAL_PIN;
+      else process.env.STAFF_PORTAL_PIN = prevPin;
+      if (prevDemo === undefined) delete process.env.ALLOW_DEMO_CHECKOUT;
+      else process.env.ALLOW_DEMO_CHECKOUT = prevDemo;
+    }
+  });
+
   process.stdout.write(JSON.stringify(results));
 }
 
@@ -5275,6 +5421,32 @@ function runStaticChecks(invariants) {
       const deployPrep = readText('scripts/prepare-firebase-deploy.mjs');
       if (!deployPrep.includes('STRIPE_TERMINAL_LOCATION_MANHATTAN') || !deployPrep.includes('ENABLE_TAP_TO_PAY')) {
         throw new Error('scripts/prepare-firebase-deploy.mjs must sync STRIPE_TERMINAL_LOCATION_* and ENABLE_TAP_TO_PAY keys');
+      }
+
+      // Parallel Operation + Hidden Unlaunched Org Tabs + Reader Polling/Cancel Parity Checks
+      const adminShellSrc = readText('src/components/admin/AdminShell.tsx');
+      const piRouteSrc = readText('src/app/api/admin/pos/terminal/payment-intent/route.ts');
+      const fnSrc = readText('functions/src/index.ts');
+      if (
+        !adminShellSrc.includes('SHOW_UNLAUNCHED_ORG_TABS') ||
+        !adminShellSrc.includes('visibleTabs')
+      ) {
+        throw new Error('AdminShell.tsx must gate franchise/hq tabs behind SHOW_UNLAUNCHED_ORG_TABS');
+      }
+      if (
+        !piRouteSrc.includes('export async function GET') ||
+        !piRouteSrc.includes('export async function DELETE') ||
+        !fnSrc.includes('handleAdminGetTerminalPaymentIntentStatus') ||
+        !fnSrc.includes('handleAdminCancelTerminalPaymentIntent')
+      ) {
+        throw new Error('Next.js & Functions must both expose GET/DELETE /api/admin/pos/terminal/payment-intent');
+      }
+      if (
+        !posPanel.includes('pos-add-external-btn') ||
+        !posPanel.includes('pos-reader-waiting-banner') ||
+        !posPanel.includes('pos-cancel-reader-btn')
+      ) {
+        throw new Error('CalendarPosPanel.tsx must render external POS recording & Wi-Fi reader waiting/cancel banner');
       }
     }
   );

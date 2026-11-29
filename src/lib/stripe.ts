@@ -639,3 +639,138 @@ export async function verifySucceededPosCardPaymentIntent(params: {
     demoMode: false,
   };
 }
+
+/**
+ * Poll current status of a POS card PaymentIntent (used while Wi-Fi reader S700/WisePOS E awaits card tap).
+ */
+export async function getPosCardPaymentIntentStatus(paymentIntentId: string): Promise<{
+  paymentIntentId: string;
+  status: string;
+  amountCents: number;
+  amountReceivedCents: number;
+  cardBrand?: string;
+  cardLast4?: string;
+  demoMode: boolean;
+}> {
+  const id = (paymentIntentId || '').trim();
+  if (!id) {
+    throw new Error('Stripe PaymentIntent ID가 필요합니다.');
+  }
+
+  if (id.startsWith('pi_pos_demo_')) {
+    if (!isDemoCheckoutAllowed()) {
+      throw new Error('데모 결제가 비활성화된 환경에서는 데모 POS 결제를 조회할 수 없습니다.');
+    }
+    const match = /^pi_pos_demo_([a-z0-9]+)_([a-f0-9]{12})_(\d+)_([a-f0-9]{16})$/.exec(id);
+    if (!match) {
+      throw new Error('유효하지 않은 데모 POS PaymentIntent 형식입니다.');
+    }
+    const [, ts, nonce, amountStr, providedSig] = match;
+    const amountCents = Number(amountStr);
+    const expectedSig = computeDemoSig(ts, nonce, amountCents, amountCents);
+    const expectedBuf = Buffer.from(expectedSig, 'utf-8');
+    const providedBuf = Buffer.from(providedSig, 'utf-8');
+    if (
+      expectedBuf.length !== providedBuf.length ||
+      !crypto.timingSafeEqual(expectedBuf, providedBuf)
+    ) {
+      throw new Error('데모 POS PaymentIntent 서명 검증에 실패했습니다.');
+    }
+    return {
+      paymentIntentId: id,
+      status: 'succeeded',
+      amountCents,
+      amountReceivedCents: amountCents,
+      cardBrand: 'visa',
+      cardLast4: '4242',
+      demoMode: true,
+    };
+  }
+
+  const stripeClient = requireStripe();
+  if (!id.startsWith('pi_')) {
+    throw new Error('유효하지 않은 Stripe PaymentIntent ID 형식입니다.');
+  }
+  const intent = await stripeClient.paymentIntents.retrieve(id, {
+    expand: ['latest_charge'],
+  });
+  const latestCharge =
+    intent.latest_charge && typeof intent.latest_charge !== 'string'
+      ? intent.latest_charge
+      : null;
+  const pmDetails = latestCharge?.payment_method_details;
+  const cardDetails = pmDetails?.card_present || pmDetails?.card;
+
+  return {
+    paymentIntentId: intent.id,
+    status: intent.status,
+    amountCents: intent.amount,
+    amountReceivedCents: intent.amount_received,
+    cardBrand: cardDetails?.brand || undefined,
+    cardLast4: cardDetails?.last4 || undefined,
+    demoMode: false,
+  };
+}
+
+/**
+ * Cancel an in-flight POS card PaymentIntent and clear the Wi-Fi reader action if still waiting.
+ */
+export async function cancelPosCardPaymentIntent(params: {
+  paymentIntentId: string;
+  readerId?: string;
+}): Promise<{
+  paymentIntentId: string;
+  status: string;
+  readerCanceled: boolean;
+  demoMode: boolean;
+}> {
+  const id = (params.paymentIntentId || '').trim();
+  if (!id) {
+    throw new Error('취소할 Stripe PaymentIntent ID가 필요합니다.');
+  }
+
+  if (id.startsWith('pi_pos_demo_')) {
+    if (!isDemoCheckoutAllowed()) {
+      throw new Error('데모 결제가 비활성화된 환경에서는 데모 POS 결제를 취소할 수 없습니다.');
+    }
+    return {
+      paymentIntentId: id,
+      status: 'canceled',
+      readerCanceled: Boolean(params.readerId),
+      demoMode: true,
+    };
+  }
+
+  const stripeClient = requireStripe();
+  if (!id.startsWith('pi_')) {
+    throw new Error('유효하지 않은 Stripe PaymentIntent ID 형식입니다.');
+  }
+
+  let readerCanceled = false;
+  if (params.readerId && !params.readerId.startsWith('tmr_sim_')) {
+    try {
+      await stripeClient.terminal.readers.cancelAction(params.readerId);
+      readerCanceled = true;
+    } catch {
+      // Non-fatal if reader already finished/timed out
+    }
+  }
+
+  const existing = await stripeClient.paymentIntents.retrieve(id);
+  if (existing.status === 'succeeded' || existing.status === 'canceled') {
+    return {
+      paymentIntentId: existing.id,
+      status: existing.status,
+      readerCanceled,
+      demoMode: false,
+    };
+  }
+
+  const canceled = await stripeClient.paymentIntents.cancel(id);
+  return {
+    paymentIntentId: canceled.id,
+    status: canceled.status,
+    readerCanceled,
+    demoMode: false,
+  };
+}

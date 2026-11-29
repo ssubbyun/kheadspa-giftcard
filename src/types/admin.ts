@@ -179,6 +179,7 @@ export type PosTenderMethod =
   | 'card_terminal'
   | 'card_tap_to_pay'
   | 'card_on_file'
+  | 'external_pos'
   | 'cash'
   | 'giftcard';
 

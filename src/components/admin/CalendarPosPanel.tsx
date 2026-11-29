@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   CreditCard,
   Gift,
+  MonitorCheck,
   Plus,
   RefreshCw,
   ShoppingBag,
@@ -37,6 +38,31 @@ import type {
   PosTenderMethod,
 } from '@/types/admin';
 import type { BookingRecord, BranchId } from '@/types/booking';
+
+function formatTenderMethodLabel(method: PosTenderMethod, lang: 'ko' | 'en'): string {
+  switch (method) {
+    case 'card_terminal':
+      return lang === 'ko' ? 'Wi-Fi 카드 단말기' : 'Wi-Fi Card Reader';
+    case 'external_pos':
+      return lang === 'ko' ? '외부 POS 기록 (병행)' : 'External POS (Parallel)';
+    case 'card_tap_to_pay':
+      return lang === 'ko' ? '모바일 Tap to Pay' : 'Mobile Tap to Pay';
+    case 'card_on_file':
+      return lang === 'ko' ? '저장 카드' : 'Card on File';
+    case 'cash':
+      return lang === 'ko' ? '현금' : 'Cash';
+    case 'giftcard':
+      return lang === 'ko' ? '기프트카드' : 'Gift Card';
+  }
+}
+
+interface PendingReaderCharge {
+  paymentIntentId: string;
+  readerId?: string;
+  readerLabel: string;
+  amountCents: number;
+  status: string;
+}
 
 interface CalendarPosPanelProps {
   authHeaders: Record<string, string>;
@@ -100,6 +126,9 @@ export default function CalendarPosPanel({
   const [giftCodeInput, setGiftCodeInput] = useState('');
   const [giftDollarsInput, setGiftDollarsInput] = useState('');
   const [cardDollarsInput, setCardDollarsInput] = useState('');
+  const [externalDollarsInput, setExternalDollarsInput] = useState('');
+  const [externalNoteInput, setExternalNoteInput] = useState('');
+  const [pendingReaderCharge, setPendingReaderCharge] = useState<PendingReaderCharge | null>(null);
   const [posLoading, setPosLoading] = useState(false);
   const [posBusy, setPosBusy] = useState(false);
   const [posError, setPosError] = useState('');
@@ -107,6 +136,18 @@ export default function CalendarPosPanel({
   const [reloadTick, setReloadTick] = useState(0);
 
   const hasCounterPin = staffPin.trim().length >= 4;
+
+  const syncRemainingDollarInputs = (nextList: PosTenderInput[], totalCents: number) => {
+    const nextRem = Math.max(
+      0,
+      totalCents - nextList.reduce((sum, item) => sum + item.amountCents, 0)
+    );
+    const formatted = (nextRem / 100).toFixed(2);
+    setCardDollarsInput(formatted);
+    setCashInputDollars(formatted);
+    setGiftDollarsInput(formatted);
+    setExternalDollarsInput(formatted);
+  };
 
   useEffect(() => {
     if (!canUsePos || subTab !== 'pos') return;
@@ -158,6 +199,84 @@ export default function CalendarPosPanel({
       cancelled = true;
     };
   }, [canUsePos, subTab, posLocationId, authHeaders, reloadTick]);
+
+  // Live poll Stripe Wi-Fi reader PaymentIntent until customer taps card or operator cancels
+  useEffect(() => {
+    if (!pendingReaderCharge || !activeOrder) return;
+    let cancelled = false;
+    const pollOnce = () => {
+      const qs = new URLSearchParams({
+        paymentIntentId: pendingReaderCharge.paymentIntentId,
+      });
+      fetch(`/api/admin/pos/terminal/payment-intent?${qs.toString()}`, {
+        cache: 'no-store',
+        headers: authHeaders,
+      })
+        .then((r) => r.json().then((d) => ({ ok: r.ok, d })))
+        .then(({ ok, d }) => {
+          if (cancelled || !ok) return;
+          const nextStatus = String(d.status || '');
+          if (nextStatus === 'succeeded') {
+            const nextTender: PosTenderInput = {
+              method: 'card_terminal',
+              amountCents: pendingReaderCharge.amountCents,
+              stripePaymentIntentId: pendingReaderCharge.paymentIntentId,
+              ...(pendingReaderCharge.readerId
+                ? { terminalReaderId: pendingReaderCharge.readerId }
+                : {}),
+              ...(typeof d.cardBrand === 'string' && d.cardBrand
+                ? { cardBrand: d.cardBrand }
+                : {}),
+              ...(typeof d.cardLast4 === 'string' && d.cardLast4
+                ? { cardLast4: d.cardLast4 }
+                : {}),
+            };
+            setTenders((prev) => {
+              if (prev.some((p) => p.stripePaymentIntentId === pendingReaderCharge.paymentIntentId)) {
+                return prev;
+              }
+              const nextList = [...prev, nextTender];
+              const rem = Math.max(
+                0,
+                activeOrder.totalCents - nextList.reduce((sum, item) => sum + item.amountCents, 0)
+              );
+              const formatted = (rem / 100).toFixed(2);
+              setCardDollarsInput(formatted);
+              setCashInputDollars(formatted);
+              setGiftDollarsInput(formatted);
+              setExternalDollarsInput(formatted);
+              return nextList;
+            });
+            setPendingReaderCharge(null);
+            setPosSuccess(
+              lang === 'ko'
+                ? `${pendingReaderCharge.readerLabel} 카드 결제가 승인되었습니다. (${formatCentsUsd(pendingReaderCharge.amountCents)})`
+                : `Card payment approved on ${pendingReaderCharge.readerLabel} (${formatCentsUsd(pendingReaderCharge.amountCents)}).`
+            );
+          } else if (nextStatus === 'canceled') {
+            setPendingReaderCharge(null);
+            setPosError(
+              lang === 'ko'
+                ? '단말기 결제가 취소되었습니다.'
+                : 'Reader payment was canceled.'
+            );
+          } else if (nextStatus !== pendingReaderCharge.status) {
+            setPendingReaderCharge((prev) =>
+              prev ? { ...prev, status: nextStatus } : null
+            );
+          }
+        })
+        .catch(() => {
+          // Transient poll errors retry cleanly on next interval
+        });
+    };
+
+    const timer = window.setInterval(pollOnce, 2000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [pendingReaderCharge, activeOrder, authHeaders, lang]);
 
   const handleOpenBookingInPos = (booking: BookingRecord) => {
     setLinkedBooking(booking);
@@ -247,9 +366,8 @@ export default function CalendarPosPanel({
       const created = data.order as PosOrderRecord;
       setActiveOrder(created);
       setTenders([]);
-      setCardDollarsInput((created.totalCents / 100).toFixed(2));
-      setCashInputDollars((created.totalCents / 100).toFixed(2));
-      setGiftDollarsInput((created.totalCents / 100).toFixed(2));
+      setPendingReaderCharge(null);
+      syncRemainingDollarInputs([], created.totalCents);
       setPosSuccess(
         lang === 'ko'
           ? `주문 ${created.orderNumber}가 생성되었습니다. 결제 수단을 선택해 주세요.`
@@ -443,6 +561,23 @@ export default function CalendarPosPanel({
         }
       }
 
+      if (mode === 'card_terminal' && String(piData.status || '') !== 'succeeded') {
+        const readerObj = readers.find((r) => r.id === selectedReaderId);
+        setPendingReaderCharge({
+          paymentIntentId: resolvedPiId,
+          readerId: selectedReaderId || undefined,
+          readerLabel: readerObj?.label || selectedReaderId || 'Stripe Wi-Fi Reader',
+          amountCents: requestedCents,
+          status: String(piData.status || 'requires_payment_method'),
+        });
+        setPosSuccess(
+          lang === 'ko'
+            ? `단말기(${readerObj?.label || 'Wi-Fi Reader'})로 결제 요청을 보냈습니다. 고객이 카드를 태그하면 자동으로 반영됩니다.`
+            : `Sent $${(requestedCents / 100).toFixed(2)} charge to reader. Waiting for customer tap...`
+        );
+        return;
+      }
+
       const nextTender: PosTenderInput = {
         method: mode as PosTenderMethod,
         amountCents: requestedCents,
@@ -455,15 +590,37 @@ export default function CalendarPosPanel({
       };
       const nextList = [...tenders, nextTender];
       setTenders(nextList);
-      const nextRem = Math.max(
-        0,
-        activeOrder.totalCents - nextList.reduce((s, t) => s + t.amountCents, 0)
-      );
-      setCardDollarsInput((nextRem / 100).toFixed(2));
-      setCashInputDollars((nextRem / 100).toFixed(2));
-      setGiftDollarsInput((nextRem / 100).toFixed(2));
+      syncRemainingDollarInputs(nextList, activeOrder.totalCents);
     } catch (err: unknown) {
       setPosError(getErrorMessage(err, 'Card tender failed'));
+    } finally {
+      setPosBusy(false);
+    }
+  };
+
+  const handleCancelPendingReader = async () => {
+    if (!pendingReaderCharge) return;
+    setPosBusy(true);
+    setPosError('');
+    try {
+      const qs = new URLSearchParams({
+        paymentIntentId: pendingReaderCharge.paymentIntentId,
+        ...(pendingReaderCharge.readerId ? { readerId: pendingReaderCharge.readerId } : {}),
+      });
+      const res = await fetch(`/api/admin/pos/terminal/payment-intent?${qs.toString()}`, {
+        method: 'DELETE',
+        headers: authHeaders,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(typeof data.error === 'string' ? data.error : 'Failed to cancel reader action.');
+      }
+      setPendingReaderCharge(null);
+      setPosSuccess(
+        lang === 'ko' ? 'Wi-Fi 단말기 결제를 취소했습니다.' : 'Canceled Wi-Fi reader charge.'
+      );
+    } catch (err: unknown) {
+      setPosError(getErrorMessage(err, 'Cancel reader failed'));
     } finally {
       setPosBusy(false);
     }
@@ -478,13 +635,7 @@ export default function CalendarPosPanel({
     }
     const nextList = [...tenders, { method: 'cash' as const, amountCents: cents }];
     setTenders(nextList);
-    const nextRem = Math.max(
-      0,
-      activeOrder.totalCents - nextList.reduce((s, t) => s + t.amountCents, 0)
-    );
-    setCardDollarsInput((nextRem / 100).toFixed(2));
-    setCashInputDollars((nextRem / 100).toFixed(2));
-    setGiftDollarsInput((nextRem / 100).toFixed(2));
+    syncRemainingDollarInputs(nextList, activeOrder.totalCents);
     setPosError('');
   };
 
@@ -505,14 +656,33 @@ export default function CalendarPosPanel({
       { method: 'giftcard' as const, amountCents: cents, giftCardCode: code },
     ];
     setTenders(nextList);
-    const nextRem = Math.max(
-      0,
-      activeOrder.totalCents - nextList.reduce((s, t) => s + t.amountCents, 0)
-    );
-    setCardDollarsInput((nextRem / 100).toFixed(2));
-    setCashInputDollars((nextRem / 100).toFixed(2));
-    setGiftDollarsInput((nextRem / 100).toFixed(2));
+    syncRemainingDollarInputs(nextList, activeOrder.totalCents);
     setGiftCodeInput('');
+    setPosError('');
+  };
+
+  const handleAddExternalPosTender = () => {
+    if (!activeOrder) return;
+    const cents = Math.round((Number(externalDollarsInput) || 0) * 100);
+    if (cents < 1) {
+      setPosError(
+        lang === 'ko'
+          ? '외부 POS에서 결제한 금액을 입력해 주세요.'
+          : 'Enter the amount paid on your external POS.'
+      );
+      return;
+    }
+    const nextList = [
+      ...tenders,
+      {
+        method: 'external_pos' as const,
+        amountCents: cents,
+        referenceNote: externalNoteInput.trim() || 'External POS',
+      },
+    ];
+    setTenders(nextList);
+    syncRemainingDollarInputs(nextList, activeOrder.totalCents);
+    setExternalNoteInput('');
     setPosError('');
   };
 
@@ -999,7 +1169,8 @@ export default function CalendarPosPanel({
                     <div className="flex flex-wrap gap-2">
                       <button
                         type="button"
-                        disabled={posBusy}
+                        data-testid="pos-charge-reader-btn"
+                        disabled={posBusy || Boolean(pendingReaderCharge)}
                         onClick={() => handleAddCardTender('card_terminal')}
                         className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#061910] text-white font-semibold cursor-pointer disabled:opacity-40"
                       >
@@ -1070,9 +1241,35 @@ export default function CalendarPosPanel({
                         className="text-[10px] text-[#7a827d]"
                       >
                         {lang === 'ko'
-                          ? '※ 모바일 Tap to Pay는 앱 심사 완료 전까지 비활성화되어 있습니다. Wi-Fi 카드 단말기·저장 카드·현금·기프트카드로 결제해 주세요.'
-                          : '※ Mobile Tap to Pay is currently disabled pending app review. Please use the Wi-Fi Card Reader, Card on File, Cash, or Gift Card.'}
+                          ? '※ 모바일 Tap to Pay는 앱 심사 완료 전까지 비활성화되어 있습니다. Wi-Fi 카드 단말기·외부 POS 기록·현금·기프트카드로 결제해 주세요.'
+                          : '※ Mobile Tap to Pay is currently disabled pending app review. Please use the Wi-Fi Card Reader, External POS record, Cash, or Gift Card.'}
                       </p>
+                    )}
+                    {pendingReaderCharge && (
+                      <div
+                        data-testid="pos-reader-waiting-banner"
+                        className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-[11px] flex flex-wrap items-center justify-between gap-2"
+                      >
+                        <div>
+                          <div className="font-bold text-amber-950">
+                            {lang === 'ko'
+                              ? `단말기 카드 태그 대기 중 (${formatCentsUsd(pendingReaderCharge.amountCents)})`
+                              : `Waiting for card tap (${formatCentsUsd(pendingReaderCharge.amountCents)})`}
+                          </div>
+                          <div className="text-[10px] text-amber-800">
+                            {pendingReaderCharge.readerLabel} · {pendingReaderCharge.status}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          data-testid="pos-cancel-reader-btn"
+                          disabled={posBusy}
+                          onClick={handleCancelPendingReader}
+                          className="px-2.5 py-1 rounded-md bg-white border border-rose-300 text-rose-700 font-semibold cursor-pointer"
+                        >
+                          {lang === 'ko' ? '단말기 청구 취소' : 'Cancel Reader'}
+                        </button>
+                      </div>
                     )}
                     {tapToPayEnabled && !nativeTapToPayAvailable && (
                       <p className="text-[10px] text-[#7a827d]">
@@ -1083,8 +1280,8 @@ export default function CalendarPosPanel({
                     )}
                   </div>
 
-                  {/* Cash + Gift Card Split */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {/* Cash + Gift Card + External POS Parallel Split */}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                     <div className="p-3 rounded-xl bg-white border border-[#ece0d8] space-y-2">
                       <div className="font-bold flex items-center gap-1">
                         <Banknote className="w-3.5 h-3.5 text-emerald-700" />
@@ -1135,6 +1332,40 @@ export default function CalendarPosPanel({
                         {lang === 'ko' ? '+ 기프트카드 추가' : '+ Add Gift Card'}
                       </button>
                     </div>
+
+                    <div className="p-3 rounded-xl bg-white border border-[#ece0d8] space-y-2">
+                      <div className="font-bold flex items-center gap-1">
+                        <MonitorCheck className="w-3.5 h-3.5 text-[#061910]" />
+                        <span>
+                          {lang === 'ko' ? '외부 POS 기록 (병행)' : 'External POS (Parallel)'}
+                        </span>
+                      </div>
+                      <input
+                        type="text"
+                        data-testid="pos-external-note-input"
+                        value={externalNoteInput}
+                        onChange={(e) => setExternalNoteInput(e.target.value)}
+                        placeholder={lang === 'ko' ? '예: 타사 단말기 #1234' : 'e.g. GlossGenius #1234'}
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-[#d6c9bf] text-[11px]"
+                      />
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0.01"
+                        data-testid="pos-external-dollars-input"
+                        value={externalDollarsInput}
+                        onChange={(e) => setExternalDollarsInput(e.target.value)}
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-[#d6c9bf]"
+                      />
+                      <button
+                        type="button"
+                        data-testid="pos-add-external-btn"
+                        onClick={handleAddExternalPosTender}
+                        className="w-full py-1.5 rounded-lg border border-[#775a19] bg-[#fef1e9] text-[#061910] font-semibold cursor-pointer"
+                      >
+                        {lang === 'ko' ? '+ 외부 POS 기록' : '+ Log External POS'}
+                      </button>
+                    </div>
                   </div>
 
                   {/* Queued Tenders */}
@@ -1146,16 +1377,20 @@ export default function CalendarPosPanel({
                           className="flex items-center justify-between px-3 py-2 rounded-lg bg-white border border-[#ece0d8] text-[11px]"
                         >
                           <span className="font-semibold">
-                            {t.method}
+                            {formatTenderMethodLabel(t.method, lang)}
                             {t.giftCardCode ? ` (${t.giftCardCode})` : ''}
+                            {t.cardLast4 ? ` (${t.cardBrand || 'card'} · ${t.cardLast4})` : ''}
+                            {t.referenceNote ? ` — ${t.referenceNote}` : ''}
                           </span>
                           <div className="flex items-center gap-2">
                             <span className="font-bold">{formatCentsUsd(t.amountCents)}</span>
                             <button
                               type="button"
-                              onClick={() =>
-                                setTenders((prev) => prev.filter((_, i) => i !== idx))
-                              }
+                              onClick={() => {
+                                const nextList = tenders.filter((_, i) => i !== idx);
+                                setTenders(nextList);
+                                syncRemainingDollarInputs(nextList, activeOrder.totalCents);
+                              }}
                               className="text-rose-600 underline cursor-pointer"
                             >
                               {lang === 'ko' ? '삭제' : 'Remove'}
