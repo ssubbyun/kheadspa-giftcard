@@ -56,3 +56,4 @@
 | `QA-76` | Phase 2 이중 백엔드 동기화 & React 19/Next 16 안전성 | 신규 CRM/POS/Terminal 8개 API의 Next.js↔Functions 동기화, `no-store` 헤더, `AdminShell` 패널 마운트 및 프리렌더 안전성 검증 | 정적 불변 조건 및 UI 통합 100% 통과 |
 | `QA-77` | Capacitor Tap to Pay 브릿지 & 지점별 Terminal Location 매핑 | 모의 `@capacitor-community/stripe-terminal` SDK 라이프사이클, 운영 시뮬레이터 차단, `STRIPE_TERMINAL_LOCATION_*` (`tml_...`) 자동 해석 및 오형식 거부 | 라이프사이클·차단·매핑 모두 일치 |
 | `QA-78` | `mobile-pos/` Capacitor 8 래퍼 격리·네이티브 권한 템플릿 정합성 | 루트 `tsconfig.json`/`eslint.config.mjs` 격리(`PITFALL-013`), `capacitor.config.ts`, iOS ProximityReader Entitlement, Android NFC 권한, SSR 안전 스냅샷 검증 | 정적 불변 조건 100% 통과 |
+| `QA-79` | Tap to Pay 기본 비활성화 차단 & Wi-Fi 단말기 유지 검증 | `ENABLE_TAP_TO_PAY` 미설정 시 `connection-token`/`card_tap_to_pay` 인텐트·결제 `403 TAP_TO_PAY_DISABLED` 차단 및 `card_terminal`+`cash` `200 PAID` 정상 동작 검증 | 차단(403) 및 단말기(200) 모두 통과 |

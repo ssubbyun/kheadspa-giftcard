@@ -84,6 +84,7 @@ export default function CalendarPosPanel({
   const [readers, setReaders] = useState<PosTerminalReaderSummary[]>([]);
   const [selectedReaderId, setSelectedReaderId] = useState('');
   const [demoCheckoutAllowed, setDemoCheckoutAllowed] = useState(false);
+  const [tapToPayEnabled, setTapToPayEnabled] = useState(false);
 
   // Order builder state
   const [selectedServiceIds, setSelectedServiceIds] = useState<string[]>([]);
@@ -131,6 +132,7 @@ export default function CalendarPosPanel({
         if (ordRes.ok) {
           setOrders(Array.isArray(ordRes.d.orders) ? (ordRes.d.orders as PosOrderRecord[]) : []);
           setDemoCheckoutAllowed(Boolean(ordRes.d.terminalCapabilities?.demoCheckoutAllowed));
+          setTapToPayEnabled(Boolean(ordRes.d.terminalCapabilities?.supportsTapToPayBackend));
         }
         if (rdrRes.ok) {
           const rList = Array.isArray(rdrRes.d.readers)
@@ -269,6 +271,14 @@ export default function CalendarPosPanel({
     : 0;
 
   const handlePrepareTapToPay = async () => {
+    if (!tapToPayEnabled) {
+      setPosError(
+        lang === 'ko'
+          ? '모바일 Tap to Pay 기능은 현재 비활성화되어 있습니다.'
+          : 'Mobile Tap to Pay is currently disabled.'
+      );
+      return;
+    }
     setPosBusy(true);
     setPosError('');
     setPosSuccess('');
@@ -339,6 +349,14 @@ export default function CalendarPosPanel({
     mode: 'card_terminal' | 'card_tap_to_pay' | 'card_on_file'
   ) => {
     if (!activeOrder) return;
+    if (mode === 'card_tap_to_pay' && !tapToPayEnabled) {
+      setPosError(
+        lang === 'ko'
+          ? '모바일 Tap to Pay 기능은 현재 비활성화되어 있습니다. Wi-Fi 단말기를 이용해 주세요.'
+          : 'Mobile Tap to Pay is currently disabled. Please use the Wi-Fi reader.'
+      );
+      return;
+    }
     const requestedCents = Math.round((Number(cardDollarsInput) || 0) * 100) || remainingCents;
     if (requestedCents < 1) {
       setPosError(lang === 'ko' ? '카드 결제 금액을 입력해 주세요.' : 'Enter valid card amount.');
@@ -581,9 +599,17 @@ export default function CalendarPosPanel({
               className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#fef1e9] border border-[#ece0d8] text-[#775a19] font-semibold"
             >
               <Wifi className="w-3 h-3" />
-              <span>{lang === 'ko' ? 'Wi-Fi 단말기 + Tap to Pay 백엔드 활성' : 'Wi-Fi Reader + Tap to Pay Ready'}</span>
+              <span>
+                {tapToPayEnabled
+                  ? lang === 'ko'
+                    ? 'Wi-Fi 단말기 + Tap to Pay 활성'
+                    : 'Wi-Fi Reader + Tap to Pay Ready'
+                  : lang === 'ko'
+                    ? 'Wi-Fi 카드 단말기 활성'
+                    : 'Wi-Fi Reader Active'}
+              </span>
             </span>
-            {nativeTapToPayAvailable && (
+            {tapToPayEnabled && nativeTapToPayAvailable && (
               <span
                 data-testid="pos-native-bridge-badge"
                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 font-semibold"
@@ -934,14 +960,18 @@ export default function CalendarPosPanel({
                     </strong>
                   </div>
 
-                  {/* Card Terminal & Tap to Pay */}
+                  {/* Card Terminal (Tap to Pay gated by feature flag) */}
                   <div className="p-3 rounded-xl bg-white border border-[#ece0d8] space-y-2.5">
                     <div className="font-bold text-[#061910] flex items-center gap-1.5">
                       <CreditCard className="w-3.5 h-3.5 text-[#775a19]" />
                       <span>
-                        {lang === 'ko'
-                          ? '카드 결제 (Wi-Fi 단말기 / Tap to Pay)'
-                          : 'Card Payment (Reader / Tap to Pay)'}
+                        {tapToPayEnabled
+                          ? lang === 'ko'
+                            ? '카드 결제 (Wi-Fi 단말기 / Tap to Pay)'
+                            : 'Card Payment (Reader / Tap to Pay)'
+                          : lang === 'ko'
+                            ? '카드 결제 (Wi-Fi 단말기 / 저장 카드)'
+                            : 'Card Payment (Wi-Fi Reader / Card on File)'}
                       </span>
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -976,30 +1006,33 @@ export default function CalendarPosPanel({
                         <Wifi className="w-3 h-3 text-[#ffdea5]" />
                         <span>{lang === 'ko' ? 'Wi-Fi 단말기 청구' : 'Charge Reader'}</span>
                       </button>
-                      <button
-                        type="button"
-                        disabled={
-                          posBusy || (!nativeTapToPayAvailable && !demoCheckoutAllowed)
-                        }
-                        onClick={() => handleAddCardTender('card_tap_to_pay')}
-                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#775a19] text-white font-semibold cursor-pointer disabled:opacity-40"
-                      >
-                        <Smartphone className="w-3 h-3" />
-                        <span>
-                          {nativeTapToPayAvailable
-                            ? lang === 'ko'
-                              ? '이 기기로 Tap to Pay'
-                              : 'Tap to Pay (Device)'
-                            : demoCheckoutAllowed
+                      {tapToPayEnabled && (
+                        <button
+                          type="button"
+                          data-testid="pos-tap-to-pay-btn"
+                          disabled={
+                            posBusy || (!nativeTapToPayAvailable && !demoCheckoutAllowed)
+                          }
+                          onClick={() => handleAddCardTender('card_tap_to_pay')}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#775a19] text-white font-semibold cursor-pointer disabled:opacity-40"
+                        >
+                          <Smartphone className="w-3 h-3" />
+                          <span>
+                            {nativeTapToPayAvailable
                               ? lang === 'ko'
-                                ? 'Tap to Pay (스테이징 시뮬레이터)'
-                                : 'Tap to Pay (Simulator)'
-                              : lang === 'ko'
-                                ? 'Tap to Pay (모바일 앱 전용)'
-                                : 'Tap to Pay (Mobile App)'}
-                        </span>
-                      </button>
-                      {nativeTapToPayAvailable && (
+                                ? '이 기기로 Tap to Pay'
+                                : 'Tap to Pay (Device)'
+                              : demoCheckoutAllowed
+                                ? lang === 'ko'
+                                  ? 'Tap to Pay (스테이징 시뮬레이터)'
+                                  : 'Tap to Pay (Simulator)'
+                                : lang === 'ko'
+                                  ? 'Tap to Pay (모바일 앱 전용)'
+                                  : 'Tap to Pay (Mobile App)'}
+                          </span>
+                        </button>
+                      )}
+                      {tapToPayEnabled && nativeTapToPayAvailable && (
                         <button
                           type="button"
                           data-testid="pos-prepare-tap-to-pay-btn"
@@ -1010,7 +1043,7 @@ export default function CalendarPosPanel({
                           {lang === 'ko' ? 'NFC 리더 연결 준비' : 'Prepare NFC Reader'}
                         </button>
                       )}
-                      {tapCollecting && (
+                      {tapToPayEnabled && tapCollecting && (
                         <button
                           type="button"
                           data-testid="pos-cancel-tap-to-pay-btn"
@@ -1031,7 +1064,17 @@ export default function CalendarPosPanel({
                         </button>
                       )}
                     </div>
-                    {!nativeTapToPayAvailable && (
+                    {!tapToPayEnabled && (
+                      <p
+                        data-testid="pos-tap-to-pay-disabled-note"
+                        className="text-[10px] text-[#7a827d]"
+                      >
+                        {lang === 'ko'
+                          ? '※ 모바일 Tap to Pay는 앱 심사 완료 전까지 비활성화되어 있습니다. Wi-Fi 카드 단말기·저장 카드·현금·기프트카드로 결제해 주세요.'
+                          : '※ Mobile Tap to Pay is currently disabled pending app review. Please use the Wi-Fi Card Reader, Card on File, Cash, or Gift Card.'}
+                      </p>
+                    )}
+                    {tapToPayEnabled && !nativeTapToPayAvailable && (
                       <p className="text-[10px] text-[#7a827d]">
                         {lang === 'ko'
                           ? '※ 단말기 없는 직접 Tap to Pay는 iPhone/Android 래퍼 앱에서 자동 활성화됩니다. 일반 브라우저/아이패드에서는 Wi-Fi 단말기 또는 저장 카드를 이용하세요.'

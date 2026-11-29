@@ -44,6 +44,13 @@ import type { BranchId } from '@/types/booking';
 
 export { POS_RETAIL_PRODUCTS, POS_TAX_POLICIES_BY_BRANCH };
 
+export function isTapToPayEnabled(): boolean {
+  const raw = (process.env.ENABLE_TAP_TO_PAY || process.env.NEXT_PUBLIC_TAP_TO_PAY_ENABLED || '')
+    .trim()
+    .toLowerCase();
+  return raw === 'true';
+}
+
 const LOCAL_POS_STORE_PATH = path.join(process.cwd(), 'data', 'pos_store.json');
 const DEFAULT_FRANCHISE_ID = 'kheadspa-corp';
 const VALID_TENDER_METHODS: ReadonlySet<string> = new Set([
@@ -324,7 +331,7 @@ export async function handleAdminListPosOrders(params: {
           stripeConfigured: hasRealStripeSecretKey(),
           demoCheckoutAllowed: isDemoCheckoutAllowed(),
           supportsServerDrivenReaders: true,
-          supportsTapToPayBackend: true,
+          supportsTapToPayBackend: isTapToPayEnabled(),
         },
       },
     };
@@ -705,6 +712,16 @@ export async function handleAdminCheckoutPosOrder(params: {
       if (!VALID_TENDER_METHODS.has(method)) {
         return { status: 400, body: { error: `지원하지 않는 결제 수단(${method})입니다.` } };
       }
+      if (method === 'card_tap_to_pay' && !isTapToPayEnabled()) {
+        return {
+          status: 403,
+          body: {
+            error:
+              '모바일 Tap to Pay 기능은 현재 비활성화되어 있습니다. Wi-Fi 카드 단말기·저장 카드·현금·기프트카드를 이용해 주세요.',
+            code: 'TAP_TO_PAY_DISABLED',
+          },
+        };
+      }
       const amountCents = Number(raw.amountCents);
       if (!Number.isInteger(amountCents) || amountCents < 1) {
         return {
@@ -998,6 +1015,17 @@ export async function handleAdminTerminalConnectionToken(params: {
       };
     }
 
+    if (!isTapToPayEnabled()) {
+      return {
+        status: 403,
+        body: {
+          error:
+            '모바일 Tap to Pay 기능은 현재 비활성화되어 있습니다. Wi-Fi 카드 단말기를 이용해 주세요.',
+          code: 'TAP_TO_PAY_DISABLED',
+        },
+      };
+    }
+
     const explicitLocation =
       typeof params.body.stripeTerminalLocationId === 'string'
         ? params.body.stripeTerminalLocationId.trim()
@@ -1155,6 +1183,17 @@ export async function handleAdminCreateTerminalPaymentIntent(params: {
       rawMode !== 'card_on_file'
     ) {
       return { status: 400, body: { error: `지원하지 않는 카드 결제 모드(${rawMode})입니다.` } };
+    }
+
+    if (rawMode === 'card_tap_to_pay' && !isTapToPayEnabled()) {
+      return {
+        status: 403,
+        body: {
+          error:
+            '모바일 Tap to Pay 기능은 현재 비활성화되어 있습니다. Wi-Fi 카드 단말기를 이용해 주세요.',
+          code: 'TAP_TO_PAY_DISABLED',
+        },
+      };
     }
 
     const amountCents = Number(params.body.amountCents ?? order.totalCents);

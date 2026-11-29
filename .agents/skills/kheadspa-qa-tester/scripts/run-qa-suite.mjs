@@ -3117,10 +3117,12 @@ async function runTests() {
     const prevPubEnv = process.env.NEXT_PUBLIC_APP_ENV;
     const prevPin = process.env.STAFF_PORTAL_PIN;
     const prevDemo = process.env.ALLOW_DEMO_CHECKOUT;
+    const prevTapToPay = process.env.ENABLE_TAP_TO_PAY;
     process.env.APP_ENV = 'staging';
     process.env.NEXT_PUBLIC_APP_ENV = 'staging';
     process.env.STAFF_PORTAL_PIN = '9090';
     process.env.ALLOW_DEMO_CHECKOUT = 'true';
+    process.env.ENABLE_TAP_TO_PAY = 'true';
     mod.resetLocalPosStoreForTests();
     mod.resetAdminPinRateLimitForTests();
     mod.resetPinRateLimitForTests();
@@ -3269,6 +3271,8 @@ async function runTests() {
       else process.env.STAFF_PORTAL_PIN = prevPin;
       if (prevDemo === undefined) delete process.env.ALLOW_DEMO_CHECKOUT;
       else process.env.ALLOW_DEMO_CHECKOUT = prevDemo;
+      if (prevTapToPay === undefined) delete process.env.ENABLE_TAP_TO_PAY;
+      else process.env.ENABLE_TAP_TO_PAY = prevTapToPay;
     }
   });
 
@@ -3278,7 +3282,9 @@ async function runTests() {
     const prevPubEnv = process.env.NEXT_PUBLIC_APP_ENV;
     const prevPin = process.env.STAFF_PORTAL_PIN;
     const prevDemo = process.env.ALLOW_DEMO_CHECKOUT;
+    const prevTapToPay = process.env.ENABLE_TAP_TO_PAY;
     process.env.STAFF_PORTAL_PIN = '9090';
+    process.env.ENABLE_TAP_TO_PAY = 'true';
     mod.resetLocalPosStoreForTests();
     mod.resetAdminPinRateLimitForTests();
     mod.resetPinRateLimitForTests();
@@ -3376,6 +3382,8 @@ async function runTests() {
       else process.env.STAFF_PORTAL_PIN = prevPin;
       if (prevDemo === undefined) delete process.env.ALLOW_DEMO_CHECKOUT;
       else process.env.ALLOW_DEMO_CHECKOUT = prevDemo;
+      if (prevTapToPay === undefined) delete process.env.ENABLE_TAP_TO_PAY;
+      else process.env.ENABLE_TAP_TO_PAY = prevTapToPay;
     }
   });
 
@@ -3386,11 +3394,13 @@ async function runTests() {
     const prevPin = process.env.STAFF_PORTAL_PIN;
     const prevDemo = process.env.ALLOW_DEMO_CHECKOUT;
     const prevMhLoc = process.env.STRIPE_TERMINAL_LOCATION_MANHATTAN;
+    const prevTapToPay = process.env.ENABLE_TAP_TO_PAY;
     process.env.APP_ENV = 'staging';
     process.env.NEXT_PUBLIC_APP_ENV = 'staging';
     process.env.STAFF_PORTAL_PIN = '9090';
     process.env.ALLOW_DEMO_CHECKOUT = 'true';
     process.env.STRIPE_TERMINAL_LOCATION_MANHATTAN = 'tml_qa_manhattan_01';
+    process.env.ENABLE_TAP_TO_PAY = 'true';
 
     mod.resetLocalPosStoreForTests();
     mod.resetAdminPinRateLimitForTests();
@@ -3520,6 +3530,160 @@ async function runTests() {
       else process.env.ALLOW_DEMO_CHECKOUT = prevDemo;
       if (prevMhLoc === undefined) delete process.env.STRIPE_TERMINAL_LOCATION_MANHATTAN;
       else process.env.STRIPE_TERMINAL_LOCATION_MANHATTAN = prevMhLoc;
+      if (prevTapToPay === undefined) delete process.env.ENABLE_TAP_TO_PAY;
+      else process.env.ENABLE_TAP_TO_PAY = prevTapToPay;
+    }
+  });
+
+  // QA-79: Mobile Tap to Pay Disabled by Default Behind ENABLE_TAP_TO_PAY While Wi-Fi Reader Remains Active
+  await test('QA-79', 'Mobile Tap to Pay is blocked (403 TAP_TO_PAY_DISABLED) by default while Wi-Fi card reader & cash POS remain active', async () => {
+    const prevEnv = process.env.APP_ENV;
+    const prevPubEnv = process.env.NEXT_PUBLIC_APP_ENV;
+    const prevPin = process.env.STAFF_PORTAL_PIN;
+    const prevDemo = process.env.ALLOW_DEMO_CHECKOUT;
+    const prevTap = process.env.ENABLE_TAP_TO_PAY;
+    const prevPubTap = process.env.NEXT_PUBLIC_TAP_TO_PAY_ENABLED;
+    delete process.env.ENABLE_TAP_TO_PAY;
+    delete process.env.NEXT_PUBLIC_TAP_TO_PAY_ENABLED;
+    process.env.APP_ENV = 'staging';
+    process.env.NEXT_PUBLIC_APP_ENV = 'staging';
+    process.env.STAFF_PORTAL_PIN = '9090';
+    process.env.ALLOW_DEMO_CHECKOUT = 'true';
+
+    mod.resetLocalPosStoreForTests();
+    mod.resetAdminPinRateLimitForTests();
+    mod.resetPinRateLimitForTests();
+
+    const makeHeaders = (map) => (name) => {
+      const lower = name.toLowerCase();
+      for (const [k, v] of Object.entries(map)) {
+        if (k.toLowerCase() === lower) return v;
+      }
+      return undefined;
+    };
+
+    try {
+      assert.strictEqual(mod.isTapToPayEnabled(), false);
+
+      const mgrHeaders = makeHeaders({
+        'x-staff-pin': '9090',
+        'x-admin-email': 'kheadspawellness@gmail.com',
+        'x-forwarded-for': '10.10.79.1',
+      });
+
+      // 1. Unauthenticated connection-token still returns 401
+      const unauthTok = await mod.handleAdminTerminalConnectionToken({
+        getHeader: makeHeaders({ 'x-forwarded-for': '10.10.79.2' }),
+        body: { locationId: 'manhattan' },
+      });
+      assert.strictEqual(unauthTok.status, 401);
+
+      // 2. List POS orders reports supportsTapToPayBackend: false
+      const listRes = await mod.handleAdminListPosOrders({
+        getHeader: mgrHeaders,
+        locationId: 'manhattan',
+      });
+      assert.strictEqual(listRes.status, 200);
+      assert.strictEqual(listRes.body.terminalCapabilities.supportsTapToPayBackend, false);
+      assert.strictEqual(listRes.body.terminalCapabilities.supportsServerDrivenReaders, true);
+
+      // 3. Authenticated connection-token is blocked with 403 TAP_TO_PAY_DISABLED
+      const blockedTok = await mod.handleAdminTerminalConnectionToken({
+        getHeader: mgrHeaders,
+        body: { locationId: 'manhattan', demoMode: true },
+      });
+      assert.strictEqual(blockedTok.status, 403);
+      assert.strictEqual(blockedTok.body.code, 'TAP_TO_PAY_DISABLED');
+
+      // 4. Create OPEN Manhattan order
+      const orderRes = await mod.handleAdminCreatePosOrder({
+        getHeader: mgrHeaders,
+        body: { locationId: 'manhattan', serviceIds: ['service-stillness-ritual'] },
+      });
+      assert.strictEqual(orderRes.status, 201);
+      const orderId = orderRes.body.order.id;
+      const totalCents = orderRes.body.order.totalCents;
+
+      // 5. card_tap_to_pay PaymentIntent is blocked with 403 TAP_TO_PAY_DISABLED
+      const blockedPi = await mod.handleAdminCreateTerminalPaymentIntent({
+        getHeader: mgrHeaders,
+        body: {
+          orderId,
+          amountCents: totalCents,
+          mode: 'card_tap_to_pay',
+          demoMode: true,
+        },
+      });
+      assert.strictEqual(blockedPi.status, 403);
+      assert.strictEqual(blockedPi.body.code, 'TAP_TO_PAY_DISABLED');
+
+      // 6. Wi-Fi Reader (card_terminal) PaymentIntent STILL succeeds (200)
+      const readerPi = await mod.handleAdminCreateTerminalPaymentIntent({
+        getHeader: mgrHeaders,
+        body: {
+          orderId,
+          amountCents: 10000,
+          mode: 'card_terminal',
+          readerId: 'tmr_sim_manhattan_s700',
+          demoMode: true,
+        },
+      });
+      assert.strictEqual(readerPi.status, 200);
+
+      // 7. Checkout with card_tap_to_pay tender is blocked with 403 TAP_TO_PAY_DISABLED
+      const blockedCheckout = await mod.handleAdminCheckoutPosOrder({
+        getHeader: mgrHeaders,
+        orderId,
+        body: {
+          tenders: [
+            {
+              method: 'card_tap_to_pay',
+              amountCents: totalCents,
+              stripePaymentIntentId: readerPi.body.paymentIntentId,
+            },
+          ],
+        },
+      });
+      assert.strictEqual(blockedCheckout.status, 403);
+      assert.strictEqual(blockedCheckout.body.code, 'TAP_TO_PAY_DISABLED');
+
+      // 8. Checkout with Wi-Fi Reader + Cash STILL settles to PAID (200)
+      const validCheckout = await mod.handleAdminCheckoutPosOrder({
+        getHeader: mgrHeaders,
+        orderId,
+        body: {
+          tenders: [
+            {
+              method: 'card_terminal',
+              amountCents: 10000,
+              stripePaymentIntentId: readerPi.body.paymentIntentId,
+              terminalReaderId: 'tmr_sim_manhattan_s700',
+            },
+            {
+              method: 'cash',
+              amountCents: totalCents - 10000,
+            },
+          ],
+        },
+      });
+      assert.strictEqual(validCheckout.status, 200);
+      assert.strictEqual(validCheckout.body.order.status, 'PAID');
+    } finally {
+      mod.resetLocalPosStoreForTests();
+      mod.resetAdminPinRateLimitForTests();
+      mod.resetPinRateLimitForTests();
+      if (prevEnv === undefined) delete process.env.APP_ENV;
+      else process.env.APP_ENV = prevEnv;
+      if (prevPubEnv === undefined) delete process.env.NEXT_PUBLIC_APP_ENV;
+      else process.env.NEXT_PUBLIC_APP_ENV = prevPubEnv;
+      if (prevPin === undefined) delete process.env.STAFF_PORTAL_PIN;
+      else process.env.STAFF_PORTAL_PIN = prevPin;
+      if (prevDemo === undefined) delete process.env.ALLOW_DEMO_CHECKOUT;
+      else process.env.ALLOW_DEMO_CHECKOUT = prevDemo;
+      if (prevTap === undefined) delete process.env.ENABLE_TAP_TO_PAY;
+      else process.env.ENABLE_TAP_TO_PAY = prevTap;
+      if (prevPubTap === undefined) delete process.env.NEXT_PUBLIC_TAP_TO_PAY_ENABLED;
+      else process.env.NEXT_PUBLIC_TAP_TO_PAY_ENABLED = prevPubTap;
     }
   });
 
@@ -5099,13 +5263,18 @@ function runStaticChecks(invariants) {
       }
 
       const posPanel = readText('src/components/admin/CalendarPosPanel.tsx');
-      if (!posPanel.includes('getNativeTerminalServerSnapshot') || !posPanel.includes('pos-native-bridge-badge')) {
-        throw new Error('CalendarPosPanel.tsx must wire getNativeTerminalServerSnapshot and pos-native-bridge-badge');
+      if (
+        !posPanel.includes('getNativeTerminalServerSnapshot') ||
+        !posPanel.includes('pos-native-bridge-badge') ||
+        !posPanel.includes('tapToPayEnabled') ||
+        !posPanel.includes('pos-tap-to-pay-disabled-note')
+      ) {
+        throw new Error('CalendarPosPanel.tsx must wire getNativeTerminalServerSnapshot, pos-native-bridge-badge, tapToPayEnabled, and pos-tap-to-pay-disabled-note');
       }
 
       const deployPrep = readText('scripts/prepare-firebase-deploy.mjs');
-      if (!deployPrep.includes('STRIPE_TERMINAL_LOCATION_MANHATTAN')) {
-        throw new Error('scripts/prepare-firebase-deploy.mjs must sync STRIPE_TERMINAL_LOCATION_* keys');
+      if (!deployPrep.includes('STRIPE_TERMINAL_LOCATION_MANHATTAN') || !deployPrep.includes('ENABLE_TAP_TO_PAY')) {
+        throw new Error('scripts/prepare-firebase-deploy.mjs must sync STRIPE_TERMINAL_LOCATION_* and ENABLE_TAP_TO_PAY keys');
       }
     }
   );
