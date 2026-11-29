@@ -77,7 +77,7 @@ export const VOICE_TOOL_DECLARATIONS: FunctionDeclaration[] = [
   {
     name: 'check_booking_availability',
     description:
-      'Check live open appointment time slots for a specific K-headspa studio and date (tomorrow ET or later).',
+      'Check live open appointment time slots for a specific K-headspa studio and date (Manhattan supports today >= 3h ahead ET; all studios support tomorrow ET onward).',
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -87,7 +87,8 @@ export const VOICE_TOOL_DECLARATIONS: FunctionDeclaration[] = [
         },
         date: {
           type: Type.STRING,
-          description: 'Required date in YYYY-MM-DD format (tomorrow NY time or later).',
+          description:
+            'Required date in YYYY-MM-DD format (today ET for Manhattan >= 3h slots, or tomorrow NY time onward for all studios).',
         },
         serviceId: {
           type: Type.STRING,
@@ -299,13 +300,70 @@ export async function executeVoiceTool(
 
   switch (name) {
     case 'get_studio_catalog': {
+      const requestedBranch =
+        typeof rawArgs.branchId === 'string' ? rawArgs.branchId.trim().toLowerCase() : undefined;
+      const catalog = queryStudioCatalog({
+        branchId: requestedBranch,
+        category: typeof rawArgs.category === 'string' ? rawArgs.category : undefined,
+        keyword: typeof rawArgs.keyword === 'string' ? rawArgs.keyword : undefined,
+      });
+
+      let branches = catalog.branches;
+      let liveScheduleSynced = false;
+      let dateOverridesByBranch: Record<string, unknown> | undefined;
+
+      try {
+        const qs =
+          requestedBranch === 'manhattan' ||
+          requestedBranch === 'fort-lee' ||
+          requestedBranch === 'norwood'
+            ? `?branchId=${encodeURIComponent(requestedBranch)}`
+            : '';
+        const schedRes = await fetchJsonWithTimeout(
+          `${ctx.config.kheadspaApiBaseUrl}/api/bookings/schedule${qs}`,
+          3000
+        );
+        if (schedRes.ok && schedRes.data && typeof schedRes.data.branches === 'object') {
+          const liveBranches = schedRes.data.branches as Record<string, Record<string, unknown>>;
+          branches = catalog.branches.map((b) => {
+            const live = liveBranches[b.id];
+            if (!live || typeof live !== 'object') return b;
+            return {
+              ...b,
+              hoursEn:
+                typeof live.hoursLabelEn === 'string' && live.hoursLabelEn.trim()
+                  ? live.hoursLabelEn.trim()
+                  : b.hoursEn,
+              hoursKo:
+                typeof live.hoursLabelKo === 'string' && live.hoursLabelKo.trim()
+                  ? live.hoursLabelKo.trim()
+                  : b.hoursKo,
+            };
+          });
+          liveScheduleSynced = true;
+          if (schedRes.data.scheduleMap && typeof schedRes.data.scheduleMap === 'object') {
+            const overrides: Record<string, unknown> = {};
+            const sMap = schedRes.data.scheduleMap as Record<string, Record<string, unknown>>;
+            for (const b of branches) {
+              if (sMap[b.id]?.dateOverrides) {
+                overrides[b.id] = sMap[b.id].dateOverrides;
+              }
+            }
+            if (Object.keys(overrides).length > 0) {
+              dateOverridesByBranch = overrides;
+            }
+          }
+        }
+      } catch {
+        // Silently keep static baseline catalog if live schedule endpoint times out
+      }
+
       return {
         ok: true,
-        ...queryStudioCatalog({
-          branchId: typeof rawArgs.branchId === 'string' ? rawArgs.branchId : undefined,
-          category: typeof rawArgs.category === 'string' ? rawArgs.category : undefined,
-          keyword: typeof rawArgs.keyword === 'string' ? rawArgs.keyword : undefined,
-        }),
+        ...catalog,
+        branches,
+        liveScheduleSynced,
+        ...(dateOverridesByBranch ? { dateOverridesByBranch } : {}),
       };
     }
 
@@ -353,6 +411,14 @@ export async function executeVoiceTool(
         date,
         isClosed: Boolean(res.data.closed || res.data.isClosed),
         closedReason: res.data.closedReason || res.data.hoursNotice || null,
+        sameDayBlocked: Boolean(res.data.sameDayBlocked),
+        sameDayMinLeadMin:
+          typeof res.data.sameDayMinLeadMin === 'number' ? res.data.sameDayMinLeadMin : null,
+        sameDayEarliestStartMin:
+          typeof res.data.sameDayEarliestStartMin === 'number'
+            ? res.data.sameDayEarliestStartMin
+            : null,
+        dateOverride: res.data.dateOverride ?? null,
         totalAvailableCount: availableSlots.length,
         sampleOpenTimes: formatSlotSample(availableSlots),
         promo: res.data.promo || null,

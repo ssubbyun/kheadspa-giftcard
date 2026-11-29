@@ -31,8 +31,10 @@ export const STUDIO_BRANCHES: Record<BranchId, StudioBranchInfo> = {
     nameEn: 'Manhattan Flagship',
     nameKo: '맨해튼 플래그십',
     address: 'Suite 16 & 25, 94 Gansevoort Street, New York, NY 10014',
-    hoursEn: 'Tue, Fri & Sat 10 AM - 6 PM (Closed Sun, Mon, Wed, Thu)',
-    hoursKo: '화·금·토 오전 10시 - 오후 6시 (일·월·수·목 휴무)',
+    hoursEn:
+      'Mon-Sat 10 AM - 6 PM, Sun 1 PM - 7 PM (Room 1 daily; Room 2 & for-Two treatments: Tue, Fri & Sat 10 AM - 6 PM)',
+    hoursKo:
+      '월–토 오전 10시–오후 6시, 일요일 오후 1시–오후 7시 (Room 1 매일 운영 / Room 2·2인 동시 시술은 화·금·토 오전 10시–오후 6시)',
     roomCount: 2,
     hasWetHeadSpa: true,
   },
@@ -122,8 +124,10 @@ export const STUDIO_SERVICES: StudioServiceInfo[] = [
     isAddon: false,
     pricesUsdByBranch: { manhattan: 330, norwood: 280 },
     addonIds: HEAD_SPA_ADDON_IDS,
-    summaryEn: '100-min intensive hair-loss & follicle care featuring Hair & Scalp Microneedling (MTS), Growth Factor serum, and LED Phototherapy.',
-    summaryKo: '100분 집중 탈모·모근 케어 (두피 마이크로니들링 MTS, 성장인자 세럼, LED 광선 테라피).',
+    summaryEn:
+      '100-min targeted scalp program for hair-thinning and root concerns, combining a scalp check, tailored scalp care for your hair and scalp type, ampoule application, and scalp stimulation.',
+    summaryKo:
+      '100분 집중 두피 프로그램 (두피 체크, 모발·두피 타입별 맞춤 케어, 앰플 도포, 두피 자극 케어).',
   },
   {
     id: 'service-aroma-scalp-back-detox',
@@ -347,8 +351,10 @@ export const STUDIO_SERVICES: StudioServiceInfo[] = [
 
 export const STUDIO_POLICIES = {
   booking: {
-    onlineBookingWindow: 'Online booking starts tomorrow (America/New_York). Same-day bookings require staff check via callback.',
-    cancellationAndNoShow: '24-hour advance cancellation required; late cancellations or no-shows may incur a 50% fee.',
+    onlineBookingWindow:
+      'Manhattan allows same-day online booking at least 3 hours ahead of current New York time (ET); urgent <3h Manhattan requests and all Fort Lee / Norwood same-day requests require a staff callback check (Fort Lee & Norwood online booking starts tomorrow ET).',
+    cancellationAndNoShow:
+      '24-hour advance cancellation required; late cancellations or no-shows may incur a 20% fee on the card on file.',
     blowoutAddons: 'Optional Blowout Add-On: Short/Medium hair +$60 (30 min), Long/Thick hair +$80 (30 min). Basic rough dry is included with Wet Head Spa.',
   },
   giftCard: {

@@ -8,7 +8,7 @@ import {
   ulaw8kToPcm16k,
   ulawByteToPcm16,
 } from './audio.js';
-import { STUDIO_BRANCHES, STUDIO_SERVICES, queryStudioCatalog } from './catalog.js';
+import { STUDIO_BRANCHES, STUDIO_POLICIES, STUDIO_SERVICES, queryStudioCatalog } from './catalog.js';
 import { loadConfig } from './config.js';
 import { GeminiVoiceSession } from './gemini-session.js';
 import { CallAbuseGuard } from './guard.js';
@@ -132,12 +132,20 @@ async function runTests(): Promise<void> {
     assert.equal(fortLeeWet.services.length, 0);
     const manhattanWet = queryStudioCatalog({ branchId: 'manhattan', category: 'Wet Head Spa' });
     assert.equal(manhattanWet.services.length, 6);
+
+    assert.ok(STUDIO_BRANCHES.manhattan.hoursEn.includes('Sun 1 PM - 7 PM'));
+    assert.ok(STUDIO_POLICIES.booking.cancellationAndNoShow.includes('20%'));
+    assert.ok(!STUDIO_POLICIES.booking.cancellationAndNoShow.includes('50%'));
+    assert.ok(STUDIO_POLICIES.booking.onlineBookingWindow.includes('3 hours'));
+    const rootRevival = STUDIO_SERVICES.find((s) => s.id === 'service-root-revival');
+    assert.ok(rootRevival);
+    assert.ok(!/MTS|LED Phototherapy/i.test(rootRevival.summaryEn));
   });
 
   const config = loadConfig();
 
   // 4. Live K-HeadSpa API Tools
-  await test('T4: Live K-HeadSpa API tools (promotions & tomorrow availability)', async () => {
+  await test('T4: Live K-HeadSpa API tools (catalog live schedule, promotions & tomorrow availability)', async () => {
     const ctx: VoiceToolContext = {
       config,
       callerNumber: '+15515550100',
@@ -146,6 +154,17 @@ async function runTests(): Promise<void> {
       toolCallCount: 0,
       dryRun: true,
     };
+
+    const liveCatalog = await executeVoiceTool(
+      'get_studio_catalog',
+      { branchId: 'manhattan' },
+      ctx
+    );
+    assert.equal(liveCatalog.ok, true);
+    assert.equal(liveCatalog.liveScheduleSynced, true);
+    const mhBranches = liveCatalog.branches as Array<{ id: string; hoursEn: string }>;
+    assert.equal(mhBranches[0]?.id, 'manhattan');
+    assert.ok(mhBranches[0]?.hoursEn.includes('1 PM–7 PM') || mhBranches[0]?.hoursEn.includes('1 PM - 7 PM'));
 
     const promo = await executeVoiceTool('get_active_promotions', {}, ctx);
     assert.equal(promo.ok, true);
@@ -169,6 +188,8 @@ async function runTests(): Promise<void> {
     );
     assert.equal(avail.ok, true);
     assert.equal(avail.branchId, 'fort-lee');
+    assert.ok('sameDayBlocked' in avail);
+    assert.ok('sameDayMinLeadMin' in avail);
     assert.ok(typeof avail.totalAvailableCount === 'number');
   });
 
