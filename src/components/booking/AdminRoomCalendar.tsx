@@ -25,6 +25,7 @@ import {
   ROOMS,
   SLOT_INTERVAL_MIN,
   buildWeeklyHoursLabels,
+  computeUnionWeeklyHoursFromRooms,
   formatCentsUsd,
   formatMinutesLabel,
   getBranchDateOverride,
@@ -33,8 +34,10 @@ import {
   getBranchRooms,
   getBranchRoomsForDate,
   getEffectiveBranchConfig,
+  getEffectiveRoomWeeklyHoursMap,
   getNyTodayDateKey,
   getRequiredRoomsForServices,
+  getRoomHoursForDate,
   getServicesForBranch,
   isBranchClosedOnDate,
   isRoomClosedOnDate,
@@ -47,6 +50,7 @@ import {
   BusinessHoursWindow,
   DynamicScheduleMap,
   RoomBlockRecord,
+  RoomConfig,
   ScheduleConflictItem,
   ScheduleOverrideMode,
 } from '@/types/booking';
@@ -63,15 +67,22 @@ const WEEKDAY_ROWS: { dow: number; ko: string; en: string }[] = [
   { dow: 6, ko: '토요일', en: 'Saturday' },
 ];
 
-function cloneWeeklyHoursRecord(
-  src: Record<number, BusinessHoursWindow | null>
-): Record<number, BusinessHoursWindow | null> {
-  const out: Record<number, BusinessHoursWindow | null> = {};
-  for (let dow = 0; dow <= 6; dow += 1) {
-    const win = src[dow];
-    out[dow] = win ? { openMin: win.openMin, closeMin: win.closeMin } : null;
-  }
-  return out;
+function areRoomSchedulesEqual(
+  rooms: RoomConfig[],
+  map: Record<string, Record<number, BusinessHoursWindow | null>>
+): boolean {
+  if (rooms.length <= 1) return true;
+  const first = map[rooms[0].id] || {};
+  return rooms.slice(1).every((rm) => {
+    const cur = map[rm.id] || {};
+    for (let dow = 0; dow <= 6; dow += 1) {
+      const a = first[dow] ?? null;
+      const b = cur[dow] ?? null;
+      if (Boolean(a) !== Boolean(b)) return false;
+      if (a && b && (a.openMin !== b.openMin || a.closeMin !== b.closeMin)) return false;
+    }
+    return true;
+  });
 }
 
 function subscribeNoop() {
@@ -153,11 +164,16 @@ export default function AdminRoomCalendar({
   const [ovLabelKo, setOvLabelKo] = useState('');
   const [ovLabelEn, setOvLabelEn] = useState('');
 
-  // Weekly hours form state
+  // Weekly hours form state (per-room weeklyHours)
   const [wkBranch, setWkBranch] = useState<BranchId>('manhattan');
-  const [wkHours, setWkHours] = useState<Record<number, BusinessHoursWindow | null>>(() =>
-    cloneWeeklyHoursRecord(BRANCHES.manhattan.weeklyHours)
-  );
+  const [wkRoomHours, setWkRoomHours] = useState<
+    Record<string, Record<number, BusinessHoursWindow | null>>
+  >(() => getEffectiveRoomWeeklyHoursMap('manhattan'));
+  const [wkRoomScope, setWkRoomScope] = useState<'all' | string>(() => {
+    const initialMap = getEffectiveRoomWeeklyHoursMap('manhattan');
+    const rooms = getBranchRooms('manhattan');
+    return rooms.length > 1 && !areRoomSchedulesEqual(rooms, initialMap) ? rooms[0].id : 'all';
+  });
   const [wkLabelEn, setWkLabelEn] = useState('');
   const [wkLabelKo, setWkLabelKo] = useState('');
 
@@ -362,6 +378,22 @@ export default function AdminRoomCalendar({
     if (Array.isArray(s.weeklySchedules)) setWeeklySchedulesList(s.weeklySchedules);
   };
 
+  const initWeeklyEditor = (
+    bId: BranchId,
+    nextScheduleMap: DynamicScheduleMap,
+    wsList: BranchWeeklyScheduleRecord[]
+  ) => {
+    const nextRoomMap = getEffectiveRoomWeeklyHoursMap(bId, nextScheduleMap);
+    const bRooms = getBranchRooms(bId);
+    const differs = bRooms.length > 1 && !areRoomSchedulesEqual(bRooms, nextRoomMap);
+    setWkBranch(bId);
+    setWkRoomHours(nextRoomMap);
+    setWkRoomScope(differs ? bRooms[0].id : 'all');
+    const existingWs = wsList.find((w) => w.branchId === bId);
+    setWkLabelEn(existingWs?.hoursLabelEn || '');
+    setWkLabelKo(existingWs?.hoursLabelKo || '');
+  };
+
   const openScheduleDrawer = (defaultDate?: string, defaultBranch?: 'all' | BranchId) => {
     setScheduleSuccessMsg('');
     setScheduleErrorMsg('');
@@ -400,22 +432,13 @@ export default function AdminRoomCalendar({
         setOvLabelKo('');
         setOvLabelEn('');
       }
-      const eff = getEffectiveBranchConfig(targetBranch, scheduleMap);
-      setWkBranch(targetBranch);
-      setWkHours(cloneWeeklyHoursRecord(eff.weeklyHours));
-      setWkLabelEn('');
-      setWkLabelKo('');
+      initWeeklyEditor(targetBranch, scheduleMap, weeklySchedulesList);
     }
     setScheduleOpen(true);
   };
 
   const handleSelectWeeklyBranch = (bId: BranchId) => {
-    setWkBranch(bId);
-    const eff = getEffectiveBranchConfig(bId, scheduleMap);
-    setWkHours(cloneWeeklyHoursRecord(eff.weeklyHours));
-    const existingWs = weeklySchedulesList.find((w) => w.branchId === bId);
-    setWkLabelEn(existingWs?.hoursLabelEn || '');
-    setWkLabelKo(existingWs?.hoursLabelKo || '');
+    initWeeklyEditor(bId, scheduleMap, weeklySchedulesList);
     setScheduleErrorMsg('');
     setScheduleSuccessMsg('');
     setScheduleConflicts([]);
@@ -485,6 +508,7 @@ export default function AdminRoomCalendar({
     setScheduleSuccessMsg('');
     setScheduleErrorMsg('');
     setScheduleConflicts([]);
+    const unionWeekly = computeUnionWeeklyHoursFromRooms(wkBranch, wkRoomHours);
     try {
       const res = await fetch('/api/bookings/admin', {
         method: 'POST',
@@ -496,7 +520,8 @@ export default function AdminRoomCalendar({
         body: JSON.stringify({
           type: 'weekly_schedule',
           branchId: wkBranch,
-          weeklyHours: wkHours,
+          weeklyHours: unionWeekly,
+          roomWeeklyHours: wkRoomHours,
           hoursLabelEn: wkLabelEn.trim() || undefined,
           hoursLabelKo: wkLabelKo.trim() || undefined,
           updatedBy: managerEmail || 'Staff',
@@ -555,9 +580,11 @@ export default function AdminRoomCalendar({
         return;
       }
       applyScheduleResponse(data.schedule);
-      setWkHours(cloneWeeklyHoursRecord(BRANCHES[wkBranch].weeklyHours));
-      setWkLabelEn('');
-      setWkLabelKo('');
+      const nextMap = (data.schedule?.scheduleMap || {}) as DynamicScheduleMap;
+      const nextList = Array.isArray(data.schedule?.weeklySchedules)
+        ? (data.schedule.weeklySchedules as BranchWeeklyScheduleRecord[])
+        : [];
+      initWeeklyEditor(wkBranch, nextMap, nextList);
       setScheduleSuccessMsg(
         lang === 'ko'
           ? `${BRANCHES[wkBranch].nameKo} 정규 영업시간이 기본값으로 복원되었습니다.`
@@ -581,12 +608,21 @@ export default function AdminRoomCalendar({
     const targetServiceId = serviceOverride || manualServiceId;
     const targetDate = dateOverride || activeDate;
     const svc = getServicesForBranch(targetBranch).find((s) => s.id === targetServiceId);
+    const treatmentDur = svc ? svc.durationMin : 60;
     const dur = svc ? svc.durationMin + svc.bufferMin : 75;
     const endMin = startMin + dur;
     const branchRooms = getBranchRoomsForDate(targetBranch, targetDate, scheduleMap);
     const requiredRooms = getRequiredRoomsForServices(targetBranch, [targetServiceId]);
     let availableRoomsCount = 0;
     for (const room of branchRooms) {
+      const roomHours = getRoomHoursForDate(targetBranch, room.id, targetDate, scheduleMap);
+      if (
+        !roomHours ||
+        startMin < roomHours.openMin ||
+        startMin + treatmentDur > roomHours.closeMin
+      ) {
+        continue;
+      }
       const hasBooking = bookings.some(
         (b) =>
           b.roomId === room.id &&
@@ -771,7 +807,28 @@ export default function AdminRoomCalendar({
 
       {/* Schedule & Holiday Override Drawer */}
       {scheduleOpen && (() => {
-        const weeklyPreview = buildWeeklyHoursLabels(wkHours);
+        const unionWeeklyPreviewHours = computeUnionWeeklyHoursFromRooms(wkBranch, wkRoomHours);
+        const weeklyPreview = buildWeeklyHoursLabels(
+          unionWeeklyPreviewHours,
+          wkRoomHours,
+          wkBranch
+        );
+        const wkBranchRooms = getBranchRooms(wkBranch);
+        const targetRoomIdsForEdit =
+          wkRoomScope === 'all' ? wkBranchRooms.map((r) => r.id) : [wkRoomScope];
+        const primaryEditedRoomId = targetRoomIdsForEdit[0] || wkBranchRooms[0]?.id;
+        const updateWeeklyDayForScope = (dow: number, nextWin: BusinessHoursWindow | null) => {
+          setWkRoomHours((prev) => {
+            const next = { ...prev };
+            for (const rId of targetRoomIdsForEdit) {
+              next[rId] = {
+                ...(next[rId] || {}),
+                [dow]: nextWin ? { openMin: nextWin.openMin, closeMin: nextWin.closeMin } : null,
+              };
+            }
+            return next;
+          });
+        };
         const staticHolidayItems = STUDIO_IDS.flatMap((bId) => {
           const ovMap = BRANCHES[bId].dateOverrides || {};
           return Object.entries(ovMap)
@@ -1288,74 +1345,189 @@ export default function AdminRoomCalendar({
                   })}
                 </div>
 
+                {wkBranchRooms.length > 1 && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl bg-[#fef1e9]/60 border border-[#ece0d8]">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-[11px] font-bold text-[#775a19] mr-1">
+                        {lang === 'ko' ? '설정 대상 룸:' : 'Edit Room:'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setWkRoomScope('all')}
+                        className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer ${
+                          wkRoomScope === 'all'
+                            ? 'bg-[#061910] text-white border-[#061910]'
+                            : 'bg-white text-[#424844] border-[#d6c9bf]'
+                        }`}
+                      >
+                        {lang === 'ko' ? '전체 룸 공통' : 'All Rooms'}
+                      </button>
+                      {wkBranchRooms.map((rm) => (
+                        <button
+                          key={rm.id}
+                          type="button"
+                          onClick={() => setWkRoomScope(rm.id)}
+                          data-testid={`weekly-room-tab-${rm.id}`}
+                          className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer ${
+                            wkRoomScope === rm.id
+                              ? 'bg-[#775a19] text-white border-[#775a19]'
+                              : 'bg-white text-[#424844] border-[#d6c9bf]'
+                          }`}
+                        >
+                          {rm.name}
+                        </button>
+                      ))}
+                    </div>
+                    {wkRoomScope !== 'all' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const src = wkRoomHours[wkRoomScope] || {};
+                          setWkRoomHours((prev) => {
+                            const next = { ...prev };
+                            for (const rm of wkBranchRooms) {
+                              const cloned: Record<number, BusinessHoursWindow | null> = {};
+                              for (let d = 0; d <= 6; d += 1) {
+                                const w = src[d];
+                                cloned[d] = w ? { openMin: w.openMin, closeMin: w.closeMin } : null;
+                              }
+                              next[rm.id] = cloned;
+                            }
+                            return next;
+                          });
+                        }}
+                        className="px-2.5 py-1 rounded-lg border border-[#d6c9bf] bg-white text-[10px] font-semibold text-[#5c6560] hover:bg-stone-50 cursor-pointer"
+                      >
+                        {lang === 'ko' ? '이 룸 설정을 전체 룸에 복사' : 'Copy to All Rooms'}
+                      </button>
+                    )}
+                  </div>
+                )}
+
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
                   {WEEKDAY_ROWS.map((row) => {
-                    const win = wkHours[row.dow] ?? null;
+                    const win = (primaryEditedRoomId && wkRoomHours[primaryEditedRoomId]?.[row.dow]) ?? null;
                     const isOpen = Boolean(win);
+                    const openRoomCount = wkBranchRooms.filter((r) =>
+                      Boolean(wkRoomHours[r.id]?.[row.dow])
+                    ).length;
+                    const roomsDifferOnDay =
+                      wkBranchRooms.length > 1 &&
+                      wkBranchRooms.some((r) => {
+                        const a = wkRoomHours[wkBranchRooms[0].id]?.[row.dow] ?? null;
+                        const b = wkRoomHours[r.id]?.[row.dow] ?? null;
+                        return (
+                          Boolean(a) !== Boolean(b) ||
+                          (a && b && (a.openMin !== b.openMin || a.closeMin !== b.closeMin))
+                        );
+                      });
                     return (
                       <div
                         key={row.dow}
-                        className="p-2.5 rounded-xl border border-[#ece0d8] bg-[#fffaf6] flex flex-wrap items-center justify-between gap-2 text-xs"
+                        className="p-2.5 rounded-xl border border-[#ece0d8] bg-[#fffaf6] space-y-1.5 text-xs"
                       >
-                        <label className="inline-flex items-center gap-2 font-semibold text-[#061910] min-w-[92px] cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={isOpen}
-                            onChange={(e) => {
-                              const nextChecked = e.target.checked;
-                              setWkHours((prev) => ({
-                                ...prev,
-                                [row.dow]: nextChecked
-                                  ? { openMin: 10 * 60, closeMin: 18 * 60 }
-                                  : null,
-                              }));
-                            }}
-                          />
-                          <span>{lang === 'ko' ? row.ko : row.en}</span>
-                        </label>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <label className="inline-flex items-center gap-2 font-semibold text-[#061910] min-w-[92px] cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={isOpen}
+                              onChange={(e) => {
+                                const nextChecked = e.target.checked;
+                                updateWeeklyDayForScope(
+                                  row.dow,
+                                  nextChecked
+                                    ? { openMin: 10 * 60, closeMin: 18 * 60 }
+                                    : null
+                                );
+                              }}
+                            />
+                            <span>{lang === 'ko' ? row.ko : row.en}</span>
+                          </label>
 
-                        {isOpen && win ? (
-                          <div className="flex items-center gap-1.5">
-                            <select
-                              value={win.openMin}
-                              onChange={(e) => {
-                                const openMin = Number(e.target.value);
-                                setWkHours((prev) => ({
-                                  ...prev,
-                                  [row.dow]: { openMin, closeMin: win.closeMin },
-                                }));
-                              }}
-                              className="px-2 py-1 rounded-lg border border-[#d6c9bf] bg-white text-[11px]"
+                          {isOpen && win ? (
+                            <div className="flex items-center gap-1.5">
+                              <select
+                                value={win.openMin}
+                                onChange={(e) => {
+                                  const openMin = Number(e.target.value);
+                                  updateWeeklyDayForScope(row.dow, {
+                                    openMin,
+                                    closeMin: win.closeMin,
+                                  });
+                                }}
+                                className="px-2 py-1 rounded-lg border border-[#d6c9bf] bg-white text-[11px]"
+                              >
+                                {SCHEDULE_TIME_OPTIONS.slice(0, -4).map((m) => (
+                                  <option key={m} value={m}>
+                                    {formatMinutesLabel(m)}
+                                  </option>
+                                ))}
+                              </select>
+                              <span className="text-[#737874]">–</span>
+                              <select
+                                value={win.closeMin}
+                                onChange={(e) => {
+                                  const closeMin = Number(e.target.value);
+                                  updateWeeklyDayForScope(row.dow, {
+                                    openMin: win.openMin,
+                                    closeMin,
+                                  });
+                                }}
+                                className="px-2 py-1 rounded-lg border border-[#d6c9bf] bg-white text-[11px]"
+                              >
+                                {SCHEDULE_TIME_OPTIONS.slice(4).map((m) => (
+                                  <option key={m} value={m}>
+                                    {formatMinutesLabel(m)}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                          ) : (
+                            <span className="text-[11px] font-semibold text-stone-500">
+                              {lang === 'ko' ? '정기 휴무' : 'Closed'}
+                            </span>
+                          )}
+                        </div>
+                        {wkBranchRooms.length > 1 && (
+                          <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] text-[#737874] pl-5">
+                            <span>
+                              {wkBranchRooms
+                                .map((r) => {
+                                  const rw = wkRoomHours[r.id]?.[row.dow];
+                                  const shortName = r.name.replace(/^.*(Room \d+).*$/, '$1');
+                                  return rw
+                                    ? `${shortName}: ${formatMinutesLabel(rw.openMin)}–${formatMinutesLabel(rw.closeMin)}`
+                                    : `${shortName}: ${lang === 'ko' ? '휴무' : 'Closed'}`;
+                                })
+                                .join(' · ')}
+                            </span>
+                            <span
+                              className={`px-1.5 py-0.5 rounded font-semibold ${
+                                openRoomCount >= 2
+                                  ? 'bg-emerald-100 text-emerald-900'
+                                  : openRoomCount === 1
+                                    ? 'bg-amber-100 text-amber-900'
+                                    : 'bg-stone-200 text-stone-700'
+                              }`}
                             >
-                              {SCHEDULE_TIME_OPTIONS.slice(0, -4).map((m) => (
-                                <option key={m} value={m}>
-                                  {formatMinutesLabel(m)}
-                                </option>
-                              ))}
-                            </select>
-                            <span className="text-[#737874]">–</span>
-                            <select
-                              value={win.closeMin}
-                              onChange={(e) => {
-                                const closeMin = Number(e.target.value);
-                                setWkHours((prev) => ({
-                                  ...prev,
-                                  [row.dow]: { openMin: win.openMin, closeMin },
-                                }));
-                              }}
-                              className="px-2 py-1 rounded-lg border border-[#d6c9bf] bg-white text-[11px]"
-                            >
-                              {SCHEDULE_TIME_OPTIONS.slice(4).map((m) => (
-                                <option key={m} value={m}>
-                                  {formatMinutesLabel(m)}
-                                </option>
-                              ))}
-                            </select>
+                              {openRoomCount >= 2
+                                ? lang === 'ko'
+                                  ? '2룸 (2인 가능)'
+                                  : '2 Rooms (Duo OK)'
+                                : openRoomCount === 1
+                                  ? lang === 'ko'
+                                    ? '1룸 (1인 전용)'
+                                    : '1 Room (Single Only)'
+                                  : lang === 'ko'
+                                    ? '전체 휴무'
+                                    : 'Closed'}
+                              {wkRoomScope === 'all' && roomsDifferOnDay
+                                ? lang === 'ko'
+                                  ? ' · 상이'
+                                  : ' · Varies'
+                                : ''}
+                            </span>
                           </div>
-                        ) : (
-                          <span className="text-[11px] font-semibold text-stone-500">
-                            {lang === 'ko' ? '정기 휴무' : 'Closed'}
-                          </span>
                         )}
                       </div>
                     );
@@ -1565,9 +1737,13 @@ export default function AdminRoomCalendar({
             (b) => b.roomId === room.id && (showCanceled || b.status !== 'CANCELED')
           );
           const roomBlocks = blocks.filter((blk) => blk.roomId === room.id);
-          const roomHours =
+          const branchHours =
             activeDate !== '2026-01-01'
               ? getBranchHoursForDate(room.branchId, activeDate, scheduleMap)
+              : null;
+          const roomHours =
+            activeDate !== '2026-01-01'
+              ? getRoomHoursForDate(room.branchId, room.id, activeDate, scheduleMap)
               : null;
           const roomDateOverride =
             activeDate !== '2026-01-01'
@@ -1642,7 +1818,7 @@ export default function AdminRoomCalendar({
                 isRoomClosed ? (
                   <div className="py-6 text-center space-y-1">
                     <p className="text-[11px] font-semibold text-stone-500">
-                      {roomHours
+                      {branchHours
                         ? lang === 'ko'
                           ? '당일 미운영 룸'
                           : 'Room Closed Today'
@@ -1752,7 +1928,7 @@ export default function AdminRoomCalendar({
           onChange={(e) => setBlockStartHour(Number(e.target.value))}
           className="px-2.5 py-2 rounded-lg border border-[#d6c9bf] text-xs"
         >
-          {[9, 10, 11, 12, 13, 14, 15, 16, 17].map((h) => (
+          {[9, 10, 11, 12, 13, 14, 15, 16, 17, 18].map((h) => (
             <option key={h} value={h}>
               {formatMinutesLabel(h * 60)}
             </option>

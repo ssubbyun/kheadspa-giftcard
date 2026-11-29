@@ -1236,7 +1236,7 @@ async function runTests() {
     }
   });
 
-  await test('QA-55', 'AI scalp diagnostic copy removed across catalog & Manhattan 2 rooms open ONLY Tue/Fri/Sat (10-18), closed Sun/Mon/Wed/Thu', async () => {
+  await test('QA-55', 'AI scalp diagnostic copy removed & Manhattan per-room schedule: R1 daily (Mon-Sat 10-18, Sun 13-19) & R2 Tue/Fri/Sat 10-18 only', async () => {
     const prevEnv = process.env.APP_ENV;
     const prevPubEnv = process.env.NEXT_PUBLIC_APP_ENV;
     const prevFlag = process.env.NEXT_PUBLIC_INTERNAL_BOOKING_ENABLED;
@@ -1261,68 +1261,147 @@ async function runTests() {
         }
       }
 
-      // 2. Manhattan weeklyHours: Tue(2), Fri(5), Sat(6) 10:00-18:00; Sun(0)/Mon(1)/Wed(3)/Thu(4) null
+      // 2. Manhattan per-room weeklyHours: Room 1 daily (Sun 13-19, Mon-Sat 10-18); Room 2 Tue/Fri/Sat 10-18 only
       const mh = mod.BRANCHES.manhattan;
-      assert.strictEqual(mh.weeklyHours[0], null);
-      assert.strictEqual(mh.weeklyHours[1], null);
-      assert.deepStrictEqual(mh.weeklyHours[2], { openMin: 600, closeMin: 1080 });
-      assert.strictEqual(mh.weeklyHours[3], null);
-      assert.strictEqual(mh.weeklyHours[4], null);
-      assert.deepStrictEqual(mh.weeklyHours[5], { openMin: 600, closeMin: 1080 });
-      assert.deepStrictEqual(mh.weeklyHours[6], { openMin: 600, closeMin: 1080 });
+      assert.deepStrictEqual(mh.weeklyHours[0], { openMin: 780, closeMin: 1140 });
+      for (const dow of [1, 2, 3, 4, 5, 6]) {
+        assert.deepStrictEqual(mh.weeklyHours[dow], { openMin: 600, closeMin: 1080 });
+      }
+      assert.deepStrictEqual(mh.roomWeeklyHours['manhattan-r1'][0], { openMin: 780, closeMin: 1140 });
+      for (const dow of [1, 2, 3, 4, 5, 6]) {
+        assert.deepStrictEqual(mh.roomWeeklyHours['manhattan-r1'][dow], { openMin: 600, closeMin: 1080 });
+      }
+      for (const closedR2Dow of [0, 1, 3, 4]) {
+        assert.strictEqual(mh.roomWeeklyHours['manhattan-r2'][closedR2Dow], null);
+      }
+      for (const openR2Dow of [2, 5, 6]) {
+        assert.deepStrictEqual(mh.roomWeeklyHours['manhattan-r2'][openR2Dow], { openMin: 600, closeMin: 1080 });
+      }
       assert.strictEqual(mod.BRANCHES['fort-lee'].weeklyHours[6].closeMin, 1080);
       assert.strictEqual(mod.BRANCHES.norwood.weeklyHours[6].closeMin, 1080);
 
-      // 3. Closed days (Sun 2026-12-06, Mon 2026-12-07, Wed 2026-12-09, Thu 2026-12-10) return closed=true & block all APIs
-      const closedDates = ['2026-12-06', '2026-12-07', '2026-12-09', '2026-12-10'];
-      for (const dk of closedDates) {
-        assert.strictEqual(mod.isBranchClosedOnDate('manhattan', dk), true, dk + ' must be closed');
+      // 3. Sunday (2026-12-06): Room 1 ONLY 1:00 PM - 7:00 PM (for Two blocked)
+      const sunKey = '2026-12-06';
+      assert.strictEqual(mod.isBranchClosedOnDate('manhattan', sunKey), false);
+      assert.deepStrictEqual(mod.getBranchHoursForDate('manhattan', sunKey), { openMin: 780, closeMin: 1140 });
+      assert.deepStrictEqual(
+        mod.getBranchRoomsForDate('manhattan', sunKey).map((r) => r.id),
+        ['manhattan-r1']
+      );
+      const sunAvail = await mod.getAvailabilityForDate({
+        branchId: 'manhattan',
+        dateKey: sunKey,
+        durationMin: 60,
+      });
+      assert.strictEqual(sunAvail.closed, false);
+      assert.strictEqual(sunAvail.activeRoomsCount, 1);
+      assert.strictEqual(sunAvail.slots[0].startMin, 780); // 1:00 PM
+      assert.strictEqual(sunAvail.slots[0].availableRoomsCount, 1);
+      assert.strictEqual(sunAvail.slots[sunAvail.slots.length - 1].startMin, 1080); // 6:00 PM (ends 7:00 PM)
+
+      const sunForTwoAvail = await mod.getAvailabilityForDate({
+        branchId: 'manhattan',
+        dateKey: sunKey,
+        durationMin: 90,
+        serviceIds: ['service-head-spa-for-two'],
+      });
+      assert.strictEqual(sunForTwoAvail.activeRoomsCount, 1);
+      assert.ok(sunForTwoAvail.slots.every((s) => !s.available), 'for Two must be unavailable on Sunday');
+
+      await assert.rejects(
+        () =>
+          mod.createConfirmedBooking({
+            branchId: 'manhattan',
+            dateKey: sunKey,
+            startMin: 1110, // 6:30 PM + 50 min -> 7:20 PM > 7:00 PM
+            serviceIds: ['service-the-reset'],
+            customerName: 'Sun Late Guest',
+            customerEmail: 'sunlate@example.com',
+            customerPhone: '5513054779',
+            emailVerified: true,
+            intake: {
+              formVersion: 'v2-10q',
+              answers: {},
+              consentElectronic: true,
+              signatureDataUrl: 'data:image/png;base64,SUN_LATE',
+              signedAtIso: '2026-11-29T00:00:00.000Z',
+            },
+            paymentMethod: 'card_on_file',
+            paymentStatus: 'card_on_file',
+            totalChargedCents: 0,
+            idempotencyKey: 'qa55_sun_late_' + Date.now(),
+            policyAcceptedAtIso: '2026-11-29T00:00:00.000Z',
+          }),
+        /영업시간|outside|hours/i
+      );
+
+      const sunValidBooking = await mod.createConfirmedBooking({
+        branchId: 'manhattan',
+        dateKey: sunKey,
+        startMin: 1080, // 6:00 PM + 50 min -> 6:50 PM <= 7:00 PM
+        serviceIds: ['service-the-reset'],
+        customerName: 'Sun Valid Guest',
+        customerEmail: 'sunvalid@example.com',
+        customerPhone: '5513054779',
+        emailVerified: true,
+        intake: {
+          formVersion: 'v2-10q',
+          answers: {},
+          consentElectronic: true,
+          signatureDataUrl: 'data:image/png;base64,SUN_VALID',
+          signedAtIso: '2026-11-29T00:00:00.000Z',
+        },
+        paymentMethod: 'card_on_file',
+        paymentStatus: 'card_on_file',
+        totalChargedCents: 0,
+        idempotencyKey: 'qa55_sun_valid_' + Date.now(),
+        policyAcceptedAtIso: '2026-11-29T00:00:00.000Z',
+      });
+      assert.strictEqual(sunValidBooking.booking.roomId, 'manhattan-r1');
+
+      // 4. Single-room weekdays (Mon 2026-12-07, Wed 2026-12-09, Thu 2026-12-10): Room 1 open 10-18, for Two blocked
+      const oneRoomWeekdays = ['2026-12-07', '2026-12-09', '2026-12-10'];
+      for (const dk of oneRoomWeekdays) {
+        assert.strictEqual(mod.isBranchClosedOnDate('manhattan', dk), false, dk + ' must be open for Room 1');
+        assert.deepStrictEqual(
+          mod.getBranchRoomsForDate('manhattan', dk).map((r) => r.id),
+          ['manhattan-r1']
+        );
         const avail = await mod.getAvailabilityForDate({
           branchId: 'manhattan',
           dateKey: dk,
-          durationMin: 70,
+          durationMin: 60,
         });
-        assert.strictEqual(avail.closed, true, dk + ' availability must be closed');
-        assert.strictEqual(avail.slots.length, 0, dk + ' must have 0 slots');
+        assert.strictEqual(avail.closed, false);
+        assert.strictEqual(avail.activeRoomsCount, 1);
+        assert.strictEqual(avail.slots[0].startMin, 600);
+        assert.strictEqual(avail.slots[avail.slots.length - 1].startMin, 1020);
+        assert.ok(avail.slots.some((s) => s.available && s.availableRoomsCount === 1));
 
-        const piClosed = await mod.handleCreateBookingPaymentIntent({
+        const duoPiBlocked = await mod.handleCreateBookingPaymentIntent({
           branchId: 'manhattan',
           dateKey: dk,
-          serviceIds: ['service-the-unwind'],
-          customerEmail: 'closed@example.com',
+          serviceIds: ['service-head-spa-for-two'],
+          customerEmail: 'duo-1room@example.com',
           demoMode: true,
         });
-        assert.strictEqual(piClosed.status, 400);
-        assert.strictEqual(piClosed.body.code, 'BRANCH_CLOSED_DAY');
+        assert.strictEqual(duoPiBlocked.status, 400);
+        assert.strictEqual(duoPiBlocked.body.code, 'SLOT_UNAVAILABLE');
 
-        const confirmClosed = await mod.handleConfirmBooking({
+        const duoConfirmBlocked = await mod.handleConfirmBooking({
           branchId: 'manhattan',
           dateKey: dk,
           startMin: 660,
-          serviceIds: ['service-the-unwind'],
-          customerName: 'Closed Day Guest',
-          customerEmail: 'closed@example.com',
+          serviceIds: ['service-head-spa-for-two'],
+          customerName: 'Duo Blocked Guest',
+          customerEmail: 'duo-1room@example.com',
           customerPhone: '5513054770',
         });
-        assert.strictEqual(confirmClosed.status, 400);
-        assert.strictEqual(confirmClosed.body.code, 'BRANCH_CLOSED_DAY');
-
-        const walkInClosed = await mod.handleAdminBookings({
-          method: 'POST',
-          body: {
-            type: 'manual_booking',
-            branchId: 'manhattan',
-            dateKey: dk,
-            startMin: 660,
-            serviceIds: ['service-the-unwind'],
-            customerName: 'Closed Walk-in',
-          },
-        });
-        assert.strictEqual(walkInClosed.status, 400);
-        assert.strictEqual(walkInClosed.body.code, 'BRANCH_CLOSED_DAY');
+        assert.strictEqual(duoConfirmBlocked.status, 400);
+        assert.strictEqual(duoConfirmBlocked.body.code, 'SLOT_UNAVAILABLE');
       }
 
-      // 4. Open days: Tue (2026-12-08), Fri (2026-12-11), Sat (2026-12-12) all 10:00-18:00 with both Manhattan rooms open
+      // 5. Two-room open days: Tue (2026-12-08), Fri (2026-12-11), Sat (2026-12-12) all 10:00-18:00 with both Manhattan rooms open
       const tueAvail = await mod.getAvailabilityForDate({
         branchId: 'manhattan',
         dateKey: '2026-12-08',
@@ -1421,11 +1500,11 @@ async function runTests() {
       assert.strictEqual(satValidBooking.booking.dateKey, '2026-12-12');
       assert.strictEqual(satValidBooking.booking.startMin, 1005);
 
-      // 5. Next open date helper jumps across closed days accurately
+      // 6. Next open date helper advances daily across Mon-Sun
+      assert.strictEqual(mod.getNextOpenDateKey('manhattan', '2026-12-06', false), '2026-12-07'); // Sun -> Mon
       assert.strictEqual(mod.getNextOpenDateKey('manhattan', '2026-12-07', false), '2026-12-08'); // Mon -> Tue
-      assert.strictEqual(mod.getNextOpenDateKey('manhattan', '2026-12-08', false), '2026-12-11'); // Tue -> Fri
-      assert.strictEqual(mod.getNextOpenDateKey('manhattan', '2026-12-11', false), '2026-12-12'); // Fri -> Sat
-      assert.strictEqual(mod.getNextOpenDateKey('manhattan', '2026-12-12', false), '2026-12-15'); // Sat -> Tue
+      assert.strictEqual(mod.getNextOpenDateKey('manhattan', '2026-12-08', false), '2026-12-09'); // Tue -> Wed
+      assert.strictEqual(mod.getNextOpenDateKey('manhattan', '2026-12-12', false), '2026-12-13'); // Sat -> Sun
     } finally {
       if (prevEnv === undefined) delete process.env.APP_ENV;
       else process.env.APP_ENV = prevEnv;
@@ -1547,8 +1626,12 @@ async function runTests() {
         assert.strictEqual(walkInRes.body.code, 'BRANCH_CLOSED_DAY');
       }
 
-      // 2. Adjacent dates (11/25 Wed, 11/27 Fri Black Friday, 11/28 Sat) and regular weekdays remain completely unchanged
-      assert.strictEqual(mod.isBranchClosedOnDate('manhattan', '2026-11-25'), true); // Regular Wed closed
+      // 2. Adjacent dates (11/25 Wed, 11/27 Fri Black Friday, 11/28 Sat) and regular weekdays match per-room weekly rules
+      assert.strictEqual(mod.isBranchClosedOnDate('manhattan', '2026-11-25'), false); // Regular Wed open (Room 1 only)
+      assert.deepStrictEqual(
+        mod.getBranchRoomsForDate('manhattan', '2026-11-25').map((r) => r.id),
+        ['manhattan-r1']
+      );
       assert.strictEqual(mod.isBranchClosedOnDate('fort-lee', '2026-11-25'), false); // Wed open 9-6
       assert.strictEqual(mod.isBranchClosedOnDate('norwood', '2026-11-25'), false); // Wed open 9-6
       const flNov25 = await mod.getAvailabilityForDate({
@@ -1582,10 +1665,14 @@ async function runTests() {
       assert.strictEqual(mhNov27.activeRoomsCount, 2);
       assert.ok(mhNov27.slots.some((s) => s.available));
 
-      assert.strictEqual(mod.isBranchClosedOnDate('manhattan', '2026-12-03'), true); // Regular Thu closed
+      assert.strictEqual(mod.isBranchClosedOnDate('manhattan', '2026-12-03'), false); // Regular Thu open (Room 1 only)
+      assert.deepStrictEqual(
+        mod.getBranchRoomsForDate('manhattan', '2026-12-03').map((r) => r.id),
+        ['manhattan-r1']
+      );
       assert.strictEqual(mod.isBranchClosedOnDate('fort-lee', '2026-12-03'), false); // Regular Thu open
       assert.strictEqual(mod.isBranchClosedOnDate('norwood', '2026-12-03'), false); // Regular Thu open
-      assert.strictEqual(mod.getNextOpenDateKey('manhattan', '2026-11-24', false), '2026-11-27');
+      assert.strictEqual(mod.getNextOpenDateKey('manhattan', '2026-11-24', false), '2026-11-25');
       assert.strictEqual(mod.getNextOpenDateKey('manhattan', '2026-11-25', false), '2026-11-27');
       assert.strictEqual(mod.getNextOpenDateKey('fort-lee', '2026-11-25', false), '2026-11-27');
       assert.strictEqual(mod.getNextOpenDateKey('norwood', '2026-11-25', false), '2026-11-27');
@@ -1611,17 +1698,40 @@ async function runTests() {
 
     try {
       const fixedNowMs = Date.parse('2026-12-20T15:00:00Z');
-      const targetMonday = '2026-12-28'; // Normally closed in Manhattan
+      const targetMonday = '2026-12-28'; // Default Mon: Room 1 open 10-6, Room 2 closed
 
-      // 1. Normally closed Monday -> special open with 1 room only (manhattan-r1)
-      const closedAvail = await mod.getAvailabilityForDate({
+      // 1. Default Monday has 1 room (manhattan-r1) & for Two blocked; test date override closed/1-room open & conflict guard
+      const defaultMonAvail = await mod.getAvailabilityForDate({
         branchId: 'manhattan',
         dateKey: targetMonday,
         durationMin: 50,
         serviceIds: ['service-the-reset'],
         nowMs: fixedNowMs,
       });
-      assert.strictEqual(closedAvail.closed, true);
+      assert.strictEqual(defaultMonAvail.closed, false);
+      assert.strictEqual(defaultMonAvail.activeRoomsCount, 1);
+
+      const closeMonRes = await mod.handleAdminBookings({
+        method: 'POST',
+        updatedBy: 'qa-manager@kheadspawellness.com',
+        body: {
+          type: 'schedule_override',
+          branchId: 'manhattan',
+          dateKey: targetMonday,
+          mode: 'closed',
+          labelEn: 'Year-End Monday Closure',
+          labelKo: '연말 월요일 임시 휴무',
+        },
+      });
+      assert.strictEqual(closeMonRes.status, 200);
+      const closedMonAvail = await mod.getAvailabilityForDate({
+        branchId: 'manhattan',
+        dateKey: targetMonday,
+        durationMin: 50,
+        serviceIds: ['service-the-reset'],
+        nowMs: fixedNowMs,
+      });
+      assert.strictEqual(closedMonAvail.closed, true);
 
       const openOneRoomRes = await mod.handleAdminBookings({
         method: 'POST',
@@ -1754,14 +1864,15 @@ async function runTests() {
       });
       assert.strictEqual(resetMon.status, 200);
 
-      const reclosedAvail = await mod.getAvailabilityForDate({
+      const reopenedDefaultMon = await mod.getAvailabilityForDate({
         branchId: 'manhattan',
         dateKey: targetMonday,
         durationMin: 50,
         serviceIds: ['service-the-reset'],
         nowMs: fixedNowMs,
       });
-      assert.strictEqual(reclosedAvail.closed, true);
+      assert.strictEqual(reopenedDefaultMon.closed, false);
+      assert.strictEqual(reopenedDefaultMon.activeRoomsCount, 1);
 
       // 3. Hardcoded Thanksgiving (2026-11-26) override -> open, inherit_weekly, reset
       const openTgRes = await mod.handleAdminBookings({
@@ -1818,14 +1929,15 @@ async function runTests() {
       });
       assert.strictEqual(flTgReset.closed, true);
 
-      // 4. Weekly schedule change + public schedule API + reset
-      const newWeekly = { ...mod.BRANCHES.manhattan.weeklyHours, 3: { openMin: 600, closeMin: 1080 } };
+      // 4. Per-room weekly schedule change (open Room 2 on Wed) + public schedule API + 409 reset conflict + reset
+      const newRoomWeekly = mod.getEffectiveRoomWeeklyHoursMap('manhattan');
+      newRoomWeekly['manhattan-r2'][3] = { openMin: 600, closeMin: 1080 };
       const wkSaveRes = await mod.handleAdminBookings({
         method: 'POST',
         body: {
           type: 'weekly_schedule',
           branchId: 'manhattan',
-          weeklyHours: newWeekly,
+          roomWeeklyHours: newRoomWeekly,
         },
       });
       assert.strictEqual(wkSaveRes.status, 200);
@@ -1837,13 +1949,15 @@ async function runTests() {
       const wedAvail = await mod.getAvailabilityForDate({
         branchId: 'manhattan',
         dateKey: '2026-12-30', // Wednesday
-        durationMin: 50,
-        serviceIds: ['service-the-reset'],
+        durationMin: 90,
+        serviceIds: ['service-head-spa-for-two'],
         nowMs: fixedNowMs,
       });
       assert.strictEqual(wedAvail.closed, false);
+      assert.strictEqual(wedAvail.activeRoomsCount, 2);
+      assert.ok(wedAvail.slots.some((s) => s.available));
 
-      // Book on newly opened Wednesday -> reset_weekly_schedule must return 409 conflict until canceled
+      // Book for Two on newly 2-room Wednesday -> reset_weekly_schedule must return 409 conflict on room_closed (Room 2) until canceled
       const wedManual = await mod.handleAdminBookings({
         method: 'POST',
         body: {
@@ -1851,8 +1965,8 @@ async function runTests() {
           branchId: 'manhattan',
           dateKey: '2026-12-30',
           startMin: 660,
-          serviceIds: ['service-the-reset'],
-          customerName: 'QA59 Wed Guest',
+          serviceIds: ['service-head-spa-for-two'],
+          customerName: 'QA59 Wed Duo Guest',
           customerEmail: 'qa59-wed@example.com',
         },
       });
@@ -1867,7 +1981,7 @@ async function runTests() {
       });
       assert.strictEqual(wkResetBlocked.status, 409);
       assert.strictEqual(wkResetBlocked.body.code, 'SCHEDULE_BOOKING_CONFLICT');
-      assert.ok(wkResetBlocked.body.conflicts.length >= 1);
+      assert.ok(wkResetBlocked.body.conflicts.some((c) => c.reason === 'room_closed'));
 
       await mod.handleAdminBookings({
         method: 'PATCH',
@@ -1886,11 +2000,13 @@ async function runTests() {
       const wedAfterReset = await mod.getAvailabilityForDate({
         branchId: 'manhattan',
         dateKey: '2026-12-30',
-        durationMin: 50,
-        serviceIds: ['service-the-reset'],
+        durationMin: 90,
+        serviceIds: ['service-head-spa-for-two'],
         nowMs: fixedNowMs,
       });
-      assert.strictEqual(wedAfterReset.closed, true);
+      assert.strictEqual(wedAfterReset.closed, false);
+      assert.strictEqual(wedAfterReset.activeRoomsCount, 1);
+      assert.ok(wedAfterReset.slots.every((s) => !s.available));
     } finally {
       if (prevEnv === undefined) delete process.env.APP_ENV;
       else process.env.APP_ENV = prevEnv;
@@ -2539,6 +2655,139 @@ async function runTests() {
       mod.resetPinRateLimitForTests();
       if (prevPin === undefined) delete process.env.STAFF_PORTAL_PIN;
       else process.env.STAFF_PORTAL_PIN = prevPin;
+    }
+  });
+
+  // QA-71: Asymmetric Per-Room Weekly Schedule, Slot-Level Room Hours Enforcement & Date Override Precedence
+  await test('QA-71', 'Asymmetric per-room weekly schedule enforces per-room hours per slot/booking and preserves date-override precedence', async () => {
+    const prevEnv = process.env.APP_ENV;
+    const prevPubEnv = process.env.NEXT_PUBLIC_APP_ENV;
+    const prevFlag = process.env.NEXT_PUBLIC_INTERNAL_BOOKING_ENABLED;
+    try {
+      process.env.APP_ENV = 'staging';
+      process.env.NEXT_PUBLIC_APP_ENV = 'staging';
+      process.env.NEXT_PUBLIC_INTERNAL_BOOKING_ENABLED = 'true';
+
+      const fixedNowMs = Date.parse('2026-12-20T15:00:00Z');
+      const targetWed = '2026-12-30';
+      const targetSun = '2026-12-27';
+
+      // 1. Set asymmetric Wed (dow=3): Room 1 = 10:00-18:00 (600-1080), Room 2 = 12:00-16:00 (720-960)
+      const asymmetricMap = mod.getEffectiveRoomWeeklyHoursMap('manhattan');
+      asymmetricMap['manhattan-r2'][3] = { openMin: 720, closeMin: 960 };
+      const saveRes = await mod.handleAdminBookings({
+        method: 'POST',
+        body: {
+          type: 'weekly_schedule',
+          branchId: 'manhattan',
+          roomWeeklyHours: asymmetricMap,
+        },
+      });
+      assert.strictEqual(saveRes.status, 200);
+
+      // 2. Verify slot-level room availability for 90-min for Two on Wed 2026-12-30
+      const duoWed = await mod.getAvailabilityForDate({
+        branchId: 'manhattan',
+        dateKey: targetWed,
+        durationMin: 90,
+        serviceIds: ['service-head-spa-for-two'],
+        nowMs: fixedNowMs,
+      });
+      const slot1000 = duoWed.slots.find((s) => s.startMin === 600);
+      const slot1200 = duoWed.slots.find((s) => s.startMin === 720);
+      const slot1500 = duoWed.slots.find((s) => s.startMin === 900);
+      assert.ok(slot1000 && slot1200 && slot1500, 'Expected 10:00, 12:00, and 15:00 slots');
+      assert.strictEqual(slot1000.availableRoomsCount, 1);
+      assert.strictEqual(slot1000.available, false); // Room 2 not open yet at 10:00
+      assert.strictEqual(slot1200.availableRoomsCount, 2);
+      assert.strictEqual(slot1200.available, true); // Both rooms fit 12:00-13:30
+      assert.strictEqual(slot1500.availableRoomsCount, 1); // Room 2 closes at 16:00 so 15:00+90m doesn't fit
+      assert.strictEqual(slot1500.available, false);
+
+      // 3. Single guest at 10:00 AM uses Room 1; second simultaneous single guest at 10:00 AM is blocked (Room 2 closed)
+      const single1000First = await mod.handleAdminBookings({
+        method: 'POST',
+        body: {
+          type: 'manual_booking',
+          branchId: 'manhattan',
+          dateKey: targetWed,
+          startMin: 600,
+          serviceIds: ['service-stillness-ritual'],
+          customerName: 'QA66 Wed 10AM First',
+          customerEmail: 'qa66-1@example.com',
+        },
+      });
+      assert.strictEqual(single1000First.status, 200);
+      assert.strictEqual(single1000First.body.booking.roomId, 'manhattan-r1');
+
+      const single1000Second = await mod.handleAdminBookings({
+        method: 'POST',
+        body: {
+          type: 'manual_booking',
+          branchId: 'manhattan',
+          dateKey: targetWed,
+          startMin: 600,
+          serviceIds: ['service-stillness-ritual'],
+          customerName: 'QA66 Wed 10AM Second',
+          customerEmail: 'qa66-2@example.com',
+        },
+      });
+      assert.strictEqual(single1000Second.status, 409);
+      assert.strictEqual(single1000Second.body.code, 'SLOT_UNAVAILABLE');
+
+      // Moving 10:00 AM booking to manhattan-r2 (which opens at 12:00) must fail
+      const moveR2At1000 = await mod.handleAdminBookings({
+        method: 'PATCH',
+        body: { bookingId: single1000First.body.booking.id, newRoomId: 'manhattan-r2' },
+      });
+      assert.strictEqual(moveR2At1000.status, 400);
+
+      await mod.handleAdminBookings({
+        method: 'PATCH',
+        body: { bookingId: single1000First.body.booking.id, newStatus: 'CANCELED' },
+      });
+
+      // 4. Date Override precedence on Sunday (2026-12-27): opening 10-15 for BOTH rooms overrides regular Sun 1-room 13-19
+      const sunOv = await mod.handleAdminBookings({
+        method: 'POST',
+        body: {
+          type: 'schedule_override',
+          branchId: 'manhattan',
+          dateKey: targetSun,
+          mode: 'open',
+          hours: { openMin: 600, closeMin: 900 },
+          allowedRoomIds: ['manhattan-r1', 'manhattan-r2'],
+        },
+      });
+      assert.strictEqual(sunOv.status, 200);
+      const sunOvAvail = await mod.getAvailabilityForDate({
+        branchId: 'manhattan',
+        dateKey: targetSun,
+        durationMin: 90,
+        serviceIds: ['service-head-spa-for-two'],
+        nowMs: fixedNowMs,
+      });
+      assert.strictEqual(sunOvAvail.activeRoomsCount, 2);
+      assert.strictEqual(sunOvAvail.slots[0].startMin, 600);
+      assert.strictEqual(sunOvAvail.slots[0].available, true);
+
+      // Clean up overrides and weekly custom schedule
+      await mod.handleAdminBookings({
+        method: 'POST',
+        body: { type: 'schedule_override', branchId: 'manhattan', dateKey: targetSun, mode: 'reset' },
+      });
+      const resetRes = await mod.handleAdminBookings({
+        method: 'POST',
+        body: { type: 'reset_weekly_schedule', branchId: 'manhattan' },
+      });
+      assert.strictEqual(resetRes.status, 200);
+    } finally {
+      if (prevEnv === undefined) delete process.env.APP_ENV;
+      else process.env.APP_ENV = prevEnv;
+      if (prevPubEnv === undefined) delete process.env.NEXT_PUBLIC_APP_ENV;
+      else process.env.NEXT_PUBLIC_APP_ENV = prevPubEnv;
+      if (prevFlag === undefined) delete process.env.NEXT_PUBLIC_INTERNAL_BOOKING_ENABLED;
+      else process.env.NEXT_PUBLIC_INTERNAL_BOOKING_ENABLED = prevFlag;
     }
   });
 
@@ -3597,21 +3846,24 @@ function runStaticChecks(invariants) {
       if (
         !calendarSrc.includes('isBranchClosedOnDate') ||
         !calendarSrc.includes('data-room-closed') ||
-        !calendarSrc.includes('[9, 10, 11, 12, 13, 14, 15, 16, 17]') ||
-        calendarSrc.includes('18, 19')
+        !calendarSrc.includes('roomWeeklyHours') ||
+        !calendarSrc.includes('getRoomHoursForDate') ||
+        !calendarSrc.includes('[9, 10, 11, 12, 13, 14, 15, 16, 17, 18]') ||
+        calendarSrc.includes('19, 20')
       ) {
-        throw new Error('AdminRoomCalendar.tsx must display closed-day room badges/notices and cap block hours at 5:00 PM (6:00 PM closing)');
+        throw new Error('AdminRoomCalendar.tsx must support per-room weeklyHours/date closures and block hours up to 6 PM (7 PM Sun close)');
       }
-      if (!mainSiteData.includes('Tue, Fri & Sat · 10 AM–6 PM') || mainSiteData.includes('10 AM–8 PM')) {
-        throw new Error('main-site/src/data/site-data.ts must reflect Manhattan Tue/Fri/Sat 10 AM–6 PM schedule (no 8 PM)');
+      if (!mainSiteData.includes('Mon–Sat · 10 AM–6 PM · Sun · 1 PM–7 PM') || mainSiteData.includes('10 AM–8 PM')) {
+        throw new Error('main-site/src/data/site-data.ts must reflect Manhattan Mon-Sat 10 AM-6 PM & Sun 1 PM-7 PM schedule (no 8 PM)');
       }
       if (
-        !extractedData.includes('Tue, Fri & Sat · 10 AM–6 PM (Closed Sun, Mon, Wed, Thu)') ||
-        !extractedData.includes('화·금·토 오전 10시–오후 6시 (일·월·수·목 휴무)') ||
+        !extractedData.includes('Mon–Sat · 10 AM–6 PM · Sun · 1 PM–7 PM (Room 2 & Duo: Tue, Fri & Sat)') ||
+        !extractedData.includes('월–토 오전 10시–오후 6시 · 일 오후 1시–오후 7시 (Room 2·2인 예약: 화·금·토)') ||
+        !extractedData.includes('"closes": "19:00"') ||
         extractedData.includes('"closes": "20:00"') ||
         extractedData.includes('10 AM–8 PM')
       ) {
-        throw new Error('main-site/src/data/extracted-data.json must reflect Manhattan Tue/Fri/Sat 10 AM–6 PM and JSON-LD closes 18:00');
+        throw new Error('main-site/src/data/extracted-data.json must reflect Manhattan Mon-Sat 10 AM-6 PM & Sun 1 PM-7 PM and JSON-LD closes 18:00/19:00');
       }
     }
   );

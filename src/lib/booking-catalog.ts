@@ -64,16 +64,36 @@ export const BRANCHES: Record<BranchId, BranchConfig> = {
     address: 'Suite 16 & 25, 94 Gansevoort Street, New York, NY 10014',
     timezone: 'America/New_York',
     roomCount: 2,
-    hoursLabelEn: 'Tue, Fri & Sat · 10 AM–6 PM (Closed Sun, Mon, Wed, Thu)',
-    hoursLabelKo: '화·금·토 오전 10시–오후 6시 (일·월·수·목 휴무)',
+    hoursLabelEn: 'Mon–Sat · 10 AM–6 PM · Sun · 1 PM–7 PM (Room 2 & Duo: Tue, Fri & Sat)',
+    hoursLabelKo: '월–토 오전 10시–오후 6시 · 일 오후 1시–오후 7시 (Room 2·2인 예약: 화·금·토)',
     weeklyHours: {
-      0: null,
-      1: null,
+      0: { openMin: 13 * 60, closeMin: 19 * 60 },
+      1: { openMin: 10 * 60, closeMin: 18 * 60 },
       2: { openMin: 10 * 60, closeMin: 18 * 60 },
-      3: null,
-      4: null,
+      3: { openMin: 10 * 60, closeMin: 18 * 60 },
+      4: { openMin: 10 * 60, closeMin: 18 * 60 },
       5: { openMin: 10 * 60, closeMin: 18 * 60 },
       6: { openMin: 10 * 60, closeMin: 18 * 60 },
+    },
+    roomWeeklyHours: {
+      'manhattan-r1': {
+        0: { openMin: 13 * 60, closeMin: 19 * 60 },
+        1: { openMin: 10 * 60, closeMin: 18 * 60 },
+        2: { openMin: 10 * 60, closeMin: 18 * 60 },
+        3: { openMin: 10 * 60, closeMin: 18 * 60 },
+        4: { openMin: 10 * 60, closeMin: 18 * 60 },
+        5: { openMin: 10 * 60, closeMin: 18 * 60 },
+        6: { openMin: 10 * 60, closeMin: 18 * 60 },
+      },
+      'manhattan-r2': {
+        0: null,
+        1: null,
+        2: { openMin: 10 * 60, closeMin: 18 * 60 },
+        3: null,
+        4: null,
+        5: { openMin: 10 * 60, closeMin: 18 * 60 },
+        6: { openMin: 10 * 60, closeMin: 18 * 60 },
+      },
     },
     dateOverrides: {
       '2026-11-26': {
@@ -663,13 +683,54 @@ function joinEnList(items: string[]): string {
   return `${items.slice(0, -1).join(', ')} & ${items[items.length - 1]}`;
 }
 
+function formatDayRangeEn(dows: number[]): string {
+  if (dows.length === 0) return '';
+  const groups: number[][] = [];
+  for (const d of dows) {
+    const prev = groups[groups.length - 1];
+    if (prev && prev[prev.length - 1] + 1 === d) {
+      prev.push(d);
+    } else if (prev && prev[prev.length - 1] === 6 && d === 0) {
+      prev.push(d);
+    } else {
+      groups.push([d]);
+    }
+  }
+  const tokens = groups.map((g) =>
+    g.length >= 3 ? `${WEEKDAY_EN[g[0]]}–${WEEKDAY_EN[g[g.length - 1]]}` : joinEnList(g.map((x) => WEEKDAY_EN[x]))
+  );
+  return tokens.join(', ');
+}
+
+function formatDayRangeKo(dows: number[]): string {
+  if (dows.length === 0) return '';
+  const groups: number[][] = [];
+  for (const d of dows) {
+    const prev = groups[groups.length - 1];
+    if (prev && prev[prev.length - 1] + 1 === d) {
+      prev.push(d);
+    } else if (prev && prev[prev.length - 1] === 6 && d === 0) {
+      prev.push(d);
+    } else {
+      groups.push([d]);
+    }
+  }
+  const tokens = groups.map((g) =>
+    g.length >= 3 ? `${WEEKDAY_KO[g[0]]}–${WEEKDAY_KO[g[g.length - 1]]}` : g.map((x) => WEEKDAY_KO[x]).join('·')
+  );
+  return tokens.join('·');
+}
+
 export function buildWeeklyHoursLabels(
-  weeklyHours: Record<number, BusinessHoursWindow | null>
+  weeklyHours: Record<number, BusinessHoursWindow | null>,
+  roomWeeklyHours?: Record<string, Record<number, BusinessHoursWindow | null>>,
+  branchId?: BranchId
 ): { hoursLabelEn: string; hoursLabelKo: string } {
+  const dowOrder = [1, 2, 3, 4, 5, 6, 0];
   const openDays: { dow: number; hours: BusinessHoursWindow }[] = [];
   const closedDows: number[] = [];
 
-  for (let dow = 0; dow <= 6; dow += 1) {
+  for (const dow of dowOrder) {
     const win = weeklyHours[dow] ?? null;
     if (win && Number.isFinite(win.openMin) && Number.isFinite(win.closeMin) && win.openMin < win.closeMin) {
       openDays.push({ dow, hours: win });
@@ -685,6 +746,9 @@ export function buildWeeklyHoursLabels(
     };
   }
 
+  let baseEn = '';
+  let baseKo = '';
+
   const firstWin = openDays[0].hours;
   const allSameHours = openDays.every(
     (d) => d.hours.openMin === firstWin.openMin && d.hours.closeMin === firstWin.closeMin
@@ -695,37 +759,88 @@ export function buildWeeklyHoursLabels(
     const rangeKo = `${formatShortHourKo(firstWin.openMin)}–${formatShortHourKo(firstWin.closeMin)}`;
 
     if (openDays.length === 7) {
-      return {
-        hoursLabelEn: `Daily · ${rangeEn}`,
-        hoursLabelKo: `매일 ${rangeKo}`,
-      };
+      baseEn = `Daily · ${rangeEn}`;
+      baseKo = `매일 ${rangeKo}`;
+    } else {
+      const openEnList = joinEnList(openDays.map((d) => WEEKDAY_EN[d.dow]));
+      const closedEnList = closedDows.map((d) => WEEKDAY_EN[d]).join(', ');
+      const openKoList = openDays.map((d) => WEEKDAY_KO[d.dow]).join('·');
+      const closedKoList = closedDows.map((d) => WEEKDAY_KO[d]).join('·');
+
+      baseEn = `${openEnList} · ${rangeEn} (Closed ${closedEnList})`;
+      baseKo = `${openKoList} ${rangeKo} (${closedKoList} 휴무)`;
+    }
+  } else {
+    // Group consecutive days in Mon..Sun order sharing identical hours
+    const segments: { dows: number[]; hours: BusinessHoursWindow }[] = [];
+    for (const item of openDays) {
+      const prevSeg = segments[segments.length - 1];
+      if (
+        prevSeg &&
+        prevSeg.hours.openMin === item.hours.openMin &&
+        prevSeg.hours.closeMin === item.hours.closeMin &&
+        ((prevSeg.dows[prevSeg.dows.length - 1] + 1) % 7 === item.dow)
+      ) {
+        prevSeg.dows.push(item.dow);
+      } else {
+        segments.push({ dows: [item.dow], hours: item.hours });
+      }
     }
 
-    const openEnList = joinEnList(openDays.map((d) => WEEKDAY_EN[d.dow]));
-    const closedEnList = closedDows.map((d) => WEEKDAY_EN[d]).join(', ');
-    const openKoList = openDays.map((d) => WEEKDAY_KO[d.dow]).join('·');
-    const closedKoList = closedDows.map((d) => WEEKDAY_KO[d]).join('·');
+    const partsEn = segments.map(
+      (seg) =>
+        `${formatDayRangeEn(seg.dows)} · ${formatShortHourEn(seg.hours.openMin)}–${formatShortHourEn(seg.hours.closeMin)}`
+    );
+    const partsKo = segments.map(
+      (seg) =>
+        `${formatDayRangeKo(seg.dows)} ${formatShortHourKo(seg.hours.openMin)}–${formatShortHourKo(seg.hours.closeMin)}`
+    );
+    const closedEnSuffix =
+      closedDows.length > 0 ? ` (Closed ${closedDows.map((d) => WEEKDAY_EN[d]).join(', ')})` : '';
+    const closedKoSuffix =
+      closedDows.length > 0 ? ` (${closedDows.map((d) => WEEKDAY_KO[d]).join('·')} 휴무)` : '';
 
-    return {
-      hoursLabelEn: `${openEnList} · ${rangeEn} (Closed ${closedEnList})`,
-      hoursLabelKo: `${openKoList} ${rangeKo} (${closedKoList} 휴무)`,
-    };
+    baseEn = `${partsEn.join(' · ')}${closedEnSuffix}`;
+    baseKo = `${partsKo.join(' · ')}${closedKoSuffix}`;
   }
 
-  const partsEn = openDays.map(
-    (d) => `${WEEKDAY_EN[d.dow]} ${formatShortHourEn(d.hours.openMin)}–${formatShortHourEn(d.hours.closeMin)}`
-  );
-  const partsKo = openDays.map(
-    (d) => `${WEEKDAY_KO[d.dow]} ${formatShortHourKo(d.hours.openMin)}–${formatShortHourKo(d.hours.closeMin)}`
-  );
-  const closedEnSuffix =
-    closedDows.length > 0 ? ` (Closed ${closedDows.map((d) => WEEKDAY_EN[d]).join(', ')})` : '';
-  const closedKoSuffix =
-    closedDows.length > 0 ? ` (${closedDows.map((d) => WEEKDAY_KO[d]).join('·')} 휴무)` : '';
+  if (roomWeeklyHours && branchId) {
+    const rooms = getBranchRooms(branchId);
+    if (rooms.length >= 2) {
+      const twoRoomDows = dowOrder.filter((dow) => {
+        const openCount = rooms.filter((r) => Boolean(roomWeeklyHours[r.id]?.[dow])).length;
+        return openCount >= 2;
+      });
+      const anyRoomDiffers = dowOrder.some((dow) => {
+        const wins = rooms.map((r) => roomWeeklyHours[r.id]?.[dow] ?? null);
+        const first = wins[0];
+        return wins.some(
+          (w) =>
+            Boolean(w) !== Boolean(first) ||
+            (w && first && (w.openMin !== first.openMin || w.closeMin !== first.closeMin))
+        );
+      });
+
+      if (anyRoomDiffers) {
+        if (twoRoomDows.length === 0) {
+          baseEn += ' (Single-room schedule · Duo unavailable)';
+          baseKo += ' (1룸 운영 · 2인 예약 불가)';
+        } else if (twoRoomDows.length < openDays.length) {
+          const duoEn = joinEnList(twoRoomDows.map((d) => WEEKDAY_EN[d]));
+          const duoKo = twoRoomDows.map((d) => WEEKDAY_KO[d]).join('·');
+          baseEn += ` (Room 2 & Duo: ${duoEn})`;
+          baseKo += ` (Room 2·2인 예약: ${duoKo})`;
+        } else {
+          baseEn += ' (Room hours vary)';
+          baseKo += ' (룸별 운영시간 상이)';
+        }
+      }
+    }
+  }
 
   return {
-    hoursLabelEn: `${partsEn.join(', ')}${closedEnSuffix}`,
-    hoursLabelKo: `${partsKo.join(' / ')}${closedKoSuffix}`,
+    hoursLabelEn: baseEn,
+    hoursLabelKo: baseKo,
   };
 }
 
@@ -757,6 +872,28 @@ export function buildDefaultOverrideLabels(params: {
   };
 }
 
+export function computeUnionWeeklyHoursFromRooms(
+  branchId: BranchId,
+  roomWeeklyHours: Record<string, Record<number, BusinessHoursWindow | null>>
+): Record<number, BusinessHoursWindow | null> {
+  const rooms = getBranchRooms(branchId);
+  const out: Record<number, BusinessHoursWindow | null> = {};
+  for (let dow = 0; dow <= 6; dow += 1) {
+    const windows = rooms
+      .map((r) => roomWeeklyHours[r.id]?.[dow] ?? null)
+      .filter((w): w is BusinessHoursWindow => Boolean(w && w.openMin < w.closeMin));
+    if (windows.length === 0) {
+      out[dow] = null;
+    } else {
+      out[dow] = {
+        openMin: Math.min(...windows.map((w) => w.openMin)),
+        closeMin: Math.max(...windows.map((w) => w.closeMin)),
+      };
+    }
+  }
+  return out;
+}
+
 export function getEffectiveBranchConfig(
   branchId: BranchId,
   dynamicSchedules?: DynamicScheduleMap
@@ -764,13 +901,43 @@ export function getEffectiveBranchConfig(
   const base = BRANCHES[branchId];
   const dyn = dynamicSchedules?.[branchId];
   if (!dyn) return base;
-  const weeklyHours = dyn.weeklyHours ?? base.weeklyHours;
+
+  const hasRoomWeekly = Boolean(dyn.roomWeeklyHours && Object.keys(dyn.roomWeeklyHours).length > 0);
+  const roomWeeklyHours = hasRoomWeekly
+    ? dyn.roomWeeklyHours
+    : dyn.weeklyHours
+      ? undefined
+      : base.roomWeeklyHours;
+  const weeklyHours = hasRoomWeekly
+    ? dyn.weeklyHours ?? computeUnionWeeklyHoursFromRooms(branchId, dyn.roomWeeklyHours!)
+    : dyn.weeklyHours ?? base.weeklyHours;
+
   return {
     ...base,
     weeklyHours,
+    roomWeeklyHours,
     hoursLabelEn: dyn.hoursLabelEn ?? base.hoursLabelEn,
     hoursLabelKo: dyn.hoursLabelKo ?? base.hoursLabelKo,
   };
+}
+
+export function getEffectiveRoomWeeklyHoursMap(
+  branchId: BranchId,
+  dynamicSchedules?: DynamicScheduleMap
+): Record<string, Record<number, BusinessHoursWindow | null>> {
+  const effective = getEffectiveBranchConfig(branchId, dynamicSchedules);
+  const rooms = getBranchRooms(branchId);
+  const result: Record<string, Record<number, BusinessHoursWindow | null>> = {};
+  for (const room of rooms) {
+    const src = effective.roomWeeklyHours?.[room.id] ?? effective.weeklyHours;
+    const cloned: Record<number, BusinessHoursWindow | null> = {};
+    for (let dow = 0; dow <= 6; dow += 1) {
+      const win = src?.[dow] ?? null;
+      cloned[dow] = win ? { openMin: win.openMin, closeMin: win.closeMin } : null;
+    }
+    result[room.id] = cloned;
+  }
+  return result;
 }
 
 export function getBranchDateOverride(
@@ -787,8 +954,9 @@ export function getBranchDateOverride(
   return branch.dateOverrides[dateKey] ?? null;
 }
 
-export function getBranchHoursForDate(
+export function getRoomHoursForDate(
   branchId: BranchId,
+  roomId: string,
   dateKey: string,
   dynamicSchedules?: DynamicScheduleMap
 ): BusinessHoursWindow | null {
@@ -796,22 +964,60 @@ export function getBranchHoursForDate(
   if (dynOverrides && Object.prototype.hasOwnProperty.call(dynOverrides, dateKey)) {
     const dynOverride = dynOverrides[dateKey];
     if (dynOverride !== null && dynOverride !== undefined) {
-      return dynOverride.hours ?? null;
+      if (!dynOverride.hours) return null;
+      if (Array.isArray(dynOverride.allowedRoomIds) && !dynOverride.allowedRoomIds.includes(roomId)) {
+        return null;
+      }
+      return dynOverride.hours;
     }
-    // null explicitly inherits weeklyHours and ignores static dateOverrides
+    // null explicitly inherits weekly hours and ignores static dateOverrides
     const effective = getEffectiveBranchConfig(branchId, dynamicSchedules);
     const dow = getDayOfWeekFromDateKey(dateKey);
+    if (
+      effective.roomWeeklyHours &&
+      Object.prototype.hasOwnProperty.call(effective.roomWeeklyHours, roomId)
+    ) {
+      return effective.roomWeeklyHours[roomId]?.[dow] ?? null;
+    }
     return effective.weeklyHours[dow] ?? null;
   }
 
   const branch = BRANCHES[branchId];
   if (!branch) return null;
   if (branch.dateOverrides && Object.prototype.hasOwnProperty.call(branch.dateOverrides, dateKey)) {
-    return branch.dateOverrides[dateKey]?.hours ?? null;
+    const st = branch.dateOverrides[dateKey];
+    if (!st?.hours) return null;
+    if (Array.isArray(st.allowedRoomIds) && !st.allowedRoomIds.includes(roomId)) {
+      return null;
+    }
+    return st.hours;
   }
+
   const effective = getEffectiveBranchConfig(branchId, dynamicSchedules);
   const dow = getDayOfWeekFromDateKey(dateKey);
+  if (
+    effective.roomWeeklyHours &&
+    Object.prototype.hasOwnProperty.call(effective.roomWeeklyHours, roomId)
+  ) {
+    return effective.roomWeeklyHours[roomId]?.[dow] ?? null;
+  }
   return effective.weeklyHours[dow] ?? null;
+}
+
+export function getBranchHoursForDate(
+  branchId: BranchId,
+  dateKey: string,
+  dynamicSchedules?: DynamicScheduleMap
+): BusinessHoursWindow | null {
+  const rooms = getBranchRooms(branchId);
+  const windows = rooms
+    .map((r) => getRoomHoursForDate(branchId, r.id, dateKey, dynamicSchedules))
+    .filter((w): w is BusinessHoursWindow => Boolean(w && w.openMin < w.closeMin));
+  if (windows.length === 0) return null;
+  return {
+    openMin: Math.min(...windows.map((w) => w.openMin)),
+    closeMin: Math.max(...windows.map((w) => w.closeMin)),
+  };
 }
 
 export function getBranchRoomsForDate(
@@ -821,15 +1027,7 @@ export function getBranchRoomsForDate(
 ): RoomConfig[] {
   const rooms = getBranchRooms(branchId);
   if (!dateKey) return rooms;
-  const hours = getBranchHoursForDate(branchId, dateKey, dynamicSchedules);
-  if (!hours) return [];
-  const override = getBranchDateOverride(branchId, dateKey, dynamicSchedules);
-  if (!override) return rooms;
-  if (Array.isArray(override.allowedRoomIds)) {
-    const allowedSet = new Set(override.allowedRoomIds);
-    return rooms.filter((r) => allowedSet.has(r.id));
-  }
-  return rooms;
+  return rooms.filter((r) => getRoomHoursForDate(branchId, r.id, dateKey, dynamicSchedules) !== null);
 }
 
 export function isRoomClosedOnDate(
