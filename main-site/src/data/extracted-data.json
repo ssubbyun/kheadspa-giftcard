@@ -3333,7 +3333,7 @@
           },
           {
             "label": "Hours",
-            "value": "Tue, Fri & Sat · 10 AM–6 PM (Closed Sun, Mon, Wed, Thu)"
+            "value": "Mon–Sat · 10 AM–6 PM · Sun · 1 PM–7 PM (Room 2 & Duo: Tue, Fri & Sat)"
           },
           {
             "label": "Phone",
@@ -4361,7 +4361,7 @@
           },
           {
             "label": "운영시간",
-            "value": "화·금·토 오전 10시–오후 6시 (일·월·수·목 휴무)"
+            "value": "월–토 오전 10시–오후 6시 · 일 오후 1시–오후 7시 (Room 2·2인 예약: 화·금·토)"
           },
           {
             "label": "전화",
@@ -5439,12 +5439,23 @@
             {
               "@type": "OpeningHoursSpecification",
               "dayOfWeek": [
+                "https://schema.org/Monday",
                 "https://schema.org/Tuesday",
+                "https://schema.org/Wednesday",
+                "https://schema.org/Thursday",
                 "https://schema.org/Friday",
                 "https://schema.org/Saturday"
               ],
               "opens": "10:00",
               "closes": "18:00"
+            },
+            {
+              "@type": "OpeningHoursSpecification",
+              "dayOfWeek": [
+                "https://schema.org/Sunday"
+              ],
+              "opens": "13:00",
+              "closes": "19:00"
             }
           ]
         },
@@ -5586,12 +5597,23 @@
             {
               "@type": "OpeningHoursSpecification",
               "dayOfWeek": [
+                "https://schema.org/Monday",
                 "https://schema.org/Tuesday",
+                "https://schema.org/Wednesday",
+                "https://schema.org/Thursday",
                 "https://schema.org/Friday",
                 "https://schema.org/Saturday"
               ],
               "opens": "10:00",
               "closes": "18:00"
+            },
+            {
+              "@type": "OpeningHoursSpecification",
+              "dayOfWeek": [
+                "https://schema.org/Sunday"
+              ],
+              "opens": "13:00",
+              "closes": "19:00"
             }
           ]
         },
@@ -5722,12 +5744,23 @@
             {
               "@type": "OpeningHoursSpecification",
               "dayOfWeek": [
+                "https://schema.org/Monday",
                 "https://schema.org/Tuesday",
+                "https://schema.org/Wednesday",
+                "https://schema.org/Thursday",
                 "https://schema.org/Friday",
                 "https://schema.org/Saturday"
               ],
               "opens": "10:00",
               "closes": "18:00"
+            },
+            {
+              "@type": "OpeningHoursSpecification",
+              "dayOfWeek": [
+                "https://schema.org/Sunday"
+              ],
+              "opens": "13:00",
+              "closes": "19:00"
             }
           ],
           "hasOfferCatalog": {
@@ -6734,12 +6767,23 @@
             {
               "@type": "OpeningHoursSpecification",
               "dayOfWeek": [
+                "https://schema.org/Monday",
                 "https://schema.org/Tuesday",
+                "https://schema.org/Wednesday",
+                "https://schema.org/Thursday",
                 "https://schema.org/Friday",
                 "https://schema.org/Saturday"
               ],
               "opens": "10:00",
               "closes": "18:00"
+            },
+            {
+              "@type": "OpeningHoursSpecification",
+              "dayOfWeek": [
+                "https://schema.org/Sunday"
+              ],
+              "opens": "13:00",
+              "closes": "19:00"
             }
           ],
           "hasOfferCatalog": {

@@ -115,8 +115,8 @@ export const STUDIOS: StudioMeta[] = [
     bookAtLabel: { en: 'Book at Manhattan', ko: '맨해튼 예약하기' },
     address: 'Suite 16 & 25, 94 Gansevoort Street, New York, NY 10014',
     hours: {
-      en: 'Tue, Fri & Sat · 10 AM–6 PM (Closed Sun, Mon, Wed, Thu)',
-      ko: '화·금·토 오전 10시–오후 6시 (일·월·수·목 휴무)',
+      en: 'Mon–Sat · 10 AM–6 PM · Sun · 1 PM–7 PM (Room 2 & Duo: Tue, Fri & Sat)',
+      ko: '월–토 오전 10시–오후 6시 · 일 오후 1시–오후 7시 (Room 2·2인 예약: 화·금·토)',
     },
     bookingUrl: 'https://gift.kheadspawellness.com/book?branch=manhattan',
     directionsUrl:

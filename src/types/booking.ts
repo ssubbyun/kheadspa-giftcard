@@ -65,6 +65,8 @@ export interface BranchConfig {
   hoursLabelKo: string;
   // 0 = Sunday, 1 = Monday ... 6 = Saturday
   weeklyHours: Record<number, BusinessHoursWindow | null>;
+  // Optional per-room weekly schedule keyed by roomId -> dow (0..6) -> window or null
+  roomWeeklyHours?: Record<string, Record<number, BusinessHoursWindow | null>>;
   // Optional date-specific schedule overrides keyed by YYYY-MM-DD (America/New_York)
   dateOverrides?: Record<string, BranchDateOverride>;
 }
@@ -214,6 +216,7 @@ export interface BranchWeeklyScheduleRecord {
   env: 'production' | 'staging' | 'development';
   branchId: BranchId;
   weeklyHours: Record<number, BusinessHoursWindow | null>;
+  roomWeeklyHours?: Record<string, Record<number, BusinessHoursWindow | null>>;
   hoursLabelEn: string;
   hoursLabelKo: string;
   updatedBy: string;
@@ -222,6 +225,7 @@ export interface BranchWeeklyScheduleRecord {
 
 export interface DynamicBranchSchedule {
   weeklyHours?: Record<number, BusinessHoursWindow | null>;
+  roomWeeklyHours?: Record<string, Record<number, BusinessHoursWindow | null>>;
   hoursLabelEn?: string;
   hoursLabelKo?: string;
   dateOverrides?: Record<string, BranchDateOverride | null>;

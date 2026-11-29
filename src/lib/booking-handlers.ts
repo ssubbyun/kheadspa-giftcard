@@ -1019,14 +1019,37 @@ export async function handleAdminBookings(params: {
         if (!isValidBranchId(body.branchId)) {
           return { status: 400, body: { error: '유효하지 않은 지점(branchId)입니다.' } };
         }
-        const rawWeekly = (body.weeklyHours || {}) as Record<string, BusinessHoursWindow | null>;
-        const weeklyHours: Record<number, BusinessHoursWindow | null> = {};
-        for (let dow = 0; dow <= 6; dow += 1) {
-          weeklyHours[dow] = rawWeekly[String(dow)] ?? rawWeekly[dow as unknown as string] ?? null;
+        let weeklyHours: Record<number, BusinessHoursWindow | null> | undefined;
+        if (body.weeklyHours && typeof body.weeklyHours === 'object') {
+          const rawWeekly = body.weeklyHours as Record<string, BusinessHoursWindow | null>;
+          weeklyHours = {};
+          for (let dow = 0; dow <= 6; dow += 1) {
+            weeklyHours[dow] = rawWeekly[String(dow)] ?? rawWeekly[dow as unknown as string] ?? null;
+          }
+        }
+        let roomWeeklyHours:
+          | Record<string, Record<number, BusinessHoursWindow | null>>
+          | undefined;
+        if (body.roomWeeklyHours && typeof body.roomWeeklyHours === 'object') {
+          const rawRooms = body.roomWeeklyHours as Record<
+            string,
+            Record<string, BusinessHoursWindow | null>
+          >;
+          roomWeeklyHours = {};
+          for (const [roomId, rawRoomDays] of Object.entries(rawRooms)) {
+            if (!rawRoomDays || typeof rawRoomDays !== 'object') continue;
+            const days: Record<number, BusinessHoursWindow | null> = {};
+            for (let dow = 0; dow <= 6; dow += 1) {
+              days[dow] =
+                rawRoomDays[String(dow)] ?? rawRoomDays[dow as unknown as string] ?? null;
+            }
+            roomWeeklyHours[roomId] = days;
+          }
         }
         const res = await upsertWeeklySchedule({
           branchId: body.branchId,
           weeklyHours,
+          roomWeeklyHours,
           hoursLabelEn: typeof body.hoursLabelEn === 'string' ? body.hoursLabelEn : undefined,
           hoursLabelKo: typeof body.hoursLabelKo === 'string' ? body.hoursLabelKo : undefined,
           updatedBy:

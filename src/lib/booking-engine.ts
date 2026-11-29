@@ -24,6 +24,7 @@ import {
   applyBookingPromoDiscount,
   buildDefaultOverrideLabels,
   buildWeeklyHoursLabels,
+  computeUnionWeeklyHoursFromRooms,
   formatCentsUsd,
   formatMinutesLabel,
   getBranchDateOverride,
@@ -37,6 +38,7 @@ import {
   getNyCurrentMinutes,
   getNyTodayDateKey,
   getRequiredRoomsForServices,
+  getRoomHoursForDate,
   getSlotKeysForRange,
   getSlotPeriod,
   isForTwoServiceSelection,
@@ -261,6 +263,7 @@ function buildDynamicScheduleMap(
     map[ws.branchId] = {
       ...(map[ws.branchId] || {}),
       weeklyHours: ws.weeklyHours,
+      ...(ws.roomWeeklyHours ? { roomWeeklyHours: ws.roomWeeklyHours } : {}),
       hoursLabelEn: ws.hoursLabelEn,
       hoursLabelKo: ws.hoursLabelKo,
     };
@@ -285,6 +288,21 @@ function buildDynamicScheduleMap(
   return map;
 }
 
+function cloneRoomWeeklyHoursMap(
+  src: Record<string, Record<number, BusinessHoursWindow | null>>
+): Record<string, Record<number, BusinessHoursWindow | null>> {
+  const out: Record<string, Record<number, BusinessHoursWindow | null>> = {};
+  for (const [roomId, days] of Object.entries(src)) {
+    const roomOut: Record<number, BusinessHoursWindow | null> = {};
+    for (let dow = 0; dow <= 6; dow += 1) {
+      const win = days?.[dow] ?? null;
+      roomOut[dow] = win ? { openMin: win.openMin, closeMin: win.closeMin } : null;
+    }
+    out[roomId] = roomOut;
+  }
+  return out;
+}
+
 function cloneDynamicScheduleMap(source: DynamicScheduleMap): DynamicScheduleMap {
   const cloned: DynamicScheduleMap = {};
   for (const key of Object.keys(source) as BranchId[]) {
@@ -292,6 +310,7 @@ function cloneDynamicScheduleMap(source: DynamicScheduleMap): DynamicScheduleMap
     if (!val) continue;
     cloned[key] = {
       ...(val.weeklyHours ? { weeklyHours: { ...val.weeklyHours } } : {}),
+      ...(val.roomWeeklyHours ? { roomWeeklyHours: cloneRoomWeeklyHoursMap(val.roomWeeklyHours) } : {}),
       ...(val.hoursLabelEn !== undefined ? { hoursLabelEn: val.hoursLabelEn } : {}),
       ...(val.hoursLabelKo !== undefined ? { hoursLabelKo: val.hoursLabelKo } : {}),
       ...(val.dateOverrides
@@ -347,8 +366,8 @@ function findScheduleConflictsForBookings(
   const conflicts: ScheduleConflictItem[] = [];
   for (const b of bookings) {
     if (b.status !== 'CONFIRMED' && b.status !== 'HOLD') continue;
-    const hours = getBranchHoursForDate(b.branchId, b.dateKey, candidateScheduleMap);
-    if (!hours) {
+    const branchHours = getBranchHoursForDate(b.branchId, b.dateKey, candidateScheduleMap);
+    if (!branchHours) {
       conflicts.push({
         bookingId: b.id,
         bookingCode: b.bookingCode,
@@ -364,24 +383,8 @@ function findScheduleConflictsForBookings(
       });
       continue;
     }
-    if (b.startMin < hours.openMin || b.startMin + b.durationMin > hours.closeMin) {
-      conflicts.push({
-        bookingId: b.id,
-        bookingCode: b.bookingCode,
-        branchId: b.branchId,
-        dateKey: b.dateKey,
-        roomId: b.roomId,
-        roomName: b.roomName,
-        startMin: b.startMin,
-        durationMin: b.durationMin,
-        customerName: b.customerName,
-        status: b.status,
-        reason: 'outside_hours',
-      });
-      continue;
-    }
-    const openRooms = getBranchRoomsForDate(b.branchId, b.dateKey, candidateScheduleMap);
-    if (!openRooms.some((r) => r.id === b.roomId)) {
+    const roomHours = getRoomHoursForDate(b.branchId, b.roomId, b.dateKey, candidateScheduleMap);
+    if (!roomHours) {
       conflicts.push({
         bookingId: b.id,
         bookingCode: b.bookingCode,
@@ -394,6 +397,22 @@ function findScheduleConflictsForBookings(
         customerName: b.customerName,
         status: b.status,
         reason: 'room_closed',
+      });
+      continue;
+    }
+    if (b.startMin < roomHours.openMin || b.startMin + b.durationMin > roomHours.closeMin) {
+      conflicts.push({
+        bookingId: b.id,
+        bookingCode: b.bookingCode,
+        branchId: b.branchId,
+        dateKey: b.dateKey,
+        roomId: b.roomId,
+        roomName: b.roomName,
+        startMin: b.startMin,
+        durationMin: b.durationMin,
+        customerName: b.customerName,
+        status: b.status,
+        reason: 'outside_hours',
       });
     }
   }
@@ -643,7 +662,8 @@ export async function upsertDateScheduleOverrides(params: {
 
 export async function upsertWeeklySchedule(params: {
   branchId: BranchId;
-  weeklyHours: Record<number, BusinessHoursWindow | null>;
+  weeklyHours?: Record<number, BusinessHoursWindow | null>;
+  roomWeeklyHours?: Record<string, Record<number, BusinessHoursWindow | null>>;
   hoursLabelEn?: string;
   hoursLabelKo?: string;
   updatedBy?: string;
@@ -657,17 +677,48 @@ export async function upsertWeeklySchedule(params: {
   if (!isValidBranchId(params.branchId)) {
     throw new Error('유효하지 않은 지점입니다.');
   }
-  if (!params.weeklyHours || typeof params.weeklyHours !== 'object') {
+  const hasRoomWeekly = Boolean(
+    params.roomWeeklyHours &&
+      typeof params.roomWeeklyHours === 'object' &&
+      Object.keys(params.roomWeeklyHours).length > 0
+  );
+  if (!hasRoomWeekly && (!params.weeklyHours || typeof params.weeklyHours !== 'object')) {
     throw new Error('요일별 영업시간(weeklyHours)이 필요합니다.');
   }
 
-  const normalizedWeekly: Record<number, BusinessHoursWindow | null> = {};
-  for (let dow = 0; dow <= 6; dow += 1) {
-    const rawDay = params.weeklyHours[dow];
-    normalizedWeekly[dow] = rawDay ? validateBusinessHoursWindow(rawDay) : null;
+  let normalizedRoomWeekly:
+    | Record<string, Record<number, BusinessHoursWindow | null>>
+    | undefined;
+  let normalizedWeekly: Record<number, BusinessHoursWindow | null> = {};
+
+  if (hasRoomWeekly && params.roomWeeklyHours) {
+    const branchRooms = getBranchRooms(params.branchId);
+    normalizedRoomWeekly = {};
+    for (const room of branchRooms) {
+      const rawRoom = params.roomWeeklyHours[room.id];
+      if (!rawRoom || typeof rawRoom !== 'object') {
+        throw new Error(`${room.name}의 요일별 영업시간 설정이 필요합니다.`);
+      }
+      const roomDays: Record<number, BusinessHoursWindow | null> = {};
+      for (let dow = 0; dow <= 6; dow += 1) {
+        const rawDay = rawRoom[dow] ?? (rawRoom as Record<string, BusinessHoursWindow | null>)[String(dow)];
+        roomDays[dow] = rawDay ? validateBusinessHoursWindow(rawDay) : null;
+      }
+      normalizedRoomWeekly[room.id] = roomDays;
+    }
+    normalizedWeekly = computeUnionWeeklyHoursFromRooms(params.branchId, normalizedRoomWeekly);
+  } else if (params.weeklyHours) {
+    for (let dow = 0; dow <= 6; dow += 1) {
+      const rawDay = params.weeklyHours[dow];
+      normalizedWeekly[dow] = rawDay ? validateBusinessHoursWindow(rawDay) : null;
+    }
   }
 
-  const autoLabels = buildWeeklyHoursLabels(normalizedWeekly);
+  const autoLabels = buildWeeklyHoursLabels(
+    normalizedWeekly,
+    normalizedRoomWeekly,
+    params.branchId
+  );
   const hoursLabelEn = (params.hoursLabelEn || '').trim() || autoLabels.hoursLabelEn;
   const hoursLabelKo = (params.hoursLabelKo || '').trim() || autoLabels.hoursLabelKo;
   const nowIso = new Date().toISOString();
@@ -675,12 +726,18 @@ export async function upsertWeeklySchedule(params: {
 
   const currentConfig = await getDynamicScheduleConfig(params.branchId);
   const candidateMap = cloneDynamicScheduleMap(currentConfig.scheduleMap);
-  candidateMap[params.branchId] = {
+  const nextBranchDyn = {
     ...(candidateMap[params.branchId] || {}),
     weeklyHours: normalizedWeekly,
     hoursLabelEn,
     hoursLabelKo,
   };
+  if (normalizedRoomWeekly) {
+    nextBranchDyn.roomWeeklyHours = normalizedRoomWeekly;
+  } else {
+    delete nextBranchDyn.roomWeeklyHours;
+  }
+  candidateMap[params.branchId] = nextBranchDyn;
 
   const todayKey = getNyTodayDateKey();
   const activeBookings = await fetchActiveEnvBookings();
@@ -697,6 +754,7 @@ export async function upsertWeeklySchedule(params: {
     env,
     branchId: params.branchId,
     weeklyHours: normalizedWeekly,
+    ...(normalizedRoomWeekly ? { roomWeeklyHours: normalizedRoomWeekly } : {}),
     hoursLabelEn,
     hoursLabelKo,
     updatedBy,
@@ -735,6 +793,7 @@ export async function resetWeeklySchedule(branchId: BranchId): Promise<{
   const candidateMap = cloneDynamicScheduleMap(currentConfig.scheduleMap);
   if (candidateMap[branchId]) {
     delete candidateMap[branchId]!.weeklyHours;
+    delete candidateMap[branchId]!.roomWeeklyHours;
     delete candidateMap[branchId]!.hoursLabelEn;
     delete candidateMap[branchId]!.hoursLabelKo;
   }
@@ -908,6 +967,10 @@ export async function getAvailabilityForDate(params: {
 
     if (!isPastDate && (!isToday || startMin > currentNyMin + 15)) {
       for (const room of rooms) {
+        const roomHours = getRoomHoursForDate(branchId, room.id, dateKey, scheduleMap);
+        if (!roomHours || startMin < roomHours.openMin || startMin + durationMin > roomHours.closeMin) {
+          continue;
+        }
         const hasBookingConflict = activeBookings.some(
           (b) =>
             b.roomId === room.id &&
@@ -1188,6 +1251,10 @@ export async function createConfirmedBooking(params: {
       }[] = [];
 
       for (const room of rooms) {
+        const roomHours = getRoomHoursForDate(params.branchId, room.id, params.dateKey, scheduleMap);
+        if (!roomHours || params.startMin < roomHours.openMin || params.startMin + pricing.durationMin > roomHours.closeMin) {
+          continue;
+        }
         const hasBlock = dayBlocks.some(
           (blk) =>
             blk.roomId === room.id &&
@@ -1318,6 +1385,10 @@ export async function createConfirmedBooking(params: {
 
   const chosenRooms: { id: string; name: string }[] = [];
   for (const room of rooms) {
+    const roomHours = getRoomHoursForDate(params.branchId, room.id, params.dateKey, scheduleMap);
+    if (!roomHours || params.startMin < roomHours.openMin || params.startMin + pricing.durationMin > roomHours.closeMin) {
+      continue;
+    }
     const hasBookingConflict = activeBookings.some(
       (b) =>
         b.roomId === room.id &&
@@ -1829,17 +1900,19 @@ export async function updateBookingAdmin(params: {
         (current.status === 'CANCELED' || current.status === 'NO_SHOW');
 
       if ((anySlotChanged || reactivating) && (targetStatus === 'CONFIRMED' || targetStatus === 'HOLD')) {
-        const activeDateRooms = getBranchRoomsForDate(current.branchId, current.dateKey, scheduleMap);
-        const dateHours = getBranchHoursForDate(current.branchId, current.dateKey, scheduleMap);
         for (const plan of memberPlans) {
-          if (!activeDateRooms.some((r) => r.id === plan.roomObj.id)) {
+          const roomHours = getRoomHoursForDate(
+            plan.member.branchId,
+            plan.roomObj.id,
+            plan.member.dateKey,
+            scheduleMap
+          );
+          if (!roomHours) {
             throw new Error(`선택한 날짜(${plan.member.dateKey})에는 ${plan.roomObj.name}이(가) 운영되지 않습니다.`);
           }
           if (
-            typeof params.newStartMin === 'number' &&
-            (!dateHours ||
-              plan.nextStartMin < dateHours.openMin ||
-              plan.nextStartMin + plan.member.durationMin > dateHours.closeMin)
+            plan.nextStartMin < roomHours.openMin ||
+            plan.nextStartMin + plan.member.durationMin > roomHours.closeMin
           ) {
             throw new Error('지점 영업시간을 벗어난 시간입니다.');
           }
@@ -1988,17 +2061,19 @@ export async function updateBookingAdmin(params: {
     (targetStatus === 'CONFIRMED' || targetStatus === 'HOLD') &&
     (current.status === 'CANCELED' || current.status === 'NO_SHOW');
   if ((anySlotChanged || reactivatingLocal) && (targetStatus === 'CONFIRMED' || targetStatus === 'HOLD')) {
-    const activeDateRooms = getBranchRoomsForDate(current.branchId, current.dateKey, scheduleMap);
-    const dateHours = getBranchHoursForDate(current.branchId, current.dateKey, scheduleMap);
     for (const plan of memberPlans) {
-      if (!activeDateRooms.some((r) => r.id === plan.roomObj.id)) {
+      const roomHours = getRoomHoursForDate(
+        plan.member.branchId,
+        plan.roomObj.id,
+        plan.member.dateKey,
+        scheduleMap
+      );
+      if (!roomHours) {
         throw new Error(`선택한 날짜(${plan.member.dateKey})에는 ${plan.roomObj.name}이(가) 운영되지 않습니다.`);
       }
       if (
-        typeof params.newStartMin === 'number' &&
-        (!dateHours ||
-          plan.nextStartMin < dateHours.openMin ||
-          plan.nextStartMin + plan.member.durationMin > dateHours.closeMin)
+        plan.nextStartMin < roomHours.openMin ||
+        plan.nextStartMin + plan.member.durationMin > roomHours.closeMin
       ) {
         throw new Error('지점 영업시간을 벗어난 시간입니다.');
       }

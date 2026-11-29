@@ -1621,7 +1621,7 @@ export default function BookingClient() {
                         >
                           {requiredRooms > activeDateRoomsCount
                             ? lang === 'ko'
-                              ? `선택하신 날짜(${activeDate})는 ${activeDateRoomsCount}개 방만 특별 오픈되어 2인 동시 시술(for Two)을 예약할 수 없습니다. 1인 시술을 선택하거나 다른 영업일을 선택해 주세요.`
+                              ? `선택하신 날짜(${activeDate})는 ${activeDateRoomsCount}개 방만 운영되어 2인 동시 시술(for Two)을 예약할 수 없습니다. 1인 시술을 선택하거나 다른 영업일을 선택해 주세요.`
                               : `Only ${activeDateRoomsCount} room is open on ${activeDate}, so 2-room 'for Two' treatments are unavailable on this date. Please select a single-guest service or choose another open date.`
                             : lang === 'ko'
                               ? '선택하신 날짜는 금일 영업시간이 종료되었거나 예약 가능한 시간이 모두 마감되었습니다. 위 달력에서 다른 날짜를 선택해 주세요.'
