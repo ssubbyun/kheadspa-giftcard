@@ -277,15 +277,15 @@ export default function GiftCardVoucher({ code, lang, onBack }: GiftCardVoucherP
             </div>
           </div>
 
-          {/* 땡스기빙 $200+ 특전 배너 */}
+          {/* 블랙 프라이데이 $200+ 특전 배너 */}
           {card.initialBalance >= 200 && (
             <div className="p-4 rounded-2xl bg-[#fff8f5] border border-[#e5c9a8] flex items-center gap-3 text-xs text-[#061910]">
               <Sparkles className="w-4 h-4 text-[#775a19] shrink-0" />
               <div>
                 <span className="font-bold text-[#775a19]">
                   {lang === 'ko'
-                    ? '땡스기빙 스페셜 특전 포함 (Korean Aroma Glow Facial Add-On)'
-                    : 'Thanksgiving Special Privilege Included'}
+                    ? '블랙 프라이데이 스페셜 특전 포함 (Korean Aroma Glow Facial Add-On)'
+                    : 'Black Friday Special Privilege Included'}
                 </span>
                 <p className="text-[11px] text-[#424844] mt-0.5">
                   {lang === 'ko'

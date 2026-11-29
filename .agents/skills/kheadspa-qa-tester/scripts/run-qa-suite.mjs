@@ -26,128 +26,6 @@ function listFilesRecursive(dir, extFilter) {
       results.push(full);
     }
   }
-
-  // QA-65: Main-site 12-place Root Revival EN/KO parity (zero stale copy) + Staff POS Sales dual-backend & UI parity
-  check(
-    'QA-65',
-    'Main-site 12-place Root Revival EN/KO parity (zero stale oxygen-jet/LED copy) + Staff POS Sales dual-backend auth/no-store/UI parity',
-    () => {
-      const extractedRaw = readText('main-site/src/data/extracted-data.json');
-      const catalogRaw = readText('src/lib/booking-catalog.ts');
-      const staleRx = /oxygen[- ]jet|two-wavelength LED|device-led|산소 제트|두 가지 파장의 LED/i;
-      if (staleRx.test(extractedRaw)) {
-        throw new Error(`Stale Root Revival copy still found in main-site/src/data/extracted-data.json: ${extractedRaw.match(staleRx)[0]}`);
-      }
-      if (staleRx.test(catalogRaw)) {
-        throw new Error(`Stale Root Revival copy still found in src/lib/booking-catalog.ts: ${catalogRaw.match(staleRx)[0]}`);
-      }
-
-      const data = JSON.parse(extractedRaw);
-      const EXPECTED = {
-        en: {
-          description:
-            'A targeted scalp program for hair-thinning and root concerns, combining a scalp check, tailored scalp care for your hair and scalp type, ampoule application, and scalp stimulation.',
-          included: [
-            'Scalp check & tailored scalp care',
-            'Ampoule application',
-            'Scalp stimulation',
-          ],
-          bestFor:
-            'Targeted hair-thinning and root care combining a scalp check, tailored scalp care, ampoule application, and scalp stimulation.',
-          flow: [
-            'Scalp check',
-            'Tailored scalp care for your hair and scalp type',
-            'Ampoule application',
-            'Scalp stimulation',
-          ],
-        },
-        ko: {
-          description:
-            '모발 가늘어짐과 모근 고민을 위한 집중 두피 프로그램으로, 두피 체크와 모발·두피 타입별 맞춤 케어, 앰플 도포, 두피 자극 케어를 함께 진행합니다.',
-          included: ['두피 체크 및 맞춤 두피 케어', '앰플 도포', '두피 자극 케어'],
-          bestFor:
-            '두피 체크, 맞춤 두피 케어, 앰플 도포, 두피 자극 케어로 모발 가늘어짐과 모근 고민을 집중 관리하고 싶은 분',
-          flow: ['두피 체크', '모발·두피 타입별 맞춤 케어', '앰플 도포', '두피 자극 케어'],
-        },
-      };
-
-      const expectedPrices = { manhattan: '$330', norwood: '$280' };
-      for (const locale of ['en', 'ko']) {
-        const exp = EXPECTED[locale];
-        for (const branch of ['manhattan', 'norwood']) {
-          const menuItem = data.menus[locale][branch].groups[0].services[3];
-          const subItem = data.subpages[locale][branch].catalogGroups[0].items[3];
-          const ldItem =
-            data.jsonLd[`${locale}-${branch}`]['@graph'][1].hasOfferCatalog.itemListElement[0]
-              .itemListElement[3].itemOffered;
-
-          for (const [label, item] of [
-            [`menus.${locale}.${branch}`, menuItem],
-            [`subpages.${locale}.${branch}`, subItem],
-          ]) {
-            if (item.priceValue !== expectedPrices[branch]) {
-              throw new Error(`${label} price mutated: expected ${expectedPrices[branch]}, got ${item.priceValue}`);
-            }
-            if (item.description !== exp.description) {
-              throw new Error(`${label} description mismatch`);
-            }
-            if (JSON.stringify(item.included) !== JSON.stringify(exp.included)) {
-              throw new Error(`${label} included mismatch`);
-            }
-            if (item.bestFor !== exp.bestFor) {
-              throw new Error(`${label} bestFor mismatch`);
-            }
-            if (JSON.stringify(item.flow) !== JSON.stringify(exp.flow)) {
-              throw new Error(`${label} flow mismatch`);
-            }
-            if (item.flow.some((step) => /^\d+\.\s*/.test(step))) {
-              throw new Error(`${label} flow must not contain numeric prefixes`);
-            }
-          }
-
-          if (ldItem.description !== exp.description) {
-            throw new Error(`jsonLd.${locale}-${branch} description mismatch`);
-          }
-        }
-      }
-
-      // Dual-backend /api/gift-cards/sales auth + no-store + UI parity
-      const nextSalesRoute = readText('src/app/api/gift-cards/sales/route.ts');
-      const fnSrc = readText('functions/src/index.ts');
-      const staffTerminalSrc = readText('src/components/StaffTerminal.tsx');
-      const salesCompSrc = readText('src/components/GiftCardSalesHistory.tsx');
-
-      for (const token of ['verifyStaffAuth', 'no-store', 'handleListGiftCardSales', 'export async function GET', 'export async function POST']) {
-        if (!nextSalesRoute.includes(token)) {
-          throw new Error(`src/app/api/gift-cards/sales/route.ts missing required token: ${token}`);
-        }
-      }
-      for (const token of ["'/api/gift-cards/sales'", 'verifyStaffPin', 'handleListGiftCardSales']) {
-        if (!fnSrc.includes(token)) {
-          throw new Error(`functions/src/index.ts missing required sales token: ${token}`);
-        }
-      }
-      if (!staffTerminalSrc.includes('GiftCardSalesHistory') || !staffTerminalSrc.includes('staff-sales-tab')) {
-        throw new Error('StaffTerminal.tsx must wire GiftCardSalesHistory tab (staff-sales-tab)');
-      }
-      for (const token of [
-        "fetch('/api/gift-cards/sales'",
-        "method: 'POST'",
-        'item.maskedCode',
-        'sales-toggle-code',
-        'sales-pagination',
-        'lg:hidden',
-      ]) {
-        if (!salesCompSrc.includes(token)) {
-          throw new Error(`GiftCardSalesHistory.tsx missing required token: ${token}`);
-        }
-      }
-      if (/export.*csv|text\/csv|\.xlsx|excel/i.test(salesCompSrc)) {
-        throw new Error('GiftCardSalesHistory.tsx must not include out-of-scope CSV/Excel export');
-      }
-    }
-  );
-
   return results;
 }
 
@@ -676,7 +554,7 @@ async function runTests() {
     }
   });
 
-  await test('QA-35', 'Booking v2: 15% promo (through Nov 30), add-on matching, for-two 2x/215m, and v2-10q intake validation', async () => {
+  await test('QA-35', 'Booking v2: 15% promo (through Nov 30), add-on matching, for-two 2x/125m, and v2-10q intake validation', async () => {
     const nov25Ms = Date.UTC(2026, 10, 25, 16, 0, 0);
     const dec01Ms = Date.UTC(2026, 11, 1, 16, 0, 0);
 
@@ -709,7 +587,7 @@ async function runTests() {
     assert.strictEqual(expiredPricing.discountCents, 0);
     assert.strictEqual(expiredPricing.promoApplied, null);
 
-    // 2. For Two 2x Add-on price (+$180 Manhattan, +$120 Fort Lee) & 200m + 15m = 215m occupancy
+    // 2. For Two 2x Add-on price (+$180 Manhattan, +$120 Fort Lee) & 90m + 20m + 15m = 125m occupancy
     const forTwoManhattan = mod.calculateBookingPricing({
       branchId: 'manhattan',
       serviceIds: ['service-head-spa-for-two', 'service-addon-dewy-glow-facial'],
@@ -717,7 +595,7 @@ async function runTests() {
     });
     assert.strictEqual(forTwoManhattan.originalSubtotalCents, 68000);
     assert.strictEqual(forTwoManhattan.subtotalCents, 57800);
-    assert.strictEqual(forTwoManhattan.durationMin + forTwoManhattan.bufferMin, 215);
+    assert.strictEqual(forTwoManhattan.durationMin + forTwoManhattan.bufferMin, 125);
 
     const forTwoFortLee = mod.calculateBookingPricing({
       branchId: 'fort-lee',
@@ -962,6 +840,1063 @@ async function runTests() {
     }
   });
 
+  await test('QA-52', 'Same-day online booking is blocked in America/New_York with (551) 305-4770 notice while admin walk-in stays allowed', async () => {
+    const prevEnv = process.env.APP_ENV;
+    const prevPubEnv = process.env.NEXT_PUBLIC_APP_ENV;
+    const prevFlag = process.env.NEXT_PUBLIC_INTERNAL_BOOKING_ENABLED;
+    const todayKey = mod.getNyTodayDateKey();
+    let todayWasHolidayClosed = false;
+    try {
+      process.env.APP_ENV = 'staging';
+      process.env.NEXT_PUBLIC_APP_ENV = 'staging';
+      process.env.NEXT_PUBLIC_INTERNAL_BOOKING_ENABLED = 'true';
+
+      todayWasHolidayClosed = mod.isBranchClosedOnDate('fort-lee', todayKey);
+      if (todayWasHolidayClosed) {
+        await mod.handleAdminBookings({
+          method: 'POST',
+          body: {
+            type: 'schedule_override',
+            branchId: 'fort-lee',
+            dateKey: todayKey,
+            mode: 'inherit_weekly',
+          },
+        });
+      }
+
+      // 1. Availability API blocks today by default and returns studio phone metadata (Fort Lee is open daily)
+      const availToday = await mod.getAvailabilityForDate({
+        branchId: 'fort-lee',
+        dateKey: todayKey,
+        durationMin: 60,
+      });
+      assert.strictEqual(availToday.sameDayBlocked, true);
+      assert.strictEqual(availToday.slots.length, 0);
+      assert.strictEqual(availToday.contactPhoneDisplay, '(551) 305-4770');
+      assert.strictEqual(availToday.contactPhoneE164, '+15513054770');
+
+      const handlerAvailToday = await mod.handleGetAvailability({
+        branchId: 'fort-lee',
+        date: todayKey,
+        durationMin: '60',
+      });
+      assert.strictEqual(handlerAvailToday.status, 200);
+      assert.strictEqual(handlerAvailToday.body.sameDayBlocked, true);
+      assert.strictEqual(handlerAvailToday.body.slots.length, 0);
+
+      // 2. Payment intent & confirm handlers block today with SAME_DAY_BOOKING_BLOCKED
+      const piRes = await mod.handleCreateBookingPaymentIntent({
+        branchId: 'fort-lee',
+        dateKey: todayKey,
+        serviceIds: ['service-stillness-ritual'],
+        customerEmail: 'sameday@example.com',
+        demoMode: true,
+      });
+      assert.strictEqual(piRes.status, 400);
+      assert.strictEqual(piRes.body.code, 'SAME_DAY_BOOKING_BLOCKED');
+
+      const confirmRes = await mod.handleConfirmBooking({
+        branchId: 'fort-lee',
+        dateKey: todayKey,
+        startMin: 660,
+        serviceIds: ['service-stillness-ritual'],
+        customerName: 'Same Day Tester',
+        customerEmail: 'sameday@example.com',
+        customerPhone: '5513054770',
+      });
+      assert.strictEqual(confirmRes.status, 400);
+      assert.strictEqual(confirmRes.body.code, 'SAME_DAY_BOOKING_BLOCKED');
+
+      // 3. Engine rejects online same-day booking, but allows admin manual_booking (allowSameDay: true)
+      let rejectedCode = '';
+      try {
+        await mod.createConfirmedBooking({
+          branchId: 'fort-lee',
+          dateKey: todayKey,
+          startMin: 660,
+          serviceIds: ['service-stillness-ritual'],
+          customerName: 'Same Day Online',
+          customerEmail: 'sameday-online@example.com',
+          customerPhone: '5513054770',
+          emailVerified: true,
+          intake: {
+            formVersion: 'v2-10q',
+            answers: {},
+            consentElectronic: true,
+            signatureDataUrl: 'data:image/png;base64,TEST',
+            signedAtIso: new Date().toISOString(),
+          },
+          paymentMethod: 'demo',
+          totalChargedCents: 0,
+          idempotencyKey: 'qa52_online_today_' + Date.now(),
+          policyAcceptedAtIso: new Date().toISOString(),
+        });
+      } catch (err) {
+        rejectedCode = err.code || '';
+      }
+      assert.strictEqual(rejectedCode, 'SAME_DAY_BOOKING_BLOCKED');
+
+      const adminWalkIn = await mod.handleAdminBookings({
+        method: 'POST',
+        body: {
+          type: 'manual_booking',
+          branchId: 'fort-lee',
+          dateKey: todayKey,
+          startMin: 660,
+          serviceIds: ['service-stillness-ritual'],
+          customerName: 'Walk-in Today Guest',
+          customerEmail: 'walkin-today@example.com',
+        },
+      });
+      assert.strictEqual(adminWalkIn.status, 200);
+      assert.strictEqual(adminWalkIn.body.ok, true);
+      assert.strictEqual(adminWalkIn.body.booking.dateKey, todayKey);
+      if (todayWasHolidayClosed && adminWalkIn.body?.booking?.id) {
+        await mod.handleAdminBookings({
+          method: 'PATCH',
+          body: { bookingId: adminWalkIn.body.booking.id, newStatus: 'CANCELED' },
+        });
+      }
+    } finally {
+      if (todayWasHolidayClosed) {
+        const resetRes = await mod.handleAdminBookings({
+          method: 'POST',
+          body: {
+            type: 'schedule_override',
+            branchId: 'fort-lee',
+            dateKey: todayKey,
+            mode: 'reset',
+          },
+        });
+        assert.strictEqual(resetRes.status, 200);
+      }
+      if (prevEnv === undefined) delete process.env.APP_ENV;
+      else process.env.APP_ENV = prevEnv;
+      if (prevPubEnv === undefined) delete process.env.NEXT_PUBLIC_APP_ENV;
+      else process.env.NEXT_PUBLIC_APP_ENV = prevPubEnv;
+      if (prevFlag === undefined) delete process.env.NEXT_PUBLIC_INTERNAL_BOOKING_ENABLED;
+      else process.env.NEXT_PUBLIC_INTERNAL_BOOKING_ENABLED = prevFlag;
+    }
+  });
+
+  await test('QA-53', 'for Two 90m: Manhattan/Fort Lee auto-book 2 rooms ($0 companion), Norwood excludes all 3 for-Two menus & blocks APIs, synced cancel/move/swap & accurate admin summary', async () => {
+    const prevEnv = process.env.APP_ENV;
+    const prevPubEnv = process.env.NEXT_PUBLIC_APP_ENV;
+    const prevFlag = process.env.NEXT_PUBLIC_INTERNAL_BOOKING_ENABLED;
+    try {
+      process.env.APP_ENV = 'staging';
+      process.env.NEXT_PUBLIC_APP_ENV = 'staging';
+      process.env.NEXT_PUBLIC_INTERNAL_BOOKING_ENABLED = 'true';
+
+      // 1. All 3 for Two services are 90 min, excluded from Norwood, and require 2 rooms consistently
+      const forTwoIds = [
+        'service-head-spa-for-two',
+        'service-signature-sculpt-lift-glow-for-two',
+        'service-complete-body-master-for-two',
+      ];
+      for (const id of forTwoIds) {
+        const svc = mod.BOOKING_SERVICES.find((s) => s.id === id);
+        assert.ok(svc, 'Missing for-two service: ' + id);
+        assert.strictEqual(svc.durationMin, 90, id + ' must have durationMin 90');
+        assert.strictEqual(svc.branchIds.includes('norwood'), false, id + ' must not include norwood');
+        assert.strictEqual(svc.priceCentsByBranch.norwood, undefined, id + ' must not have norwood pricing');
+      }
+      const norwoodForTwo = mod.getServicesForBranch('norwood').filter((s) => s.isForTwo);
+      assert.strictEqual(norwoodForTwo.length, 0, 'Norwood catalog must contain zero for-Two services');
+      assert.strictEqual(mod.isForTwoSupportedAtBranch('manhattan'), true);
+      assert.strictEqual(mod.isForTwoSupportedAtBranch('fort-lee'), true);
+      assert.strictEqual(mod.isForTwoSupportedAtBranch('norwood'), false);
+      assert.strictEqual(mod.getRequiredRoomsForServices('manhattan', ['service-head-spa-for-two']), 2);
+      assert.strictEqual(mod.getRequiredRoomsForServices('fort-lee', ['service-signature-sculpt-lift-glow-for-two']), 2);
+      assert.strictEqual(mod.getRequiredRoomsForServices('norwood', ['service-complete-body-master-for-two']), 2);
+      assert.strictEqual(mod.getRequiredRoomsForServices('manhattan', ['service-the-reset']), 1);
+
+      const futureDate = '2026-12-11'; // Friday (open day for Manhattan)
+      const baseIntake = {
+        formVersion: 'v2-10q',
+        answers: { q4_scalp_type: 'Balanced', q8_allergies: 'No', q9_focus_notes: 'No', q10_drying: 'Self-Dry' },
+        consentElectronic: true,
+        signatureDataUrl: 'data:image/png;base64,DUO_PRIMARY_SIG',
+        signedAtIso: '2026-11-24T00:00:00.000Z',
+      };
+
+      // 2. Book 1 regular guest at 10:00 AM (600m) in Manhattan -> fills Room 1, leaves 1 room free
+      const soloRes = await mod.createConfirmedBooking({
+        branchId: 'manhattan',
+        dateKey: futureDate,
+        startMin: 600,
+        serviceIds: ['service-the-reset'],
+        customerName: 'Solo Guest',
+        customerEmail: 'solo@example.com',
+        customerPhone: '5513054771',
+        emailVerified: true,
+        intake: baseIntake,
+        paymentMethod: 'card_on_file',
+        paymentStatus: 'card_on_file',
+        totalChargedCents: 0,
+        idempotencyKey: 'qa53_solo_' + Date.now(),
+        policyAcceptedAtIso: '2026-11-24T00:00:00.000Z',
+      });
+      assert.strictEqual(soloRes.companionBookings.length, 0);
+
+      // 3. Availability for 2 rooms at 10:00 AM is blocked (only 1 room left), while 12:00 PM (720m) is available (2 rooms free)
+      const avail2Rooms = await mod.getAvailabilityForDate({
+        branchId: 'manhattan',
+        dateKey: futureDate,
+        durationMin: 90,
+        requiredRooms: 2,
+      });
+      const slot10am = avail2Rooms.slots.find((s) => s.startMin === 600);
+      const slot12pm = avail2Rooms.slots.find((s) => s.startMin === 720);
+      assert.strictEqual(slot10am.availableRoomsCount, 1);
+      assert.strictEqual(slot10am.available, false);
+      assert.strictEqual(slot12pm.availableRoomsCount, 2);
+      assert.strictEqual(slot12pm.available, true);
+
+      // Attempting for-two at 10:00 AM must throw SLOT_UNAVAILABLE without creating a partial booking
+      let conflictErrCode = '';
+      try {
+        await mod.createConfirmedBooking({
+          branchId: 'manhattan',
+          dateKey: futureDate,
+          startMin: 600,
+          serviceIds: ['service-head-spa-for-two'],
+          customerName: 'Blocked Duo',
+          customerEmail: 'blocked-duo@example.com',
+          customerPhone: '5513054772',
+          emailVerified: true,
+          intake: baseIntake,
+          paymentMethod: 'card_on_file',
+          paymentStatus: 'card_on_file',
+          totalChargedCents: 0,
+          idempotencyKey: 'qa53_duo_fail_' + Date.now(),
+          policyAcceptedAtIso: '2026-11-24T00:00:00.000Z',
+        });
+      } catch (err) {
+        conflictErrCode = err.code || '';
+      }
+      assert.strictEqual(conflictErrCode, 'SLOT_UNAVAILABLE');
+
+      // 4. Book for-two at 12:00 PM (720m) in Manhattan -> Primary + $0 Companion in Room 1 & Room 2
+      const duoRes = await mod.createConfirmedBooking({
+        branchId: 'manhattan',
+        dateKey: futureDate,
+        startMin: 720,
+        serviceIds: ['service-head-spa-for-two'],
+        customerName: 'Duo Primary Guest',
+        customerEmail: 'duo@example.com',
+        customerPhone: '5513054773',
+        emailVerified: true,
+        intake: baseIntake,
+        paymentMethod: 'card_on_file',
+        paymentStatus: 'card_on_file',
+        stripeSetupIntentId: 'seti_demo_duo_001',
+        totalChargedCents: 0,
+        idempotencyKey: 'qa53_duo_ok_' + Date.now(),
+        policyAcceptedAtIso: '2026-11-24T00:00:00.000Z',
+      });
+      assert.strictEqual(duoRes.booking.durationMin, 90);
+      assert.strictEqual(duoRes.booking.occupiedEndMin, 825); // 720 + 90 + 15
+      assert.strictEqual(duoRes.booking.bookingRole, 'primary');
+      assert.strictEqual(duoRes.companionBookings.length, 1);
+
+      const comp = duoRes.companionBookings[0];
+      assert.strictEqual(comp.bookingRole, 'companion');
+      assert.strictEqual(comp.parentBookingId, duoRes.booking.id);
+      assert.strictEqual(comp.bookingCode, duoRes.booking.bookingCode + '-2');
+      assert.notStrictEqual(comp.roomId, duoRes.booking.roomId);
+      assert.strictEqual(comp.durationMin, 90);
+      assert.strictEqual(comp.subtotalCents, 0);
+      assert.strictEqual(comp.totalChargedCents, 0);
+      assert.strictEqual(comp.stripeSetupIntentId, undefined);
+
+      // Lookup by companion code resolves cleanly to Primary
+      const lookedUp = await mod.lookupBookingByCode(comp.bookingCode, 'duo@example.com');
+      assert.ok(lookedUp);
+      assert.strictEqual(lookedUp.id, duoRes.booking.id);
+
+      // 5. Admin GET summary counts actual bookings (solo + duo = 2, NOT 3) & exact revenue without double-counting
+      const adminGet = await mod.handleAdminBookings({
+        method: 'GET',
+        dateKey: futureDate,
+        branchId: 'manhattan',
+      });
+      assert.strictEqual(adminGet.status, 200);
+      assert.strictEqual(adminGet.body.bookings.length, 3); // 3 room cards (Solo + Duo Primary + Duo Companion)
+      assert.strictEqual(adminGet.body.summary.activeCount, 2); // 2 actual bookings
+      assert.strictEqual(adminGet.body.summary.occupiedRoomSlots, 3);
+      assert.strictEqual(
+        adminGet.body.summary.totalRevenueCents,
+        soloRes.booking.subtotalCents + duoRes.booking.subtotalCents
+      );
+
+      // 6. Admin time-move shifts BOTH primary & companion together; room-move swaps Room 1 <-> Room 2
+      const origPrimaryRoom = duoRes.booking.roomId;
+      const origCompRoom = comp.roomId;
+      await mod.updateBookingAdmin({ bookingId: duoRes.booking.id, newStartMin: 780 }); // 1:00 PM
+      const movedPrimary = await mod.getBookingById(duoRes.booking.id);
+      const movedComp = await mod.getBookingById(comp.id);
+      assert.strictEqual(movedPrimary.startMin, 780);
+      assert.strictEqual(movedComp.startMin, 780);
+
+      await mod.updateBookingAdmin({ bookingId: duoRes.booking.id, newRoomId: origCompRoom });
+      const swappedPrimary = await mod.getBookingById(duoRes.booking.id);
+      const swappedComp = await mod.getBookingById(comp.id);
+      assert.strictEqual(swappedPrimary.roomId, origCompRoom);
+      assert.strictEqual(swappedComp.roomId, origPrimaryRoom);
+
+      // 7. Cancel primary -> cancels BOTH primary and companion together, freeing both rooms
+      await mod.cancelBooking({
+        bookingCode: duoRes.booking.bookingCode,
+        email: 'duo@example.com',
+        reason: 'QA Duo Cancel',
+      });
+      assert.strictEqual((await mod.getBookingById(duoRes.booking.id)).status, 'CANCELED');
+      assert.strictEqual((await mod.getBookingById(comp.id)).status, 'CANCELED');
+
+      const availAfterCancel = await mod.getAvailabilityForDate({
+        branchId: 'manhattan',
+        dateKey: futureDate,
+        durationMin: 90,
+        requiredRooms: 2,
+      });
+      assert.strictEqual(availAfterCancel.slots.find((s) => s.startMin === 780).available, true);
+
+      // 8. Fort Lee manual walk-in for Two creates 2 rooms (Primary + $0 Companion)
+      const flWalkIn = await mod.handleAdminBookings({
+        method: 'POST',
+        body: {
+          type: 'manual_booking',
+          branchId: 'fort-lee',
+          dateKey: futureDate,
+          startMin: 600,
+          serviceIds: ['service-signature-sculpt-lift-glow-for-two'],
+          customerName: 'Fort Lee Duo Walk-in',
+        },
+      });
+      assert.strictEqual(flWalkIn.status, 200);
+      assert.strictEqual(flWalkIn.body.booking.durationMin, 90);
+      assert.strictEqual(flWalkIn.body.companionBookings.length, 1);
+      assert.strictEqual(flWalkIn.body.companionBookings[0].subtotalCents, 0);
+
+      // 9. Norwood rejects ALL 3 for Two services across availability, payment-intent, confirm, and admin walk-in APIs
+      for (const forTwoId of forTwoIds) {
+        const nwAvail = await mod.handleGetAvailability({
+          branchId: 'norwood',
+          date: futureDate,
+          durationMin: '90',
+          serviceIds: forTwoId,
+        });
+        assert.strictEqual(nwAvail.status, 400, 'Norwood availability must reject ' + forTwoId);
+        assert.strictEqual(nwAvail.body.code, 'FOR_TWO_NOT_SUPPORTED_AT_BRANCH');
+
+        const nwPi = await mod.handleCreateBookingPaymentIntent({
+          branchId: 'norwood',
+          dateKey: futureDate,
+          serviceIds: [forTwoId],
+          customerEmail: 'nw-duo@example.com',
+          demoMode: true,
+        });
+        assert.strictEqual(nwPi.status, 400, 'Norwood payment-intent must reject ' + forTwoId);
+        assert.strictEqual(nwPi.body.code, 'FOR_TWO_NOT_SUPPORTED_AT_BRANCH');
+
+        const nwConfirm = await mod.handleConfirmBooking({
+          branchId: 'norwood',
+          dateKey: futureDate,
+          startMin: 600,
+          serviceIds: [forTwoId],
+          customerName: 'Norwood Duo Blocked',
+          customerEmail: 'nw-duo@example.com',
+          customerPhone: '5513054770',
+        });
+        assert.strictEqual(nwConfirm.status, 400, 'Norwood confirm must reject ' + forTwoId);
+        assert.strictEqual(nwConfirm.body.code, 'FOR_TWO_NOT_SUPPORTED_AT_BRANCH');
+
+        const nwWalkIn = await mod.handleAdminBookings({
+          method: 'POST',
+          body: {
+            type: 'manual_booking',
+            branchId: 'norwood',
+            dateKey: futureDate,
+            startMin: 600,
+            serviceIds: [forTwoId],
+            customerName: 'Norwood Duo Walk-in Blocked',
+          },
+        });
+        assert.strictEqual(nwWalkIn.status, 400, 'Norwood admin walk-in must reject ' + forTwoId);
+        assert.strictEqual(nwWalkIn.body.code, 'FOR_TWO_NOT_SUPPORTED_AT_BRANCH');
+      }
+    } finally {
+      if (prevEnv === undefined) delete process.env.APP_ENV;
+      else process.env.APP_ENV = prevEnv;
+      if (prevPubEnv === undefined) delete process.env.NEXT_PUBLIC_APP_ENV;
+      else process.env.NEXT_PUBLIC_APP_ENV = prevPubEnv;
+      if (prevFlag === undefined) delete process.env.NEXT_PUBLIC_INTERNAL_BOOKING_ENABLED;
+      else process.env.NEXT_PUBLIC_INTERNAL_BOOKING_ENABLED = prevFlag;
+    }
+  });
+
+  await test('QA-55', 'AI scalp diagnostic copy removed across catalog & Manhattan 2 rooms open ONLY Tue/Fri/Sat (10-18), closed Sun/Mon/Wed/Thu', async () => {
+    const prevEnv = process.env.APP_ENV;
+    const prevPubEnv = process.env.NEXT_PUBLIC_APP_ENV;
+    const prevFlag = process.env.NEXT_PUBLIC_INTERNAL_BOOKING_ENABLED;
+    try {
+      process.env.APP_ENV = 'staging';
+      process.env.NEXT_PUBLIC_APP_ENV = 'staging';
+      process.env.NEXT_PUBLIC_INTERNAL_BOOKING_ENABLED = 'true';
+
+      // 1. Exact updated description for The Unwind (70 min) and zero AI diagnostic copy across all services
+      const unwind = mod.BOOKING_SERVICES.find((s) => s.id === 'service-the-unwind');
+      assert.ok(unwind, 'Missing service-the-unwind');
+      assert.strictEqual(
+        unwind.descriptionEn,
+        'Our most popular signature Korean head spa experience. Begins with warm décolleté, shoulder, and upper trapezius tension release. Features deep botanical scalp exfoliation with gentle nano-steam, relaxing acupressure massage, deep foam cleanse, restorative hair mask, extended Golden Halo waterfall immersion, and rebalancing scalp tonic. Includes basic hair rough dry.'
+      );
+      const bannedPattern = /AI scalp|scalp diagnostic|scalp analysis|follicle mapping|AI 두피|두피 정밀 진단|두피 진단|두피 분석|모낭 매핑/i;
+      for (const svc of mod.BOOKING_SERVICES) {
+        assert.ok(!bannedPattern.test(svc.descriptionEn), 'Banned diagnostic copy in EN: ' + svc.id);
+        assert.ok(!bannedPattern.test(svc.descriptionKo), 'Banned diagnostic copy in KO: ' + svc.id);
+        for (const step of svc.processSteps || []) {
+          assert.ok(!bannedPattern.test(step), 'Banned diagnostic copy in processSteps: ' + svc.id + ' -> ' + step);
+        }
+      }
+
+      // 2. Manhattan weeklyHours: Tue(2), Fri(5), Sat(6) 10:00-18:00; Sun(0)/Mon(1)/Wed(3)/Thu(4) null
+      const mh = mod.BRANCHES.manhattan;
+      assert.strictEqual(mh.weeklyHours[0], null);
+      assert.strictEqual(mh.weeklyHours[1], null);
+      assert.deepStrictEqual(mh.weeklyHours[2], { openMin: 600, closeMin: 1080 });
+      assert.strictEqual(mh.weeklyHours[3], null);
+      assert.strictEqual(mh.weeklyHours[4], null);
+      assert.deepStrictEqual(mh.weeklyHours[5], { openMin: 600, closeMin: 1080 });
+      assert.deepStrictEqual(mh.weeklyHours[6], { openMin: 600, closeMin: 1080 });
+      assert.strictEqual(mod.BRANCHES['fort-lee'].weeklyHours[6].closeMin, 1080);
+      assert.strictEqual(mod.BRANCHES.norwood.weeklyHours[6].closeMin, 1080);
+
+      // 3. Closed days (Sun 2026-12-06, Mon 2026-12-07, Wed 2026-12-09, Thu 2026-12-10) return closed=true & block all APIs
+      const closedDates = ['2026-12-06', '2026-12-07', '2026-12-09', '2026-12-10'];
+      for (const dk of closedDates) {
+        assert.strictEqual(mod.isBranchClosedOnDate('manhattan', dk), true, dk + ' must be closed');
+        const avail = await mod.getAvailabilityForDate({
+          branchId: 'manhattan',
+          dateKey: dk,
+          durationMin: 70,
+        });
+        assert.strictEqual(avail.closed, true, dk + ' availability must be closed');
+        assert.strictEqual(avail.slots.length, 0, dk + ' must have 0 slots');
+
+        const piClosed = await mod.handleCreateBookingPaymentIntent({
+          branchId: 'manhattan',
+          dateKey: dk,
+          serviceIds: ['service-the-unwind'],
+          customerEmail: 'closed@example.com',
+          demoMode: true,
+        });
+        assert.strictEqual(piClosed.status, 400);
+        assert.strictEqual(piClosed.body.code, 'BRANCH_CLOSED_DAY');
+
+        const confirmClosed = await mod.handleConfirmBooking({
+          branchId: 'manhattan',
+          dateKey: dk,
+          startMin: 660,
+          serviceIds: ['service-the-unwind'],
+          customerName: 'Closed Day Guest',
+          customerEmail: 'closed@example.com',
+          customerPhone: '5513054770',
+        });
+        assert.strictEqual(confirmClosed.status, 400);
+        assert.strictEqual(confirmClosed.body.code, 'BRANCH_CLOSED_DAY');
+
+        const walkInClosed = await mod.handleAdminBookings({
+          method: 'POST',
+          body: {
+            type: 'manual_booking',
+            branchId: 'manhattan',
+            dateKey: dk,
+            startMin: 660,
+            serviceIds: ['service-the-unwind'],
+            customerName: 'Closed Walk-in',
+          },
+        });
+        assert.strictEqual(walkInClosed.status, 400);
+        assert.strictEqual(walkInClosed.body.code, 'BRANCH_CLOSED_DAY');
+      }
+
+      // 4. Open days: Tue (2026-12-08), Fri (2026-12-11), Sat (2026-12-12) all 10:00-18:00 with both Manhattan rooms open
+      const tueAvail = await mod.getAvailabilityForDate({
+        branchId: 'manhattan',
+        dateKey: '2026-12-08',
+        durationMin: 60,
+      });
+      assert.strictEqual(tueAvail.closed, false);
+      assert.strictEqual(tueAvail.slots[0].startMin, 600);
+      assert.strictEqual(tueAvail.slots[0].availableRoomsCount, 2);
+      assert.strictEqual(tueAvail.slots[tueAvail.slots.length - 1].startMin, 1020); // 5:00 PM (ends 6:00 PM)
+
+      const satAvail = await mod.getAvailabilityForDate({
+        branchId: 'manhattan',
+        dateKey: '2026-12-12',
+        durationMin: 60,
+      });
+      assert.strictEqual(satAvail.closed, false);
+      assert.strictEqual(satAvail.slots[0].startMin, 600);
+      assert.strictEqual(satAvail.slots[0].availableRoomsCount, 2);
+      const satLast = satAvail.slots[satAvail.slots.length - 1];
+      assert.strictEqual(satLast.startMin, 1020); // 5:00 PM (ends 6:00 PM)
+      assert.strictEqual(satLast.available, true);
+
+      // Saturday 90-min for Two: last slot 4:30 PM (990 -> ends 6:00 PM), both rooms open
+      const satForTwoAvail = await mod.getAvailabilityForDate({
+        branchId: 'manhattan',
+        dateKey: '2026-12-12',
+        durationMin: 90,
+        requiredRooms: 2,
+      });
+      assert.strictEqual(satForTwoAvail.closed, false);
+      assert.strictEqual(satForTwoAvail.slots[satForTwoAvail.slots.length - 1].startMin, 990); // 4:30 PM (ends 6:00 PM)
+
+      // Saturday after 6:00 PM cutoff (e.g. 5:00 PM 70-min -> ends 6:10 PM, and 6:30 PM 70-min) must be rejected
+      await assert.rejects(
+        () =>
+          mod.createConfirmedBooking({
+            branchId: 'manhattan',
+            dateKey: '2026-12-12',
+            startMin: 1020, // 5:00 PM + 70 min -> 6:10 PM > 6:00 PM
+            serviceIds: ['service-the-unwind'],
+            customerName: 'Sat Late Guest',
+            customerEmail: 'satlate@example.com',
+            customerPhone: '5513054779',
+            emailVerified: true,
+            intake: {
+              formVersion: 'v2-10q',
+              answers: {},
+              consentElectronic: true,
+              signatureDataUrl: 'data:image/png;base64,SAT_LATE',
+              signedAtIso: '2026-11-24T00:00:00.000Z',
+            },
+            paymentMethod: 'card_on_file',
+            paymentStatus: 'card_on_file',
+            totalChargedCents: 0,
+            idempotencyKey: 'qa55_sat_late_' + Date.now(),
+            policyAcceptedAtIso: '2026-11-24T00:00:00.000Z',
+          }),
+        /영업시간|outside|hours/i
+      );
+      const satLateWalkIn = await mod.handleAdminBookings({
+        method: 'POST',
+        body: {
+          type: 'manual_booking',
+          branchId: 'manhattan',
+          dateKey: '2026-12-12',
+          startMin: 1110, // 6:30 PM -> past 6:00 PM closing
+          serviceIds: ['service-the-unwind'],
+          customerName: 'Sat Late Walk-in',
+        },
+      });
+      assert.strictEqual(satLateWalkIn.status, 400);
+
+      // Book a valid Saturday slot within 6:00 PM closing (4:45 PM = 1005 for 70-min -> ends 5:55 PM <= 6:00 PM) -> succeeds
+      const satValidBooking = await mod.createConfirmedBooking({
+        branchId: 'manhattan',
+        dateKey: '2026-12-12',
+        startMin: 1005,
+        serviceIds: ['service-the-unwind'], // 70 min -> ends 5:55 PM <= 6:00 PM
+        customerName: 'Sat Valid Guest',
+        customerEmail: 'satvalid@example.com',
+        customerPhone: '5513054779',
+        emailVerified: true,
+        intake: {
+          formVersion: 'v2-10q',
+          answers: {},
+          consentElectronic: true,
+          signatureDataUrl: 'data:image/png;base64,SAT_SIG',
+          signedAtIso: '2026-11-24T00:00:00.000Z',
+        },
+        paymentMethod: 'card_on_file',
+        paymentStatus: 'card_on_file',
+        totalChargedCents: 0,
+        idempotencyKey: 'qa55_sat_valid_' + Date.now(),
+        policyAcceptedAtIso: '2026-11-24T00:00:00.000Z',
+      });
+      assert.strictEqual(satValidBooking.booking.dateKey, '2026-12-12');
+      assert.strictEqual(satValidBooking.booking.startMin, 1005);
+
+      // 5. Next open date helper jumps across closed days accurately
+      assert.strictEqual(mod.getNextOpenDateKey('manhattan', '2026-12-07', false), '2026-12-08'); // Mon -> Tue
+      assert.strictEqual(mod.getNextOpenDateKey('manhattan', '2026-12-08', false), '2026-12-11'); // Tue -> Fri
+      assert.strictEqual(mod.getNextOpenDateKey('manhattan', '2026-12-11', false), '2026-12-12'); // Fri -> Sat
+      assert.strictEqual(mod.getNextOpenDateKey('manhattan', '2026-12-12', false), '2026-12-15'); // Sat -> Tue
+    } finally {
+      if (prevEnv === undefined) delete process.env.APP_ENV;
+      else process.env.APP_ENV = prevEnv;
+      if (prevPubEnv === undefined) delete process.env.NEXT_PUBLIC_APP_ENV;
+      else process.env.NEXT_PUBLIC_APP_ENV = prevPubEnv;
+      if (prevFlag === undefined) delete process.env.NEXT_PUBLIC_INTERNAL_BOOKING_ENABLED;
+      else process.env.NEXT_PUBLIC_INTERNAL_BOOKING_ENABLED = prevFlag;
+    }
+  });
+
+  await test('QA-57', 'Thanksgiving 2026-11-26 Override: All branches (Manhattan, Fort Lee, Norwood) closed all day, adjacent & regular days untouched', async () => {
+    const prevEnv = process.env.APP_ENV;
+    const prevPubEnv = process.env.NEXT_PUBLIC_APP_ENV;
+    const prevFlag = process.env.NEXT_PUBLIC_INTERNAL_BOOKING_ENABLED;
+    try {
+      process.env.APP_ENV = 'staging';
+      process.env.NEXT_PUBLIC_APP_ENV = 'staging';
+      process.env.NEXT_PUBLIC_INTERNAL_BOOKING_ENABLED = 'true';
+
+      const fixedNowMs = Date.parse('2026-11-24T17:00:00Z'); // Tue 2026-11-24 12:00 PM ET
+      const tgDate = '2026-11-26';
+
+      // 1. All 3 branches (Manhattan, Fort Lee, Norwood) closed all day on 2026-11-26
+      for (const closedBranch of ['manhattan', 'fort-lee', 'norwood']) {
+        const sampleSvc = mod.getServicesForBranch(closedBranch).find((s) => !s.isAddon && !s.isForTwo);
+        assert.ok(sampleSvc, 'Missing sample service for ' + closedBranch);
+        assert.strictEqual(mod.isBranchClosedOnDate(closedBranch, tgDate), true);
+        assert.strictEqual(mod.getBranchHoursForDate(closedBranch, tgDate), null);
+        assert.deepStrictEqual(mod.getBranchRoomsForDate(closedBranch, tgDate), []);
+
+        for (const room of mod.getBranchRooms(closedBranch)) {
+          assert.strictEqual(
+            mod.isRoomClosedOnDate(closedBranch, room.id, tgDate),
+            true,
+            room.id + ' must be closed on Thanksgiving 2026-11-26'
+          );
+        }
+
+        const notice = mod.getBranchHoursNoticeForDate(closedBranch, tgDate);
+        assert.strictEqual(notice.isOverride, true);
+        assert.ok(notice.labelEn.includes('Thanksgiving Day'), 'Missing Thanksgiving EN notice for ' + closedBranch);
+        assert.ok(notice.labelKo.includes('추수감사절'), 'Missing Thanksgiving KO notice for ' + closedBranch);
+
+        const avail = await mod.getAvailabilityForDate({
+          branchId: closedBranch,
+          dateKey: tgDate,
+          durationMin: sampleSvc.durationMin,
+          serviceIds: [sampleSvc.id],
+          nowMs: fixedNowMs,
+        });
+        assert.strictEqual(avail.closed, true);
+        assert.strictEqual(avail.activeRoomsCount, 0);
+        assert.strictEqual(avail.slots.length, 0);
+
+        const piRes = await mod.handleCreateBookingPaymentIntent({
+          branchId: closedBranch,
+          dateKey: tgDate,
+          serviceIds: [sampleSvc.id],
+          customerEmail: 'closed-tg@example.com',
+          demoMode: true,
+        });
+        assert.strictEqual(piRes.status, 400);
+        assert.strictEqual(piRes.body.code, 'BRANCH_CLOSED_DAY');
+
+        const confirmRes = await mod.handleConfirmBooking({
+          branchId: closedBranch,
+          dateKey: tgDate,
+          startMin: 600,
+          serviceIds: [sampleSvc.id],
+          customerName: 'Closed TG Guest',
+          customerEmail: 'closed-tg@example.com',
+          customerPhone: '5513054770',
+        });
+        assert.strictEqual(confirmRes.status, 400);
+        assert.strictEqual(confirmRes.body.code, 'BRANCH_CLOSED_DAY');
+
+        await assert.rejects(
+          () =>
+            mod.createConfirmedBooking({
+              branchId: closedBranch,
+              dateKey: tgDate,
+              startMin: 600,
+              serviceIds: [sampleSvc.id],
+              customerName: 'Closed TG Direct',
+              customerEmail: 'closed-tg-direct@example.com',
+              customerPhone: '5513054771',
+              emailVerified: true,
+              intake: {
+                formVersion: 'v2-10q',
+                answers: {},
+                consentElectronic: true,
+                signatureDataUrl: 'data:image/png;base64,TGCLOSED',
+                signedAtIso: '2026-11-24T17:00:00.000Z',
+              },
+              paymentMethod: 'card_on_file',
+              paymentStatus: 'card_on_file',
+              totalChargedCents: 0,
+              idempotencyKey: 'qa57_closed_' + closedBranch + '_' + Date.now(),
+              policyAcceptedAtIso: '2026-11-24T17:00:00.000Z',
+              nowMs: fixedNowMs,
+            }),
+          /휴무|BRANCH_CLOSED_DAY/i
+        );
+
+        const walkInRes = await mod.handleAdminBookings({
+          method: 'POST',
+          body: {
+            type: 'manual_booking',
+            branchId: closedBranch,
+            dateKey: tgDate,
+            startMin: 600,
+            serviceIds: [sampleSvc.id],
+            customerName: 'TG Closed Walk-in',
+          },
+        });
+        assert.strictEqual(walkInRes.status, 400);
+        assert.strictEqual(walkInRes.body.code, 'BRANCH_CLOSED_DAY');
+      }
+
+      // 2. Adjacent dates (11/25 Wed, 11/27 Fri Black Friday, 11/28 Sat) and regular weekdays remain completely unchanged
+      assert.strictEqual(mod.isBranchClosedOnDate('manhattan', '2026-11-25'), true); // Regular Wed closed
+      assert.strictEqual(mod.isBranchClosedOnDate('fort-lee', '2026-11-25'), false); // Wed open 9-6
+      assert.strictEqual(mod.isBranchClosedOnDate('norwood', '2026-11-25'), false); // Wed open 9-6
+      const flNov25 = await mod.getAvailabilityForDate({
+        branchId: 'fort-lee',
+        dateKey: '2026-11-25',
+        durationMin: 60,
+        nowMs: fixedNowMs,
+      });
+      assert.strictEqual(flNov25.closed, false);
+      assert.ok(flNov25.slots.some((s) => s.available));
+
+      assert.strictEqual(mod.isBranchClosedOnDate('manhattan', '2026-11-27'), false); // Fri Black Friday open
+      assert.strictEqual(mod.isBranchClosedOnDate('fort-lee', '2026-11-27'), false);
+      assert.strictEqual(mod.isBranchClosedOnDate('norwood', '2026-11-27'), false);
+      assert.deepStrictEqual(
+        mod.getBranchRoomsForDate('manhattan', '2026-11-27').map((r) => r.id),
+        ['manhattan-r1', 'manhattan-r2']
+      ); // Regular Fri: both rooms open
+      assert.deepStrictEqual(mod.getBranchHoursForDate('manhattan', '2026-11-27'), {
+        openMin: 600,
+        closeMin: 1080,
+      }); // Regular Fri: 10AM-6PM
+      const mhNov27 = await mod.getAvailabilityForDate({
+        branchId: 'manhattan',
+        dateKey: '2026-11-27',
+        durationMin: 50,
+        serviceIds: ['service-the-reset'],
+        nowMs: fixedNowMs,
+      });
+      assert.strictEqual(mhNov27.closed, false);
+      assert.strictEqual(mhNov27.activeRoomsCount, 2);
+      assert.ok(mhNov27.slots.some((s) => s.available));
+
+      assert.strictEqual(mod.isBranchClosedOnDate('manhattan', '2026-12-03'), true); // Regular Thu closed
+      assert.strictEqual(mod.isBranchClosedOnDate('fort-lee', '2026-12-03'), false); // Regular Thu open
+      assert.strictEqual(mod.isBranchClosedOnDate('norwood', '2026-12-03'), false); // Regular Thu open
+      assert.strictEqual(mod.getNextOpenDateKey('manhattan', '2026-11-24', false), '2026-11-27');
+      assert.strictEqual(mod.getNextOpenDateKey('manhattan', '2026-11-25', false), '2026-11-27');
+      assert.strictEqual(mod.getNextOpenDateKey('fort-lee', '2026-11-25', false), '2026-11-27');
+      assert.strictEqual(mod.getNextOpenDateKey('norwood', '2026-11-25', false), '2026-11-27');
+    } finally {
+      if (prevEnv === undefined) delete process.env.APP_ENV;
+      else process.env.APP_ENV = prevEnv;
+      if (prevPubEnv === undefined) delete process.env.NEXT_PUBLIC_APP_ENV;
+      else process.env.NEXT_PUBLIC_APP_ENV = prevPubEnv;
+      if (prevFlag === undefined) delete process.env.NEXT_PUBLIC_INTERNAL_BOOKING_ENABLED;
+      else process.env.NEXT_PUBLIC_INTERNAL_BOOKING_ENABLED = prevFlag;
+    }
+  });
+
+  // QA-59: Admin Dynamic Schedule Overrides, Weekly Hours & Active Booking Conflict Guard (409)
+  await test('QA-59', 'Admin schedule overrides (1-room open, holiday override, weekly hours) and 409 booking conflict guard', async () => {
+    const prevEnv = process.env.APP_ENV;
+    const prevPubEnv = process.env.NEXT_PUBLIC_APP_ENV;
+    const prevFlag = process.env.NEXT_PUBLIC_INTERNAL_BOOKING_ENABLED;
+    process.env.APP_ENV = 'staging';
+    process.env.NEXT_PUBLIC_APP_ENV = 'staging';
+    process.env.NEXT_PUBLIC_INTERNAL_BOOKING_ENABLED = 'true';
+
+    try {
+      const fixedNowMs = Date.parse('2026-12-20T15:00:00Z');
+      const targetMonday = '2026-12-28'; // Normally closed in Manhattan
+
+      // 1. Normally closed Monday -> special open with 1 room only (manhattan-r1)
+      const closedAvail = await mod.getAvailabilityForDate({
+        branchId: 'manhattan',
+        dateKey: targetMonday,
+        durationMin: 50,
+        serviceIds: ['service-the-reset'],
+        nowMs: fixedNowMs,
+      });
+      assert.strictEqual(closedAvail.closed, true);
+
+      const openOneRoomRes = await mod.handleAdminBookings({
+        method: 'POST',
+        updatedBy: 'qa-manager@kheadspawellness.com',
+        body: {
+          type: 'schedule_override',
+          branchId: 'manhattan',
+          dateKey: targetMonday,
+          mode: 'open',
+          hours: { openMin: 600, closeMin: 1080 },
+          allowedRoomIds: ['manhattan-r1'],
+          labelEn: 'Year-End Special Open (Room 1)',
+          labelKo: '연말 특별 오픈 (1룸)',
+        },
+      });
+      assert.strictEqual(openOneRoomRes.status, 200);
+      assert.strictEqual(openOneRoomRes.body.ok, true);
+
+      const singleAvail = await mod.getAvailabilityForDate({
+        branchId: 'manhattan',
+        dateKey: targetMonday,
+        durationMin: 50,
+        serviceIds: ['service-the-reset'],
+        nowMs: fixedNowMs,
+      });
+      assert.strictEqual(singleAvail.closed, false);
+      assert.strictEqual(singleAvail.activeRoomsCount, 1);
+      assert.ok(singleAvail.slots.some((s) => s.available));
+
+      // 2-guest service blocked on 1-room override
+      const duoAvail = await mod.getAvailabilityForDate({
+        branchId: 'manhattan',
+        dateKey: targetMonday,
+        durationMin: 90,
+        serviceIds: ['service-head-spa-for-two'],
+        nowMs: fixedNowMs,
+      });
+      assert.strictEqual(duoAvail.closed, false);
+      assert.strictEqual(duoAvail.activeRoomsCount, 1);
+      assert.ok(duoAvail.slots.every((s) => !s.available));
+
+      const duoIntent = await mod.handleCreateBookingPaymentIntent({
+        branchId: 'manhattan',
+        dateKey: targetMonday,
+        serviceIds: ['service-head-spa-for-two'],
+        customerEmail: 'qa59-duo@example.com',
+      });
+      assert.strictEqual(duoIntent.status, 400);
+      assert.strictEqual(duoIntent.body.code, 'SLOT_UNAVAILABLE');
+
+      // 2. Book 1-guest slot at 11:00 AM (660) in manhattan-r1, then verify 409 conflict guards
+      const manualCreated = await mod.handleAdminBookings({
+        method: 'POST',
+        body: {
+          type: 'manual_booking',
+          branchId: 'manhattan',
+          dateKey: targetMonday,
+          startMin: 660,
+          serviceIds: ['service-the-reset'],
+          customerName: 'QA59 Conflict Guest',
+          customerEmail: 'qa59-guest@example.com',
+        },
+      });
+      assert.strictEqual(manualCreated.status, 200);
+      const createdBooking = manualCreated.body.booking;
+      assert.strictEqual(createdBooking.roomId, 'manhattan-r1');
+
+      // 2a. Attempt to close date -> 409 SCHEDULE_BOOKING_CONFLICT
+      const conflictClose = await mod.handleAdminBookings({
+        method: 'POST',
+        body: {
+          type: 'schedule_override',
+          branchId: 'manhattan',
+          dateKey: targetMonday,
+          mode: 'closed',
+        },
+      });
+      assert.strictEqual(conflictClose.status, 409);
+      assert.strictEqual(conflictClose.body.code, 'SCHEDULE_BOOKING_CONFLICT');
+      assert.strictEqual(conflictClose.body.conflicts.length, 1);
+      assert.strictEqual(conflictClose.body.conflicts[0].reason, 'branch_closed');
+
+      // 2b. Attempt to shorten open hours to 12:00 PM (720) - 6:00 PM -> 409 outside_hours
+      const conflictHours = await mod.handleAdminBookings({
+        method: 'POST',
+        body: {
+          type: 'schedule_override',
+          branchId: 'manhattan',
+          dateKey: targetMonday,
+          mode: 'open',
+          hours: { openMin: 720, closeMin: 1080 },
+          allowedRoomIds: ['manhattan-r1'],
+        },
+      });
+      assert.strictEqual(conflictHours.status, 409);
+      assert.strictEqual(conflictHours.body.code, 'SCHEDULE_BOOKING_CONFLICT');
+      assert.strictEqual(conflictHours.body.conflicts[0].reason, 'outside_hours');
+
+      // 2c. Attempt to switch open room to manhattan-r2 only -> 409 room_closed
+      const conflictRoom = await mod.handleAdminBookings({
+        method: 'POST',
+        body: {
+          type: 'schedule_override',
+          branchId: 'manhattan',
+          dateKey: targetMonday,
+          mode: 'open',
+          hours: { openMin: 600, closeMin: 1080 },
+          allowedRoomIds: ['manhattan-r2'],
+        },
+      });
+      assert.strictEqual(conflictRoom.status, 409);
+      assert.strictEqual(conflictRoom.body.code, 'SCHEDULE_BOOKING_CONFLICT');
+      assert.strictEqual(conflictRoom.body.conflicts[0].reason, 'room_closed');
+
+      // 2d. Cancel booking -> reset succeeds and Monday returns to closed
+      const cancelRes = await mod.handleAdminBookings({
+        method: 'PATCH',
+        body: { bookingId: createdBooking.id, newStatus: 'CANCELED' },
+      });
+      assert.strictEqual(cancelRes.status, 200);
+
+      const resetMon = await mod.handleAdminBookings({
+        method: 'POST',
+        body: {
+          type: 'schedule_override',
+          branchId: 'manhattan',
+          dateKey: targetMonday,
+          mode: 'reset',
+        },
+      });
+      assert.strictEqual(resetMon.status, 200);
+
+      const reclosedAvail = await mod.getAvailabilityForDate({
+        branchId: 'manhattan',
+        dateKey: targetMonday,
+        durationMin: 50,
+        serviceIds: ['service-the-reset'],
+        nowMs: fixedNowMs,
+      });
+      assert.strictEqual(reclosedAvail.closed, true);
+
+      // 3. Hardcoded Thanksgiving (2026-11-26) override -> open, inherit_weekly, reset
+      const openTgRes = await mod.handleAdminBookings({
+        method: 'POST',
+        body: {
+          type: 'schedule_override',
+          branchId: 'fort-lee',
+          dateKey: '2026-11-26',
+          mode: 'open',
+          hours: { openMin: 600, closeMin: 900 },
+        },
+      });
+      assert.strictEqual(openTgRes.status, 200);
+      const flTgOpen = await mod.getAvailabilityForDate({
+        branchId: 'fort-lee',
+        dateKey: '2026-11-26',
+        durationMin: 60,
+        nowMs: Date.parse('2026-11-20T15:00:00Z'),
+      });
+      assert.strictEqual(flTgOpen.closed, false);
+
+      const inheritTgRes = await mod.handleAdminBookings({
+        method: 'POST',
+        body: {
+          type: 'schedule_override',
+          branchId: 'fort-lee',
+          dateKey: '2026-11-26',
+          mode: 'inherit_weekly',
+        },
+      });
+      assert.strictEqual(inheritTgRes.status, 200);
+      const flTgInherit = await mod.getAvailabilityForDate({
+        branchId: 'fort-lee',
+        dateKey: '2026-11-26',
+        durationMin: 60,
+        nowMs: Date.parse('2026-11-20T15:00:00Z'),
+      });
+      assert.strictEqual(flTgInherit.closed, false); // Fort Lee Thu regular hours
+
+      await mod.handleAdminBookings({
+        method: 'POST',
+        body: {
+          type: 'schedule_override',
+          branchId: 'fort-lee',
+          dateKey: '2026-11-26',
+          mode: 'reset',
+        },
+      });
+      const flTgReset = await mod.getAvailabilityForDate({
+        branchId: 'fort-lee',
+        dateKey: '2026-11-26',
+        durationMin: 60,
+        nowMs: Date.parse('2026-11-20T15:00:00Z'),
+      });
+      assert.strictEqual(flTgReset.closed, true);
+
+      // 4. Weekly schedule change + public schedule API + reset
+      const newWeekly = { ...mod.BRANCHES.manhattan.weeklyHours, 3: { openMin: 600, closeMin: 1080 } };
+      const wkSaveRes = await mod.handleAdminBookings({
+        method: 'POST',
+        body: {
+          type: 'weekly_schedule',
+          branchId: 'manhattan',
+          weeklyHours: newWeekly,
+        },
+      });
+      assert.strictEqual(wkSaveRes.status, 200);
+
+      const pubSched = await mod.handleGetPublicSchedule({ branchId: 'manhattan' });
+      assert.strictEqual(pubSched.status, 200);
+      assert.ok(pubSched.body.branches.manhattan.hoursLabelEn.includes('Wed'));
+
+      const wedAvail = await mod.getAvailabilityForDate({
+        branchId: 'manhattan',
+        dateKey: '2026-12-30', // Wednesday
+        durationMin: 50,
+        serviceIds: ['service-the-reset'],
+        nowMs: fixedNowMs,
+      });
+      assert.strictEqual(wedAvail.closed, false);
+
+      // Book on newly opened Wednesday -> reset_weekly_schedule must return 409 conflict until canceled
+      const wedManual = await mod.handleAdminBookings({
+        method: 'POST',
+        body: {
+          type: 'manual_booking',
+          branchId: 'manhattan',
+          dateKey: '2026-12-30',
+          startMin: 660,
+          serviceIds: ['service-the-reset'],
+          customerName: 'QA59 Wed Guest',
+          customerEmail: 'qa59-wed@example.com',
+        },
+      });
+      assert.strictEqual(wedManual.status, 200);
+
+      const wkResetBlocked = await mod.handleAdminBookings({
+        method: 'POST',
+        body: {
+          type: 'reset_weekly_schedule',
+          branchId: 'manhattan',
+        },
+      });
+      assert.strictEqual(wkResetBlocked.status, 409);
+      assert.strictEqual(wkResetBlocked.body.code, 'SCHEDULE_BOOKING_CONFLICT');
+      assert.ok(wkResetBlocked.body.conflicts.length >= 1);
+
+      await mod.handleAdminBookings({
+        method: 'PATCH',
+        body: { bookingId: wedManual.body.booking.id, newStatus: 'CANCELED' },
+      });
+
+      const wkResetRes = await mod.handleAdminBookings({
+        method: 'POST',
+        body: {
+          type: 'reset_weekly_schedule',
+          branchId: 'manhattan',
+        },
+      });
+      assert.strictEqual(wkResetRes.status, 200);
+
+      const wedAfterReset = await mod.getAvailabilityForDate({
+        branchId: 'manhattan',
+        dateKey: '2026-12-30',
+        durationMin: 50,
+        serviceIds: ['service-the-reset'],
+        nowMs: fixedNowMs,
+      });
+      assert.strictEqual(wedAfterReset.closed, true);
+    } finally {
+      if (prevEnv === undefined) delete process.env.APP_ENV;
+      else process.env.APP_ENV = prevEnv;
+      if (prevPubEnv === undefined) delete process.env.NEXT_PUBLIC_APP_ENV;
+      else process.env.NEXT_PUBLIC_APP_ENV = prevPubEnv;
+      if (prevFlag === undefined) delete process.env.NEXT_PUBLIC_INTERNAL_BOOKING_ENABLED;
+      else process.env.NEXT_PUBLIC_INTERNAL_BOOKING_ENABLED = prevFlag;
+    }
+  });
 
   // QA-63: The Root Revival booking-catalog EN/KO copy, perfectFor & 4 processSteps
   await test('QA-63', 'The Root Revival catalog copy updated in EN/KO with perfectFor & 4 steps, zero stale oxygen-jet/LED wording, prices unchanged', async () => {
@@ -1549,8 +2484,8 @@ function runStaticChecks(invariants) {
         throw new Error('site.css must never reference --k-measured-* in height or min-height');
       }
 
-      // 2. Homepage === Subpage counts (MN 17, NW 16, FL 11) and zero Ask-for-price ghost items
-      const expected = { manhattan: 17, norwood: 16, 'fort-lee': 11 };
+      // 2. Homepage === Subpage counts (MN 17, NW 14 [single-bed, no for Two], FL 11) and zero Ask-for-price ghost items
+      const expected = { manhattan: 17, norwood: 14, 'fort-lee': 11 };
       for (const locale of ['en', 'ko']) {
         for (const studio of ['manhattan', 'norwood', 'fort-lee']) {
           const menuSvcs = extracted.menus[locale][studio].groups.flatMap((g) => g.services);
@@ -1561,6 +2496,14 @@ function runStaticChecks(invariants) {
             throw new Error(
               `Menu/subpage count mismatch for ${locale}/${studio}: menu=${menuSvcs.length}, sub=${subItems.length}, expected=${expected[studio]}`
             );
+          }
+          if (studio === 'norwood') {
+            if (menuSvcs.some((s) => /for-two|for two|2인/i.test(`${s.id} ${s.name}`))) {
+              throw new Error(`Norwood homepage menu (${locale}) must not include any for-Two service`);
+            }
+            if (subItems.some((i) => /for two|2인/i.test(i.name))) {
+              throw new Error(`Norwood location subpage (${locale}) must not include any for-Two service`);
+            }
           }
           if (menuSvcs.some((s) => s.id === 'service-calm-comfort-facial')) {
             throw new Error(`Removed ghost service-calm-comfort-facial found in ${locale}/${studio}`);
@@ -1957,27 +2900,82 @@ function runStaticChecks(invariants) {
     }
   );
 
-  // QA-47: Thanksgiving Special Promotion Final (20% OFF + $200+ Free Korean Aroma Glow Facial + Through Nov 30)
+  // QA-47: Black Friday Special Promotion ($330 Total Value: Pay $160, Get $330 in Spa Care)
   check(
     'QA-47',
-    'Thanksgiving Special Promotion final banner, $200+ free facial bonus in summary/voucher, and With Gratitude headline',
+    'Black Friday Special Promotion $330 copy (EN+KO, PC+mobile), Order Summary spacing, and preserved Happy Thanksgiving seasonal card design',
     () => {
       const bannerSrc = readText('src/components/PromotionBanner.tsx');
       const formSrc = readText('src/components/GiftCardForm.tsx');
       const voucherSrc = readText('src/components/GiftCardVoucher.tsx');
       const designsSrc = readText('src/lib/card-designs.ts');
 
-      if (!bannerSrc.includes('Thanksgiving Special · 20% OFF + Free Korean Aroma Glow Facial ($200+) · Through Nov 30')) {
-        throw new Error('PromotionBanner.tsx must render exact Thanksgiving Special promo banner copy');
+      if (!bannerSrc.includes('BLACK FRIDAY SPECIAL') || !bannerSrc.includes('블랙 프라이데이 스페셜')) {
+        throw new Error('PromotionBanner.tsx must render BLACK FRIDAY SPECIAL / 블랙 프라이데이 스페셜 badge');
       }
-      if (!formSrc.includes('Korean Aroma Glow Facial') || !formSrc.includes('currentFaceValue >= 200')) {
-        throw new Error('GiftCardForm.tsx must render $200+ Free Korean Aroma Glow Facial bonus in callout and Order Summary');
+      if (!bannerSrc.includes('Black Friday Special · Pay $160, Get $330 in Spa Care (Through Nov 30)')) {
+        throw new Error('PromotionBanner.tsx must render exact $330 Black Friday Special promo banner title (EN)');
       }
-      if (!voucherSrc.includes('Korean Aroma Glow Facial') || !voucherSrc.includes('card.initialBalance >= 200')) {
-        throw new Error('GiftCardVoucher.tsx must display $200+ Free Korean Aroma Glow Facial privilege banner');
+      if (!bannerSrc.includes('블랙 프라이데이 스페셜 · $160 결제하고 $330 스파 케어 혜택 (11/30까지)')) {
+        throw new Error('PromotionBanner.tsx must render exact $330 Black Friday Special promo banner title (KO)');
       }
-      if (!designsSrc.includes('With Gratitude') || !designsSrc.includes('Give the Gift of Pure Rest')) {
-        throw new Error('card-designs.ts must use With Gratitude — Give the Gift of Pure Rest for Thanksgiving card');
+      if (!bannerSrc.includes('(All Gift Cards 20% Off · Book by Nov 30 for 15% Off Service + Free $100 Glow Facial · Never Expires)')) {
+        throw new Error('PromotionBanner.tsx must render exact $330 Black Friday Special promo banner subtitle (EN)');
+      }
+      if (!bannerSrc.includes('(기프트카드 전액 20% 할인 · 11/30까지 예약 시 시술 15% 할인 + $100 Glow Facial 무료 증정 · 유효기간 무제한)')) {
+        throw new Error('PromotionBanner.tsx must render exact $330 Black Friday Special promo banner subtitle (KO)');
+      }
+      if (/Thanksgiving|추수감사절|땡스기빙/i.test(bannerSrc)) {
+        throw new Error('PromotionBanner.tsx must not contain legacy Thanksgiving promotion copy');
+      }
+      if (bannerSrc.includes('$136') || bannerSrc.includes('$300')) {
+        throw new Error('PromotionBanner.tsx must not contain legacy $136 or $300 promo figures');
+      }
+      if (bannerSrc.includes('hidden lg:inline')) {
+        throw new Error('PromotionBanner.tsx must show promo subtitle on both mobile and desktop (no hidden lg:inline)');
+      }
+      if (!formSrc.includes('Black Friday Special · Through Nov 30') ||
+          !formSrc.includes('Black Friday Special (11월 30일까지 · Through Nov 30)')) {
+        throw new Error('GiftCardForm.tsx must render Black Friday Special Select Stored Value callout title (EN+KO)');
+      }
+      if (!formSrc.includes('Black Friday Special (${discountRate}% OFF · Through Nov 30)') ||
+          !formSrc.includes('블랙 프라이데이 스페셜 프로모션 (${discountRate}% 할인 · 11월 30일까지)')) {
+        throw new Error('GiftCardForm.tsx must render Black Friday Special Order Summary discount label (EN+KO)');
+      }
+      if (/Thanksgiving Special|땡스기빙 스페셜/i.test(formSrc)) {
+        throw new Error('GiftCardForm.tsx must not contain legacy Thanksgiving Special promotion copy');
+      }
+      if (!formSrc.includes('OFF GIFT CARD + 15% OFF SERVICE + FREE $100 FACIAL')) {
+        throw new Error('GiftCardForm.tsx must render exact Select Stored Value promo subheading (EN)');
+      }
+      if (!formSrc.includes('기프트카드 ${discountRate}% 할인 + 시술 15% 할인 + $100 페이셜 무료')) {
+        throw new Error('GiftCardForm.tsx must render exact Select Stored Value promo subheading (KO)');
+      }
+      if (!formSrc.includes('Buy a $200 Gift Card for $160 + Book by Nov 30 for 15% Off Service & Free $100 Glow Facial ($330 Total Value)')) {
+        throw new Error('GiftCardForm.tsx must render exact $330 Black Friday Special callout body copy (EN)');
+      }
+      if (!formSrc.includes('$200 기프트카드를 $160에 구매 + 11/30까지 예약 시 시술 15% 할인 & $100 Glow Facial 무료 증정 ($330 상당 혜택)')) {
+        throw new Error('GiftCardForm.tsx must render exact $330 Black Friday Special callout body copy (KO)');
+      }
+      if (formSrc.includes('$136') || formSrc.includes('$300')) {
+        throw new Error('GiftCardForm.tsx must not contain legacy $136 or $300 promo figures');
+      }
+      if (formSrc.includes('+ Free Facial') || formSrc.includes('Special Gift: Free Korean Aroma Glow Facial')) {
+        throw new Error('GiftCardForm.tsx must remove + Free Facial card suffix and Special Gift Order Summary row');
+      }
+      if (!formSrc.includes('flex items-start justify-between gap-3 text-[#775a19] font-semibold') ||
+          !formSrc.includes('shrink-0 whitespace-nowrap tabular-nums">-${formatUsd(discountAmount)}')) {
+        throw new Error('GiftCardForm.tsx Order Summary discount row must keep gap-3 and non-wrapping amount spacing for mobile KO');
+      }
+      if (!voucherSrc.includes('Black Friday Special Privilege Included') ||
+          !voucherSrc.includes('Korean Aroma Glow Facial') ||
+          !voucherSrc.includes('card.initialBalance >= 200')) {
+        throw new Error('GiftCardVoucher.tsx must render Black Friday Special privilege banner while preserving $200+ glow facial condition');
+      }
+      if (!designsSrc.includes("labelEn: 'Happy Thanksgiving'") ||
+          !designsSrc.includes('With Gratitude') ||
+          !designsSrc.includes('Give the Gift of Pure Rest')) {
+        throw new Error('card-designs.ts must preserve Happy Thanksgiving seasonal edition design');
       }
     }
   );
@@ -2107,6 +3105,407 @@ function runStaticChecks(invariants) {
     }
   );
 
+  // QA-54: Same-Day Phone/Text UI Notice, Dual-Backend Availability Sync & Companion Room Calendar UI
+  check(
+    'QA-54',
+    'Step 2 same-day call/text UI, dual-backend availability requiredRooms sync, and AdminRoomCalendar companion UI/intake link',
+    () => {
+      const bookingClientSrc = readText('src/components/booking/BookingClient.tsx');
+      const calendarSrc = readText('src/components/booking/AdminRoomCalendar.tsx');
+      const nextAvailSrc = readText('src/app/api/bookings/availability/route.ts');
+      const fnSrc = readText('functions/src/index.ts');
+
+      if (
+        !bookingClientSrc.includes('STUDIO_CONTACT_PHONE_E164') ||
+        !bookingClientSrc.includes('tel:') ||
+        !bookingClientSrc.includes('sms:') ||
+        !bookingClientSrc.includes('same-day-booking-notice') ||
+        !bookingClientSrc.includes('const activeDate = manualDate || nyToday;')
+      ) {
+        throw new Error('BookingClient.tsx must keep today selectable and render tel:/sms: notice for (551) 305-4770');
+      }
+      if (!nextAvailSrc.includes('requiredRooms') || !fnSrc.includes('requiredRooms')) {
+        throw new Error('Both Next.js and Cloud Functions /api/bookings/availability routes must forward requiredRooms');
+      }
+      if (
+        !calendarSrc.includes("bookingRole === 'companion'") ||
+        !calendarSrc.includes('getRequiredRoomsForServices') ||
+        !calendarSrc.includes('viewingIntakeFromCompanion')
+      ) {
+        throw new Error('AdminRoomCalendar.tsx must handle companion $0 cards, 2-room walk-in check, and linked primary intake');
+      }
+      for (const legacyNorwoodCopy of ['2인 전용 커플 룸', '노우드 2인 전용 룸', 'Norwood Duo Room']) {
+        if (bookingClientSrc.includes(legacyNorwoodCopy)) {
+          throw new Error(`BookingClient.tsx still contains removed Norwood couple-room copy: "${legacyNorwoodCopy}"`);
+        }
+      }
+      for (const legacyAdminCopy of ['노우드 지점 2인', 'Norwood For Two', '2인 (커플룸)', 'For Two (1 Room)']) {
+        if (calendarSrc.includes(legacyAdminCopy)) {
+          throw new Error(`AdminRoomCalendar.tsx still contains removed Norwood couple-room copy: "${legacyAdminCopy}"`);
+        }
+      }
+      if (readText('src/lib/booking-engine.ts').includes('Duo Couple Room')) {
+        throw new Error('booking-engine.ts still contains legacy Duo Couple Room fallback label');
+      }
+    }
+  );
+
+  // QA-56: Zero AI scalp diagnostic copy across app & main-site + Step 2 / Admin closed-day & Sat 6PM UI parity
+  check(
+    'QA-56',
+    'Zero AI scalp diagnostic copy across app/main-site & Manhattan Tue/Fri/Sat 10AM-6PM calendar + AdminRoomCalendar parity',
+    () => {
+      const filesToAudit = [
+        'src/lib/booking-catalog.ts',
+        'src/app/page.tsx',
+        'src/components/Footer.tsx',
+        'main-site/src/data/extracted-data.json',
+      ];
+      const banned = /AI scalp|scalp diagnostic|scalp analysis|scalp diagnosis|scalp microscopy|follicle mapping|AI 두피|두피 진단|두피 분석|모낭 매핑|두피 상태 확인|두피 상태를 살펴/i;
+      for (const rel of filesToAudit) {
+        const src = readText(rel);
+        const match = src.match(banned);
+        if (match) {
+          throw new Error(`Banned scalp diagnostic/analysis phrase "${match[0]}" found in ${rel}`);
+        }
+      }
+
+      const bookingClientSrc = readText('src/components/booking/BookingClient.tsx');
+      const calendarSrc = readText('src/components/booking/AdminRoomCalendar.tsx');
+      const mainSiteData = readText('main-site/src/data/site-data.ts');
+      const extractedData = readText('main-site/src/data/extracted-data.json');
+
+      if (
+        !bookingClientSrc.includes('isBranchClosedOnDate') ||
+        !bookingClientSrc.includes('disabled={isClosedChip}') ||
+        !bookingClientSrc.includes('data-testid="closed-day-notice"') ||
+        !bookingClientSrc.includes('getNextOpenDateKey')
+      ) {
+        throw new Error('BookingClient.tsx Step 2 must disable closed days and render closed-day notice with next-open-day navigation');
+      }
+      if (
+        !calendarSrc.includes('isBranchClosedOnDate') ||
+        !calendarSrc.includes('data-room-closed') ||
+        !calendarSrc.includes('[9, 10, 11, 12, 13, 14, 15, 16, 17]') ||
+        calendarSrc.includes('18, 19')
+      ) {
+        throw new Error('AdminRoomCalendar.tsx must display closed-day room badges/notices and cap block hours at 5:00 PM (6:00 PM closing)');
+      }
+      if (!mainSiteData.includes('Tue, Fri & Sat · 10 AM–6 PM') || mainSiteData.includes('10 AM–8 PM')) {
+        throw new Error('main-site/src/data/site-data.ts must reflect Manhattan Tue/Fri/Sat 10 AM–6 PM schedule (no 8 PM)');
+      }
+      if (
+        !extractedData.includes('Tue, Fri & Sat · 10 AM–6 PM (Closed Sun, Mon, Wed, Thu)') ||
+        !extractedData.includes('화·금·토 오전 10시–오후 6시 (일·월·수·목 휴무)') ||
+        extractedData.includes('"closes": "20:00"') ||
+        extractedData.includes('10 AM–8 PM')
+      ) {
+        throw new Error('main-site/src/data/extracted-data.json must reflect Manhattan Tue/Fri/Sat 10 AM–6 PM and JSON-LD closes 18:00');
+      }
+    }
+  );
+
+  // QA-58: Thanksgiving 2026-11-26 UI parity across BookingClient & AdminRoomCalendar
+  check(
+    'QA-58',
+    'BookingClient & AdminRoomCalendar render date-override special hours, closed rooms, and 1-room for-Two guard',
+    () => {
+      const bookingClientSrc = readText('src/components/booking/BookingClient.tsx');
+      const calendarSrc = readText('src/components/booking/AdminRoomCalendar.tsx');
+
+      for (const token of [
+        'getBranchDateOverride',
+        'getBranchHoursNoticeForDate',
+        'getBranchRoomsForDate',
+        'data-testid="special-hours-notice"',
+        'data-testid="holiday-closure-notice"',
+        'insufficient-rooms-notice',
+      ]) {
+        if (!bookingClientSrc.includes(token)) {
+          throw new Error(`BookingClient.tsx missing date-override UI token: ${token}`);
+        }
+      }
+
+      for (const token of [
+        'getBranchHoursForDate',
+        'getBranchRoomsForDate',
+        'isRoomClosedOnDate',
+        'getBranchDateOverride',
+      ]) {
+        if (!calendarSrc.includes(token)) {
+          throw new Error(`AdminRoomCalendar.tsx missing date-override UI token: ${token}`);
+        }
+      }
+    }
+  );
+
+  // QA-60: Dual-backend /api/bookings/schedule parity, no-store headers, and dynamic schedule UI wiring
+  check(
+    'QA-60',
+    'Dual-backend /api/bookings/schedule parity, no-store header, and admin/customer schedule UI wiring',
+    () => {
+      const scheduleRouteSrc = readText('src/app/api/bookings/schedule/route.ts');
+      const adminRouteSrc = readText('src/app/api/bookings/admin/route.ts');
+      const fnSrc = readText('functions/src/index.ts');
+      const bookingClientSrc = readText('src/components/booking/BookingClient.tsx');
+      const triggerSrc = readText('src/components/BookNowTrigger.tsx');
+      const calendarSrc = readText('src/components/booking/AdminRoomCalendar.tsx');
+
+      if (!scheduleRouteSrc.includes('handleGetPublicSchedule') || !scheduleRouteSrc.includes('no-store')) {
+        throw new Error('src/app/api/bookings/schedule/route.ts must call handleGetPublicSchedule with no-store header');
+      }
+      if (!fnSrc.includes("'/api/bookings/schedule'") || !fnSrc.includes('handleGetPublicSchedule')) {
+        throw new Error('functions/src/index.ts must expose /api/bookings/schedule via handleGetPublicSchedule');
+      }
+      if (!adminRouteSrc.includes('updatedBy') || !fnSrc.includes('updatedBy')) {
+        throw new Error('Both admin/route.ts and functions/src/index.ts must forward updatedBy for audit trail');
+      }
+      if (!bookingClientSrc.includes('/api/bookings/schedule') || !bookingClientSrc.includes('dynamicSchedules')) {
+        throw new Error('BookingClient.tsx must load /api/bookings/schedule into dynamicSchedules');
+      }
+      if (!triggerSrc.includes('/api/bookings/schedule') || !triggerSrc.includes('getEffectiveBranchConfig')) {
+        throw new Error('BookNowTrigger.tsx must load /api/bookings/schedule and use getEffectiveBranchConfig');
+      }
+      if (
+        !calendarSrc.includes('schedule_override') ||
+        !calendarSrc.includes('weekly_schedule') ||
+        !calendarSrc.includes('admin-schedule-drawer')
+      ) {
+        throw new Error('AdminRoomCalendar.tsx must include schedule_override, weekly_schedule, and admin-schedule-drawer UI');
+      }
+    }
+  );
+
+  // QA-61: BookingClient resets stale sameDayBlocked/closedDay/slots on date switch and scopes server flags by availabilityDateKey
+  check(
+    'QA-61',
+    'BookingClient clears stale sameDayBlocked/closedDay on date switch and scopes flags to activeDate during loading',
+    () => {
+      const bookingClientSrc = readText('src/components/booking/BookingClient.tsx');
+
+      for (const token of [
+        'const [availabilityDateKey, setAvailabilityDateKey]',
+        'const resetAvailabilityForReload = () => {',
+        'setSameDayBlocked(false);',
+        'setClosedDay(false);',
+        'const isAvailabilityForActiveDate = !slotsLoading && availabilityDateKey === activeDate;',
+        'const effectiveSameDayBlocked = isAvailabilityForActiveDate && sameDayBlocked;',
+        'const effectiveClosedDay = isAvailabilityForActiveDate && closedDay;',
+        'isSameDaySelected || effectiveSameDayBlocked',
+        'if (isClosedChip || dk === activeDate) return;',
+      ]) {
+        if (!bookingClientSrc.includes(token)) {
+          throw new Error(`BookingClient.tsx missing stale-date-state guard token: ${token}`);
+        }
+      }
+      if (bookingClientSrc.includes('isSameDaySelected || sameDayBlocked')) {
+        throw new Error('BookingClient.tsx must use effectiveSameDayBlocked instead of unguarded sameDayBlocked');
+      }
+    }
+  );
+
+  // QA-62: Main-site mobile top header always-visible Gift Card button left of hamburger menu
+  check(
+    'QA-62',
+    'Main-site mobile top header Gift Card button placement, link policy, 44px target, responsive CSS & all-route parity',
+    () => {
+      const mainSiteDir = path.join(ROOT_DIR, 'main-site');
+      const headerSrc = fs.readFileSync(path.join(mainSiteDir, 'src/components/SiteHeader.tsx'), 'utf-8');
+      const notFoundSrc = fs.readFileSync(path.join(mainSiteDir, 'src/app/not-found.tsx'), 'utf-8');
+      const cssSrc = fs.readFileSync(path.join(mainSiteDir, 'src/styles/site.css'), 'utf-8');
+      const siteDataSrc = fs.readFileSync(path.join(mainSiteDir, 'src/data/site-data.ts'), 'utf-8');
+
+      if (!siteDataSrc.includes("export const GIFT_CARD_URL = 'https://gift.kheadspawellness.com';")) {
+        throw new Error('main-site/src/data/site-data.ts GIFT_CARD_URL must be https://gift.kheadspawellness.com');
+      }
+
+      // 1. SiteHeader places .cs-mobile-gift-card-button directly before .cs-mobile-nav-trigger inside .cs-mobile-nav
+      const mobileNavIdx = headerSrc.indexOf('className="cs-mobile-nav"');
+      const giftBtnIdx = headerSrc.indexOf('className="cs-mobile-gift-card-button"');
+      const menuTriggerIdx = headerSrc.indexOf('className="cs-mobile-nav-trigger"');
+      if (mobileNavIdx === -1 || giftBtnIdx === -1 || menuTriggerIdx === -1) {
+        throw new Error('SiteHeader.tsx missing .cs-mobile-nav, .cs-mobile-gift-card-button, or .cs-mobile-nav-trigger');
+      }
+      if (!(mobileNavIdx < giftBtnIdx && giftBtnIdx < menuTriggerIdx)) {
+        throw new Error('SiteHeader.tsx must place .cs-mobile-gift-card-button inside .cs-mobile-nav before .cs-mobile-nav-trigger');
+      }
+      const giftBlock = headerSrc.slice(giftBtnIdx, menuTriggerIdx);
+      if (!giftBlock.includes('href={GIFT_CARD_URL}') || !giftBlock.includes('>Gift Card<')) {
+        throw new Error('SiteHeader.tsx mobile Gift Card button must link to GIFT_CARD_URL with exact label "Gift Card"');
+      }
+      if (giftBlock.includes('target=') || giftBlock.includes('rel=')) {
+        throw new Error('SiteHeader.tsx mobile Gift Card button must follow existing same-tab link policy (no target/rel)');
+      }
+
+      // 2. Branded 404 header also exposes mobile Gift Card button
+      if (!notFoundSrc.includes('className="cs-mobile-gift-card-button"') || !notFoundSrc.includes('href={GIFT_CARD_URL}')) {
+        throw new Error('main-site/src/app/not-found.tsx header must also include .cs-mobile-gift-card-button');
+      }
+
+      // 3. CSS enforces 44x44px touch target, single-line pill, mobile flex alignment, and narrow breakpoints
+      for (const token of [
+        '.cs-mobile-gift-card-button',
+        'min-height:var(--k-ref-dim-44px)',
+        'min-width:var(--k-ref-dim-44px)',
+        'white-space:nowrap',
+        '@media (max-width:430px)',
+        '@media (max-width:375px)',
+        '@media (max-width:340px)',
+      ]) {
+        if (!cssSrc.includes(token)) {
+          throw new Error(`main-site/src/styles/site.css missing mobile Gift Card token: ${token}`);
+        }
+      }
+
+      // 4. Built static export routes all include the mobile Gift Card link with exact URL & label
+      const outDir = path.join(mainSiteDir, 'out');
+      if (fs.existsSync(outDir)) {
+        const expectedRoutes = [
+          'en/index.html',
+          'ko/index.html',
+          'en/locations/manhattan/index.html',
+          'en/locations/norwood/index.html',
+          'en/locations/fort-lee/index.html',
+          'ko/locations/manhattan/index.html',
+          'ko/locations/norwood/index.html',
+          'ko/locations/fort-lee/index.html',
+          '404.html',
+        ];
+        for (const rel of expectedRoutes) {
+          const full = path.join(outDir, rel);
+          if (!fs.existsSync(full)) {
+            throw new Error(`Built main-site route missing: ${rel}`);
+          }
+          const html = fs.readFileSync(full, 'utf-8');
+          if (!html.includes('cs-mobile-gift-card-button') || !html.includes('href="https://gift.kheadspawellness.com"') || !html.includes('Gift Card')) {
+            throw new Error(`Built main-site route ${rel} missing mobile Gift Card button markup`);
+          }
+        }
+      }
+    }
+  );
+
+  // QA-65: Main-site 12-place Root Revival EN/KO parity (zero stale copy) + Staff POS Sales dual-backend & UI parity
+  check(
+    'QA-65',
+    'Main-site 12-place Root Revival EN/KO parity (zero stale oxygen-jet/LED copy) + Staff POS Sales dual-backend auth/no-store/UI parity',
+    () => {
+      const extractedRaw = readText('main-site/src/data/extracted-data.json');
+      const catalogRaw = readText('src/lib/booking-catalog.ts');
+      const staleRx = /oxygen[- ]jet|two-wavelength LED|device-led|산소 제트|두 가지 파장의 LED/i;
+      if (staleRx.test(extractedRaw)) {
+        throw new Error(`Stale Root Revival copy still found in main-site/src/data/extracted-data.json: ${extractedRaw.match(staleRx)[0]}`);
+      }
+      if (staleRx.test(catalogRaw)) {
+        throw new Error(`Stale Root Revival copy still found in src/lib/booking-catalog.ts: ${catalogRaw.match(staleRx)[0]}`);
+      }
+
+      const data = JSON.parse(extractedRaw);
+      const EXPECTED = {
+        en: {
+          description:
+            'A targeted scalp program for hair-thinning and root concerns, combining a scalp check, tailored scalp care for your hair and scalp type, ampoule application, and scalp stimulation.',
+          included: [
+            'Scalp check & tailored scalp care',
+            'Ampoule application',
+            'Scalp stimulation',
+          ],
+          bestFor:
+            'Targeted hair-thinning and root care combining a scalp check, tailored scalp care, ampoule application, and scalp stimulation.',
+          flow: [
+            'Scalp check',
+            'Tailored scalp care for your hair and scalp type',
+            'Ampoule application',
+            'Scalp stimulation',
+          ],
+        },
+        ko: {
+          description:
+            '모발 가늘어짐과 모근 고민을 위한 집중 두피 프로그램으로, 두피 체크와 모발·두피 타입별 맞춤 케어, 앰플 도포, 두피 자극 케어를 함께 진행합니다.',
+          included: ['두피 체크 및 맞춤 두피 케어', '앰플 도포', '두피 자극 케어'],
+          bestFor:
+            '두피 체크, 맞춤 두피 케어, 앰플 도포, 두피 자극 케어로 모발 가늘어짐과 모근 고민을 집중 관리하고 싶은 분',
+          flow: ['두피 체크', '모발·두피 타입별 맞춤 케어', '앰플 도포', '두피 자극 케어'],
+        },
+      };
+
+      const expectedPrices = { manhattan: '$330', norwood: '$280' };
+      for (const locale of ['en', 'ko']) {
+        const exp = EXPECTED[locale];
+        for (const branch of ['manhattan', 'norwood']) {
+          const menuItem = data.menus[locale][branch].groups[0].services[3];
+          const subItem = data.subpages[locale][branch].catalogGroups[0].items[3];
+          const ldItem =
+            data.jsonLd[`${locale}-${branch}`]['@graph'][1].hasOfferCatalog.itemListElement[0]
+              .itemListElement[3].itemOffered;
+
+          for (const [label, item] of [
+            [`menus.${locale}.${branch}`, menuItem],
+            [`subpages.${locale}.${branch}`, subItem],
+          ]) {
+            if (item.priceValue !== expectedPrices[branch]) {
+              throw new Error(`${label} price mutated: expected ${expectedPrices[branch]}, got ${item.priceValue}`);
+            }
+            if (item.description !== exp.description) {
+              throw new Error(`${label} description mismatch`);
+            }
+            if (JSON.stringify(item.included) !== JSON.stringify(exp.included)) {
+              throw new Error(`${label} included mismatch`);
+            }
+            if (item.bestFor !== exp.bestFor) {
+              throw new Error(`${label} bestFor mismatch`);
+            }
+            if (JSON.stringify(item.flow) !== JSON.stringify(exp.flow)) {
+              throw new Error(`${label} flow mismatch`);
+            }
+            if (item.flow.some((step) => /^\d+\.\s*/.test(step))) {
+              throw new Error(`${label} flow must not contain numeric prefixes`);
+            }
+          }
+
+          if (ldItem.description !== exp.description) {
+            throw new Error(`jsonLd.${locale}-${branch} description mismatch`);
+          }
+        }
+      }
+
+      // Dual-backend /api/gift-cards/sales auth + no-store + UI parity
+      const nextSalesRoute = readText('src/app/api/gift-cards/sales/route.ts');
+      const fnSrc = readText('functions/src/index.ts');
+      const staffTerminalSrc = readText('src/components/StaffTerminal.tsx');
+      const salesCompSrc = readText('src/components/GiftCardSalesHistory.tsx');
+
+      for (const token of ['verifyStaffAuth', 'no-store', 'handleListGiftCardSales', 'export async function GET', 'export async function POST']) {
+        if (!nextSalesRoute.includes(token)) {
+          throw new Error(`src/app/api/gift-cards/sales/route.ts missing required token: ${token}`);
+        }
+      }
+      for (const token of ["'/api/gift-cards/sales'", 'verifyStaffPin', 'handleListGiftCardSales']) {
+        if (!fnSrc.includes(token)) {
+          throw new Error(`functions/src/index.ts missing required sales token: ${token}`);
+        }
+      }
+      if (!staffTerminalSrc.includes('GiftCardSalesHistory') || !staffTerminalSrc.includes('staff-sales-tab')) {
+        throw new Error('StaffTerminal.tsx must wire GiftCardSalesHistory tab (staff-sales-tab)');
+      }
+      for (const token of [
+        "fetch('/api/gift-cards/sales'",
+        "method: 'POST'",
+        'item.maskedCode',
+        'sales-toggle-code',
+        'sales-pagination',
+        'lg:hidden',
+      ]) {
+        if (!salesCompSrc.includes(token)) {
+          throw new Error(`GiftCardSalesHistory.tsx missing required token: ${token}`);
+        }
+      }
+      if (/export.*csv|text\/csv|\.xlsx|excel/i.test(salesCompSrc)) {
+        throw new Error('GiftCardSalesHistory.tsx must not include out-of-scope CSV/Excel export');
+      }
+    }
+  );
+
   return results;
 }
 
@@ -2133,6 +3532,7 @@ async function main() {
       `export * from ${JSON.stringify(path.join(ROOT_DIR, 'src/lib/booking-catalog.ts').replace(/\\/g, '/'))};`,
       `export * from ${JSON.stringify(path.join(ROOT_DIR, 'src/lib/booking-config.ts').replace(/\\/g, '/'))};`,
       `export * from ${JSON.stringify(path.join(ROOT_DIR, 'src/lib/booking-engine.ts').replace(/\\/g, '/'))};`,
+      `export * from ${JSON.stringify(path.join(ROOT_DIR, 'src/lib/booking-handlers.ts').replace(/\\/g, '/'))};`,
       `export * from ${JSON.stringify(path.join(ROOT_DIR, 'src/lib/intake-schema.ts').replace(/\\/g, '/'))};`,
     ].join('\n');
 

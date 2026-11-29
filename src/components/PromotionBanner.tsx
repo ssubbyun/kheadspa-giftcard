@@ -44,13 +44,13 @@ export default function PromotionBanner({ onScrollToBuy, lang }: PromotionBanner
         <div className="flex flex-col md:flex-row items-center md:items-start gap-1.5 md:gap-2.5 justify-center md:justify-start min-w-0 flex-1">
           <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-semibold tracking-[0.14em] uppercase bg-[#ffdea5]/15 text-[#ffdea5] border border-[#e9c176]/35 shrink-0 md:mt-0.5">
             <Sparkles className="w-3 h-3 text-[#e9c176] animate-spin" style={{ animationDuration: '6s' }} />
-            {lang === 'ko' ? '추수감사절 스페셜' : 'THANKSGIVING SPECIAL'}
+            {lang === 'ko' ? '블랙 프라이데이 스페셜' : 'BLACK FRIDAY SPECIAL'}
           </span>
           <p className="font-medium text-[#fef1e9] text-center md:text-left leading-snug min-w-0">
             <strong className="text-[#ffdea5] font-semibold block">
               {lang === 'ko'
-                ? '추수감사절 스페셜 · $160 결제하고 $330 스파 케어 혜택 (11/30까지)'
-                : 'Thanksgiving Special · Pay $160, Get $330 in Spa Care (Through Nov 30)'}
+                ? '블랙 프라이데이 스페셜 · $160 결제하고 $330 스파 케어 혜택 (11/30까지)'
+                : 'Black Friday Special · Pay $160, Get $330 in Spa Care (Through Nov 30)'}
             </strong>
             <span className="block text-[11px] leading-snug text-[#d1e8d9]/85 mt-0.5">
               {lang === 'ko'

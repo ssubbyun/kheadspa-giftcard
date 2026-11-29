@@ -1,10 +1,10 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { MapPin, X } from 'lucide-react';
-import { BRANCHES } from '@/lib/booking-catalog';
+import { getEffectiveBranchConfig } from '@/lib/booking-catalog';
 import { getBookingHref, isInternalBookingEnabled } from '@/lib/booking-config';
-import { BranchId } from '@/types/booking';
+import { BranchId, DynamicScheduleMap } from '@/types/booking';
 
 interface BookNowTriggerProps {
   lang: 'ko' | 'en';
@@ -16,6 +16,23 @@ const STUDIO_ORDER: BranchId[] = ['manhattan', 'fort-lee', 'norwood'];
 
 export default function BookNowTrigger({ lang, className, children }: BookNowTriggerProps) {
   const [open, setOpen] = useState(false);
+  const [dynamicSchedules, setDynamicSchedules] = useState<DynamicScheduleMap>({});
+
+  useEffect(() => {
+    if (!open || !isInternalBookingEnabled()) return;
+    let cancelled = false;
+    fetch('/api/bookings/schedule', { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!cancelled && data?.scheduleMap) {
+          setDynamicSchedules(data.scheduleMap as DynamicScheduleMap);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [open]);
 
   if (!isInternalBookingEnabled()) {
     return (
@@ -76,7 +93,7 @@ export default function BookNowTrigger({ lang, className, children }: BookNowTri
 
             <div className="p-5 space-y-3">
               {STUDIO_ORDER.map((bId) => {
-                const b = BRANCHES[bId];
+                const b = getEffectiveBranchConfig(bId, dynamicSchedules);
                 return (
                   <a
                     key={bId}

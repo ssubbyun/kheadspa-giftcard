@@ -115,8 +115,8 @@ export const STUDIOS: StudioMeta[] = [
     bookAtLabel: { en: 'Book at Manhattan', ko: '맨해튼 예약하기' },
     address: 'Suite 16 & 25, 94 Gansevoort Street, New York, NY 10014',
     hours: {
-      en: 'Mon–Sat · 10 AM–6 PM · Sun · 11 AM–6 PM',
-      ko: '월–토 오전 10시–오후 6시 · 일 오전 11시–오후 6시',
+      en: 'Tue, Fri & Sat · 10 AM–6 PM (Closed Sun, Mon, Wed, Thu)',
+      ko: '화·금·토 오전 10시–오후 6시 (일·월·수·목 휴무)',
     },
     bookingUrl: 'https://gift.kheadspawellness.com/book?branch=manhattan',
     directionsUrl:
@@ -219,6 +219,8 @@ export const LOCALE_COPY = {
     chooseStudioLabel: 'Choose a studio',
     fortLeeMenuNote:
       'Fort Lee offers dry head spa, facial, aroma, and body care (11 treatments). For water-based head spa, select Manhattan or Norwood.',
+    norwoodMenuNote:
+      'Norwood is a single-bed private studio offering 14 individual treatments. For Two treatments are available at Manhattan and Fort Lee.',
     servicesDurationNote:
       'Note on services for two: Each guest enjoys a simultaneous 90-minute treatment. On our booking page, 2-guest sessions appear as 180 minutes total to reserve both 90-minute slots.',
     whatIncludedLabel: 'What’s included',
@@ -336,6 +338,8 @@ export const LOCALE_COPY = {
     chooseStudioLabel: '지점 선택',
     fortLeeMenuNote:
       '포트리 지점은 드라이 헤드스파·페이셜·아로마·바디 11개 프로그램을 운영합니다. 워터 헤드스파는 맨해튼 또는 노우드 지점을 선택해 주세요.',
+    norwoodMenuNote:
+      '노우드 지점은 1인 전용(단일 베드) 프라이빗 스튜디오로 14개 개인 프로그램을 운영합니다. 2인(for Two) 프로그램은 맨해튼 또는 포트리 지점을 선택해 주세요.',
     servicesDurationNote:
       '2인 프로그램 시간 안내: 두 분이 동시에 각 90분씩 관리를 받습니다. 예약 페이지에서는 2인 배정 기준 총 180분으로 표시됩니다.',
     whatIncludedLabel: '포함된 케어',
@@ -410,10 +414,67 @@ export function getLocationPageData(locale: Locale, slug: StudioId): LocationPag
   return (extractedData.subpages as Record<Locale, Record<StudioId, LocationPageData>>)[locale][slug];
 }
 
+const STUDIO_JSONLD_EXTRAS: Record<
+  StudioId,
+  { latitude: number; longitude: number; image: string }
+> = {
+  manhattan: {
+    latitude: 40.7388,
+    longitude: -74.0088,
+    image: `${SITE_URL}/og/en-manhattan.png`,
+  },
+  norwood: {
+    latitude: 40.9963,
+    longitude: -73.9613,
+    image: `${SITE_URL}/og/en-norwood.png`,
+  },
+  'fort-lee': {
+    latitude: 40.8588,
+    longitude: -73.9665,
+    image: `${SITE_URL}/og/en-fort-lee.png`,
+  },
+};
+
+function enrichDaySpaJsonLd(doc: Record<string, unknown>): Record<string, unknown> {
+  const graph = doc['@graph'];
+  if (!Array.isArray(graph)) return doc;
+
+  const enrichedGraph = graph.map((node) => {
+    if (!node || typeof node !== 'object') return node;
+    const entry = node as Record<string, unknown>;
+    if (entry['@type'] !== 'DaySpa' || typeof entry['@id'] !== 'string') return node;
+
+    const match = (Object.keys(STUDIO_JSONLD_EXTRAS) as StudioId[]).find((slug) =>
+      (entry['@id'] as string).endsWith(`#location-${slug}`)
+    );
+    if (!match) return node;
+
+    const extras = STUDIO_JSONLD_EXTRAS[match];
+    return {
+      ...entry,
+      image: entry.image ?? extras.image,
+      geo: entry.geo ?? {
+        '@type': 'GeoCoordinates',
+        latitude: extras.latitude,
+        longitude: extras.longitude,
+      },
+    };
+  });
+
+  return {
+    ...doc,
+    '@graph': enrichedGraph,
+  };
+}
+
 export function getHomepageJsonLd(locale: Locale): Record<string, unknown> {
-  return (extractedData.jsonLd as Record<string, Record<string, unknown>>)[locale];
+  return enrichDaySpaJsonLd(
+    (extractedData.jsonLd as Record<string, Record<string, unknown>>)[locale]
+  );
 }
 
 export function getLocationJsonLd(locale: Locale, slug: StudioId): Record<string, unknown> {
-  return (extractedData.jsonLd as Record<string, Record<string, unknown>>)[`${locale}-${slug}`];
+  return enrichDaySpaJsonLd(
+    (extractedData.jsonLd as Record<string, Record<string, unknown>>)[`${locale}-${slug}`]
+  );
 }

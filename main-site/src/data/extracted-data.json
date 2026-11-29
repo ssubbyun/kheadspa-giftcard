@@ -671,7 +671,7 @@
             "open": true,
             "imgSrc": "/images/head-spa-ritual-v13.webp",
             "title": "Wet Head Spa",
-            "summary": "6 treatments · $130+",
+            "summary": "5 treatments · $130+",
             "desc": "Korean head spa sessions with scalp care and flowing water, from a quick refresh to a longer treatment.",
             "services": [
               {
@@ -792,32 +792,6 @@
                 "actionType": "link",
                 "actionHref": "https://gift.kheadspawellness.com/book?branch=norwood",
                 "actionLabel": "Book at Norwood"
-              },
-              {
-                "id": "service-head-spa-for-two",
-                "name": "Luxury Head Spa for Two",
-                "duration": "Treatment time: 90 min (180 min on booking page)",
-                "priceKicker": "Price",
-                "priceValue": "See booking page",
-                "priceIsInquiry": true,
-                "priceQualifier": "(2 guests)",
-                "description": "Enjoy personalized head spa sessions side by side, with tea, scalp care, massage, hair masks, and waterfall rinses. Each guest enjoys a 90-minute session side by side (shown as 180 min on booking page for 2-guest booking).",
-                "included": [
-                  "Two head spa sessions",
-                  "Scalp care and massage at the same time",
-                  "Hair masks and waterfall rinses",
-                  "Listed price covers both guests"
-                ],
-                "bestFor": "Two guests who want to book a head spa at the same time. Check availability with your chosen studio.",
-                "flow": [
-                  "Check availability for two guests",
-                  "Tea and shoulder care",
-                  "Scalp exfoliation, massage, and cleansing",
-                  "Hair masks and waterfall rinses"
-                ],
-                "actionType": "link",
-                "actionLabel": "Book at Norwood",
-                "actionHref": "https://gift.kheadspawellness.com/book?branch=norwood"
               }
             ]
           },
@@ -963,7 +937,7 @@
             "open": false,
             "imgSrc": "/images/aroma-renewal-v12.webp",
             "title": "Aroma Renewal",
-            "summary": "4 treatments · $230+",
+            "summary": "3 treatments · $230+",
             "desc": "Aroma sessions for the face, scalp, and body. Choose the areas you would like to focus on.",
             "services": [
               {
@@ -1036,30 +1010,6 @@
                 "actionType": "link",
                 "actionHref": "https://gift.kheadspawellness.com/book?branch=norwood",
                 "actionLabel": "Book at Norwood"
-              },
-              {
-                "id": "service-complete-body-master-for-two",
-                "name": "K Aroma VIP Body Master for Two",
-                "duration": "Treatment time: 90 min (180 min on booking page)",
-                "priceKicker": "Price",
-                "priceValue": "$600",
-                "priceIsInquiry": false,
-                "priceQualifier": "(2 guests)",
-                "description": "Two guests can enjoy the Complete Body Master aroma session at the same time. The listed price covers both guests. Each guest enjoys a 90-minute session side by side (shown as 180 min on booking page for 2-guest booking).",
-                "included": [
-                  "Two Complete Body Master sessions",
-                  "Appointments at the same time",
-                  "Listed price covers both guests"
-                ],
-                "bestFor": "Two guests who want to share this full-body, face, and scalp session. Check availability with the studio.",
-                "flow": [
-                  "Check availability for two guests",
-                  "Aroma consultations",
-                  "Enjoy both sessions at the same time"
-                ],
-                "actionType": "link",
-                "actionHref": "https://gift.kheadspawellness.com/book?branch=norwood",
-                "actionLabel": "Book at Norwood"
               }
             ]
           },
@@ -1099,7 +1049,7 @@
         "addonsSection": {
           "title": "Optional add-ons",
           "summaryCopy": "Options available with selected treatments",
-          "intro": "Some treatments can be paired with add-ons. Available options and prices depend on the treatment and number of guests; you’ll see what’s available when you book.",
+          "intro": "Some treatments can be paired with add-ons. Available options and prices depend on the treatment; you’ll see what’s available when you book.",
           "items": [
             {
               "id": "service-addon-shin-ki-chong",
@@ -2374,7 +2324,7 @@
             "open": true,
             "imgSrc": "/images/head-spa-ritual-v13.webp",
             "title": "워터 헤드스파",
-            "summary": "6개 프로그램 · $130+",
+            "summary": "5개 프로그램 · $130+",
             "desc": "두피 케어와 워터폴 린스를 포함한 코리안 헤드스파입니다. 짧은 프로그램부터 여유 있는 관리까지 살펴보세요.",
             "services": [
               {
@@ -2500,33 +2450,6 @@
                 "actionType": "link",
                 "actionHref": "https://gift.kheadspawellness.com/book?branch=norwood",
                 "actionLabel": "노우드에서 예약하기"
-              },
-              {
-                "id": "service-head-spa-for-two",
-                "name": "2인 럭셔리 코리안 헤드스파",
-                "nameOriginal": "Luxury Head Spa for Two",
-                "duration": "관리 시간: 90분 (예약 페이지 180분 표기)",
-                "priceKicker": "가격",
-                "priceValue": "예약 페이지 확인",
-                "priceIsInquiry": true,
-                "priceQualifier": "(2인)",
-                "description": "두 분이 나란히 각자 헤드스파를 받으며 티, 두피 케어, 마사지, 헤어 마스크와 워터폴 린스를 즐길 수 있어요. 두 분이 동시에 각 90분씩 관리를 받으며, 예약 페이지에는 2인 배정 기준 180분으로 표시됩니다.",
-                "included": [
-                  "헤드스파 2인 구성",
-                  "두피 케어와 마사지 동시 진행",
-                  "헤어 마스크와 워터폴 린스",
-                  "표시 가격은 두 분 기준입니다"
-                ],
-                "bestFor": "헤드스파를 같은 시간에 받고 싶은 두 분. 지점별 동시 이용 가능 여부를 먼저 확인해 주세요.",
-                "flow": [
-                  "두 분 동시 이용 가능 여부 확인",
-                  "티와 어깨 케어",
-                  "두피 스케일링·마사지·세정",
-                  "헤어 마스크와 워터폴 린스"
-                ],
-                "actionType": "link",
-                "actionLabel": "노우드에서 예약하기",
-                "actionHref": "https://gift.kheadspawellness.com/book?branch=norwood"
               }
             ]
           },
@@ -2677,7 +2600,7 @@
             "open": false,
             "imgSrc": "/images/aroma-renewal-v12.webp",
             "title": "아로마 케어",
-            "summary": "4개 프로그램 · $230+",
+            "summary": "3개 프로그램 · $230+",
             "desc": "얼굴·두피·바디 중 원하는 부위에 집중하는 아로마 케어를 살펴보세요.",
             "services": [
               {
@@ -2753,31 +2676,6 @@
                 "actionType": "link",
                 "actionHref": "https://gift.kheadspawellness.com/book?branch=norwood",
                 "actionLabel": "노우드에서 예약하기"
-              },
-              {
-                "id": "service-complete-body-master-for-two",
-                "name": "K 아로마 전신 케어 2인",
-                "nameOriginal": "K Aroma VIP Body Master for Two",
-                "duration": "관리 시간: 90분 (예약 페이지 180분 표기)",
-                "priceKicker": "가격",
-                "priceValue": "$600",
-                "priceIsInquiry": false,
-                "priceQualifier": "(2인)",
-                "description": "두 분이 컴플리트 바디 마스터 아로마 프로그램을 같은 시간에 받을 수 있어요. 표시 가격은 두 분 기준입니다. 두 분이 동시에 각 90분씩 관리를 받으며, 예약 페이지에는 2인 배정 기준 180분으로 표시됩니다.",
-                "included": [
-                  "컴플리트 바디 마스터 2인 구성",
-                  "동시 예약",
-                  "표시 가격은 두 분 기준입니다"
-                ],
-                "bestFor": "전신·얼굴·두피 케어를 함께 받고 싶은 두 분. 지점에 이용 가능 여부를 확인해 주세요.",
-                "flow": [
-                  "두 분 동시 이용 가능 여부 확인",
-                  "두 분 아로마 상담",
-                  "두 분 프로그램 동시 진행"
-                ],
-                "actionType": "link",
-                "actionHref": "https://gift.kheadspawellness.com/book?branch=norwood",
-                "actionLabel": "노우드에서 예약하기"
               }
             ]
           },
@@ -2818,7 +2716,7 @@
         "addonsSection": {
           "title": "함께 추가할 수 있는 케어",
           "summaryCopy": "일부 프로그램에서 선택 가능",
-          "intro": "일부 프로그램에는 추가 케어를 더할 수 있습니다. 선택 가능한 옵션과 가격은 프로그램과 인원에 따라 다르며, 예약할 때 확인할 수 있어요.",
+          "intro": "일부 프로그램에는 추가 케어를 더할 수 있습니다. 선택 가능한 옵션과 가격은 프로그램에 따라 다르며, 예약할 때 확인할 수 있어요.",
           "items": [
             {
               "id": "service-addon-shin-ki-chong",
@@ -3435,7 +3333,7 @@
           },
           {
             "label": "Hours",
-            "value": "Mon–Sat · 10 AM–6 PM · Sun · 11 AM–6 PM"
+            "value": "Tue, Fri & Sat · 10 AM–6 PM (Closed Sun, Mon, Wed, Thu)"
           },
           {
             "label": "Phone",
@@ -3854,7 +3752,7 @@
         "dirLabel": "Get directions",
         "catalogHeading": "Treatments & prices",
         "catalogIntro": "See what’s available at our Norwood studio and compare prices. Continue to the booking page to choose a date and time.",
-        "catalogNote": "The time shown is for the simultaneous treatment (90 min per guest). Appointments for two appear as 180 min total on the booking page to reserve both slots.",
+        "catalogNote": "Norwood Studio is a single-bed private sanctuary for individual treatments. For Two treatments are available at our Manhattan and Fort Lee studios.",
         "fullMenuH2": "Explore the full Norwood menu",
         "fullMenuP": "Prices shown are for treatments currently available at this studio. If a treatment has no listed price, call us and we’ll be happy to check availability and cost.",
         "fullMenuCta": "View the full menu",
@@ -3968,27 +3866,6 @@
                   "Hot-stone care for the back and neck",
                   "Move to the head spa basin",
                   "Scalp care, hair mask, and waterfall rinse"
-                ]
-              },
-              {
-                "name": "Luxury Head Spa for Two",
-                "duration": "Treatment time: 90 min (180 min on booking page)",
-                "priceKicker": "Price",
-                "priceValue": "See booking page",
-                "priceQualifier": "(2 guests)",
-                "description": "Enjoy personalized head spa sessions side by side, with tea, scalp care, massage, hair masks, and waterfall rinses. Each guest enjoys a 90-minute session side by side (shown as 180 min on booking page for 2-guest booking).",
-                "bestFor": "Two guests who want to book a head spa at the same time. Check availability with your chosen studio.",
-                "included": [
-                  "Two head spa sessions",
-                  "Scalp care and massage at the same time",
-                  "Hair masks and waterfall rinses",
-                  "Listed price covers both guests"
-                ],
-                "flow": [
-                  "Check availability for two guests",
-                  "Tea and shoulder care",
-                  "Scalp exfoliation, massage, and cleansing",
-                  "Hair masks and waterfall rinses"
                 ]
               }
             ]
@@ -4158,25 +4035,6 @@
                   "Facial exfoliation",
                   "Scalp acupressure massage",
                   "EllaB Quantum and Tornado care"
-                ]
-              },
-              {
-                "name": "K Aroma VIP Body Master for Two",
-                "duration": "Treatment time: 90 min (180 min on booking page)",
-                "priceKicker": "Price",
-                "priceValue": "$600",
-                "priceQualifier": "(2 guests)",
-                "description": "Two guests can enjoy the Complete Body Master aroma session at the same time. The listed price covers both guests. Each guest enjoys a 90-minute session side by side (shown as 180 min on booking page for 2-guest booking).",
-                "bestFor": "Two guests who want to share this full-body, face, and scalp session. Check availability with the studio.",
-                "included": [
-                  "Two Complete Body Master sessions",
-                  "Appointments at the same time",
-                  "Listed price covers both guests"
-                ],
-                "flow": [
-                  "Check availability for two guests",
-                  "Aroma consultations",
-                  "Enjoy both sessions at the same time"
                 ]
               }
             ]
@@ -4503,7 +4361,7 @@
           },
           {
             "label": "운영시간",
-            "value": "월–토 오전 10시–오후 6시 · 일 오전 11시–오후 6시"
+            "value": "화·금·토 오전 10시–오후 6시 (일·월·수·목 휴무)"
           },
           {
             "label": "전화",
@@ -4922,7 +4780,7 @@
         "dirLabel": "길 찾기",
         "catalogHeading": "프로그램과 가격",
         "catalogIntro": "노우드 지점에서 예약할 수 있는 프로그램과 가격을 확인해 보세요. 예약 페이지에서 날짜와 시간을 선택할 수 있습니다.",
-        "catalogNote": "표시된 관리 시간은 1인당 동시 시술 시간(90분) 기준입니다. 2인 프로그램은 예약 페이지에서 두 분 배정 기준 총 180분으로 표시됩니다.",
+        "catalogNote": "노우드 스튜디오는 1인 전용(단일 베드) 프라이빗 룸으로 운영됩니다. 2인(for Two) 프로그램은 맨해튼 또는 포트리 지점에서 예약하실 수 있습니다.",
         "fullMenuH2": "노우드 전체 메뉴 보기",
         "fullMenuP": "표시된 가격은 노우드 지점에서 현재 예약할 수 있는 프로그램의 가격입니다. 가격이 없는 프로그램은 전화로 문의해 주시면 예약 가능 여부와 비용을 안내해 드릴게요.",
         "fullMenuCta": "전체 메뉴 보기",
@@ -5036,27 +4894,6 @@
                   "등·목 핫스톤 케어",
                   "헤드스파 베드로 이동",
                   "두피 케어·헤어 마스크·워터폴 린스"
-                ]
-              },
-              {
-                "name": "2인 럭셔리 코리안 헤드스파",
-                "duration": "관리 시간: 90분 (예약 페이지 180분 표기)",
-                "priceKicker": "가격",
-                "priceValue": "예약 페이지 확인",
-                "priceQualifier": "(2인)",
-                "description": "두 분이 나란히 각자 헤드스파를 받으며 티, 두피 케어, 마사지, 헤어 마스크와 워터폴 린스를 즐길 수 있어요. 두 분이 동시에 각 90분씩 관리를 받으며, 예약 페이지에는 2인 배정 기준 180분으로 표시됩니다.",
-                "bestFor": "헤드스파를 같은 시간에 받고 싶은 두 분. 지점별 동시 이용 가능 여부를 먼저 확인해 주세요.",
-                "included": [
-                  "헤드스파 2인 구성",
-                  "두피 케어와 마사지 동시 진행",
-                  "헤어 마스크와 워터폴 린스",
-                  "표시 가격은 두 분 기준입니다"
-                ],
-                "flow": [
-                  "두 분 동시 이용 가능 여부 확인",
-                  "티와 어깨 케어",
-                  "두피 스케일링·마사지·세정",
-                  "헤어 마스크와 워터폴 린스"
                 ]
               }
             ]
@@ -5226,25 +5063,6 @@
                   "페이셜 각질 정돈",
                   "두피 지압 마사지",
                   "EllaB Quantum·토네이도 케어"
-                ]
-              },
-              {
-                "name": "K 아로마 전신 케어 2인",
-                "duration": "관리 시간: 90분 (예약 페이지 180분 표기)",
-                "priceKicker": "가격",
-                "priceValue": "$600",
-                "priceQualifier": "(2인)",
-                "description": "두 분이 컴플리트 바디 마스터 아로마 프로그램을 같은 시간에 받을 수 있어요. 표시 가격은 두 분 기준입니다. 두 분이 동시에 각 90분씩 관리를 받으며, 예약 페이지에는 2인 배정 기준 180분으로 표시됩니다.",
-                "bestFor": "전신·얼굴·두피 케어를 함께 받고 싶은 두 분. 지점에 이용 가능 여부를 확인해 주세요.",
-                "included": [
-                  "컴플리트 바디 마스터 2인 구성",
-                  "동시 예약",
-                  "표시 가격은 두 분 기준입니다"
-                ],
-                "flow": [
-                  "두 분 동시 이용 가능 여부 확인",
-                  "두 분 아로마 상담",
-                  "두 분 프로그램 동시 진행"
                 ]
               }
             ]
@@ -5621,22 +5439,11 @@
             {
               "@type": "OpeningHoursSpecification",
               "dayOfWeek": [
-                "https://schema.org/Monday",
                 "https://schema.org/Tuesday",
-                "https://schema.org/Wednesday",
-                "https://schema.org/Thursday",
                 "https://schema.org/Friday",
                 "https://schema.org/Saturday"
               ],
               "opens": "10:00",
-              "closes": "18:00"
-            },
-            {
-              "@type": "OpeningHoursSpecification",
-              "dayOfWeek": [
-                "https://schema.org/Sunday"
-              ],
-              "opens": "11:00",
               "closes": "18:00"
             }
           ]
@@ -5649,7 +5456,7 @@
           "sameAs": "https://gift.kheadspawellness.com/book?branch=norwood",
           "telephone": "+15513054770",
           "email": "kheadspawellness@gmail.com",
-          "priceRange": "$130–$600",
+          "priceRange": "$130–$350",
           "parentOrganization": {
             "@id": "https://kheadspawellness.com#organization"
           },
@@ -5779,22 +5586,11 @@
             {
               "@type": "OpeningHoursSpecification",
               "dayOfWeek": [
-                "https://schema.org/Monday",
                 "https://schema.org/Tuesday",
-                "https://schema.org/Wednesday",
-                "https://schema.org/Thursday",
                 "https://schema.org/Friday",
                 "https://schema.org/Saturday"
               ],
               "opens": "10:00",
-              "closes": "18:00"
-            },
-            {
-              "@type": "OpeningHoursSpecification",
-              "dayOfWeek": [
-                "https://schema.org/Sunday"
-              ],
-              "opens": "11:00",
               "closes": "18:00"
             }
           ]
@@ -5807,7 +5603,7 @@
           "sameAs": "https://gift.kheadspawellness.com/book?branch=norwood",
           "telephone": "+15513054770",
           "email": "kheadspawellness@gmail.com",
-          "priceRange": "$130–$600",
+          "priceRange": "$130–$350",
           "parentOrganization": {
             "@id": "https://kheadspawellness.com#organization"
           },
@@ -5926,22 +5722,11 @@
             {
               "@type": "OpeningHoursSpecification",
               "dayOfWeek": [
-                "https://schema.org/Monday",
                 "https://schema.org/Tuesday",
-                "https://schema.org/Wednesday",
-                "https://schema.org/Thursday",
                 "https://schema.org/Friday",
                 "https://schema.org/Saturday"
               ],
               "opens": "10:00",
-              "closes": "18:00"
-            },
-            {
-              "@type": "OpeningHoursSpecification",
-              "dayOfWeek": [
-                "https://schema.org/Sunday"
-              ],
-              "opens": "11:00",
               "closes": "18:00"
             }
           ],
@@ -6303,7 +6088,7 @@
           "sameAs": "https://gift.kheadspawellness.com/book?branch=norwood",
           "telephone": "+15513054770",
           "email": "kheadspawellness@gmail.com",
-          "priceRange": "$130–$600",
+          "priceRange": "$130–$350",
           "parentOrganization": {
             "@id": "https://kheadspawellness.com#organization"
           },
@@ -6551,21 +6336,6 @@
                       "@type": "Service",
                       "name": "K Aroma Complete Body Master",
                       "description": "A longer aroma session combining full-body massage and a warm wrap, facial exfoliation, scalp acupressure, and EllaB Quantum and Tornado care.",
-                      "serviceType": "Aroma Renewal",
-                      "provider": {
-                        "@id": "https://kheadspawellness.com#location-norwood"
-                      }
-                    }
-                  },
-                  {
-                    "@type": "Offer",
-                    "url": "https://gift.kheadspawellness.com/book?branch=norwood",
-                    "priceCurrency": "USD",
-                    "price": 600,
-                    "itemOffered": {
-                      "@type": "Service",
-                      "name": "K Aroma VIP Body Master for Two",
-                      "description": "Two guests can enjoy the Complete Body Master aroma session at the same time. The listed price covers both guests.",
                       "serviceType": "Aroma Renewal",
                       "provider": {
                         "@id": "https://kheadspawellness.com#location-norwood"
@@ -6964,22 +6734,11 @@
             {
               "@type": "OpeningHoursSpecification",
               "dayOfWeek": [
-                "https://schema.org/Monday",
                 "https://schema.org/Tuesday",
-                "https://schema.org/Wednesday",
-                "https://schema.org/Thursday",
                 "https://schema.org/Friday",
                 "https://schema.org/Saturday"
               ],
               "opens": "10:00",
-              "closes": "18:00"
-            },
-            {
-              "@type": "OpeningHoursSpecification",
-              "dayOfWeek": [
-                "https://schema.org/Sunday"
-              ],
-              "opens": "11:00",
               "closes": "18:00"
             }
           ],
@@ -7341,7 +7100,7 @@
           "sameAs": "https://gift.kheadspawellness.com/book?branch=norwood",
           "telephone": "+15513054770",
           "email": "kheadspawellness@gmail.com",
-          "priceRange": "$130–$600",
+          "priceRange": "$130–$350",
           "parentOrganization": {
             "@id": "https://kheadspawellness.com#organization"
           },
@@ -7589,21 +7348,6 @@
                       "@type": "Service",
                       "name": "K 아로마 전신 케어",
                       "description": "전신 마사지와 온열 바디 랩, 페이셜 각질 정돈, 두피 지압, EllaB Quantum·토네이도 케어를 함께 받는 프로그램입니다.",
-                      "serviceType": "아로마 케어",
-                      "provider": {
-                        "@id": "https://kheadspawellness.com#location-norwood"
-                      }
-                    }
-                  },
-                  {
-                    "@type": "Offer",
-                    "url": "https://gift.kheadspawellness.com/book?branch=norwood",
-                    "priceCurrency": "USD",
-                    "price": 600,
-                    "itemOffered": {
-                      "@type": "Service",
-                      "name": "K 아로마 전신 케어 2인",
-                      "description": "두 분이 컴플리트 바디 마스터 아로마 프로그램을 같은 시간에 받을 수 있어요. 표시 가격은 두 분 기준입니다.",
                       "serviceType": "아로마 케어",
                       "provider": {
                         "@id": "https://kheadspawellness.com#location-norwood"

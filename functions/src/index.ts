@@ -40,6 +40,7 @@ import {
   handleCreateBookingPaymentIntent,
   handleEmailOtp,
   handleGetAvailability,
+  handleGetPublicSchedule,
   handleLookupBooking,
 } from '../../src/lib/booking-handlers';
 import { GiftCardDesignId } from '../../src/types/gift-card';
@@ -661,11 +662,21 @@ export const api = onRequest({ region: 'us-central1', invoker: 'public' }, async
   }
 
   // 7. Booking System Endpoints (/api/bookings/**)
+  if (route === '/api/bookings/schedule' && method === 'GET') {
+    const result = await handleGetPublicSchedule({
+      branchId: typeof req.query.branchId === 'string' ? req.query.branchId : null,
+    });
+    res.status(result.status).json(result.body);
+    return;
+  }
+
   if (route === '/api/bookings/availability' && method === 'GET') {
     const result = await handleGetAvailability({
       branchId: typeof req.query.branchId === 'string' ? req.query.branchId : null,
       date: typeof req.query.date === 'string' ? req.query.date : null,
       durationMin: typeof req.query.durationMin === 'string' ? req.query.durationMin : null,
+      requiredRooms: typeof req.query.requiredRooms === 'string' ? req.query.requiredRooms : null,
+      serviceIds: typeof req.query.serviceIds === 'string' ? req.query.serviceIds : null,
     });
     res.status(result.status).json(result.body);
     return;
@@ -730,6 +741,7 @@ export const api = onRequest({ region: 'us-central1', invoker: 'public' }, async
       dateKey: typeof req.query.date === 'string' ? req.query.date : null,
       branchId: typeof req.query.branchId === 'string' ? req.query.branchId : null,
       body,
+      updatedBy: getHeaderString(req.headers['x-admin-email']) || undefined,
     });
     res.status(result.status).json(result.body);
     return;

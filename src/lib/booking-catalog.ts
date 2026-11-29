@@ -1,13 +1,18 @@
 import {
   BookingServiceItem,
   BranchConfig,
+  BranchDateOverride,
   BranchId,
+  BusinessHoursWindow,
+  DynamicScheduleMap,
   RoomConfig,
 } from '@/types/booking';
 
 export const SLOT_INTERVAL_MIN = 15;
 export const DEFAULT_TURNOVER_BUFFER_MIN = 15;
 export const BOOKING_POLICY_VERSION = 'v1-24h-50pct';
+export const STUDIO_CONTACT_PHONE_DISPLAY = '(551) 305-4770';
+export const STUDIO_CONTACT_PHONE_E164 = '+15513054770';
 
 export const OPENING_PROMO_CONFIG = {
   enabled: true,
@@ -59,16 +64,23 @@ export const BRANCHES: Record<BranchId, BranchConfig> = {
     address: 'Suite 16 & 25, 94 Gansevoort Street, New York, NY 10014',
     timezone: 'America/New_York',
     roomCount: 2,
-    hoursLabelEn: 'Mon–Sat · 10 AM–6 PM · Sun · 11 AM–6 PM',
-    hoursLabelKo: '월–토 오전 10시–오후 6시 · 일 오전 11시–오후 6시',
+    hoursLabelEn: 'Tue, Fri & Sat · 10 AM–6 PM (Closed Sun, Mon, Wed, Thu)',
+    hoursLabelKo: '화·금·토 오전 10시–오후 6시 (일·월·수·목 휴무)',
     weeklyHours: {
-      0: { openMin: 11 * 60, closeMin: 18 * 60 },
-      1: { openMin: 10 * 60, closeMin: 18 * 60 },
+      0: null,
+      1: null,
       2: { openMin: 10 * 60, closeMin: 18 * 60 },
-      3: { openMin: 10 * 60, closeMin: 18 * 60 },
-      4: { openMin: 10 * 60, closeMin: 18 * 60 },
+      3: null,
+      4: null,
       5: { openMin: 10 * 60, closeMin: 18 * 60 },
       6: { openMin: 10 * 60, closeMin: 18 * 60 },
+    },
+    dateOverrides: {
+      '2026-11-26': {
+        hours: null,
+        labelEn: 'Closed for Thanksgiving Day (Nov 26)',
+        labelKo: '추수감사절 당일 휴무 (11월 26일)',
+      },
     },
   },
   'fort-lee': {
@@ -90,6 +102,13 @@ export const BRANCHES: Record<BranchId, BranchConfig> = {
       5: { openMin: 9 * 60, closeMin: 18 * 60 },
       6: { openMin: 9 * 60, closeMin: 18 * 60 },
     },
+    dateOverrides: {
+      '2026-11-26': {
+        hours: null,
+        labelEn: 'Closed for Thanksgiving Day (Nov 26)',
+        labelKo: '추수감사절 당일 휴무 (11월 26일)',
+      },
+    },
   },
   norwood: {
     id: 'norwood',
@@ -109,6 +128,13 @@ export const BRANCHES: Record<BranchId, BranchConfig> = {
       4: { openMin: 9 * 60, closeMin: 18 * 60 },
       5: { openMin: 9 * 60, closeMin: 18 * 60 },
       6: { openMin: 9 * 60, closeMin: 18 * 60 },
+    },
+    dateOverrides: {
+      '2026-11-26': {
+        hours: null,
+        labelEn: 'Closed for Thanksgiving Day (Nov 26)',
+        labelKo: '추수감사절 당일 휴무 (11월 26일)',
+      },
     },
   },
 };
@@ -168,15 +194,15 @@ export const BOOKING_SERVICES: BookingServiceItem[] = [
     nameEn: 'Korean Head Spa — The Unwind',
     nameKo: '코리안 헤드스파 — 더 언와인드 (70분)',
     descriptionEn:
-      'Our most popular signature Korean head spa experience. Begins with an AI scalp diagnostic scan, flowing into warm décolleté, shoulder, and upper trapezius tension release. Features deep botanical scalp exfoliation with gentle nano-steam, relaxing acupressure massage, deep foam cleanse, restorative hair mask, extended Golden Halo waterfall immersion, and rebalancing scalp tonic. Includes basic hair rough dry.',
+      'Our most popular signature Korean head spa experience. Begins with warm décolleté, shoulder, and upper trapezius tension release. Features deep botanical scalp exfoliation with gentle nano-steam, relaxing acupressure massage, deep foam cleanse, restorative hair mask, extended Golden Halo waterfall immersion, and rebalancing scalp tonic. Includes basic hair rough dry.',
     descriptionKo:
-      '가장 사랑받는 시그니처 코리안 헤드스파 프로그램입니다. AI 두피 정밀 진단 후 데콜테·어깨·승모근 이완, 나노 스팀과 보태니컬 두피 각질 케어, 릴랙싱 지압, 딥 폼 클렌징, 영양 헤어 마스크, 연장된 골든 헤일로 워터폴 및 기본 드라이가 제공됩니다.',
+      '가장 사랑받는 시그니처 코리안 헤드스파 프로그램입니다. 따뜻한 데콜테·어깨·승모근 이완으로 시작해, 부드러운 나노 스팀과 보태니컬 두피 각질 케어, 릴랙싱 지압, 딥 폼 클렌징, 영양 헤어 마스크, 연장된 골든 헤일로 워터폴 및 두피 밸런싱 토닉, 기본 드라이가 제공됩니다.',
     durationMin: 70,
     bufferMin: DEFAULT_TURNOVER_BUFFER_MIN,
     isAddon: false,
     addonIds: HEAD_SPA_ADDON_IDS,
     priceCentsByBranch: { manhattan: 22000, norwood: 17000 },
-    processSteps: ['AI Scalp Scan', 'Scalp Scaling & Nano-Steam', 'Neck & Shoulder Therapy', 'Waterfall Rinse'],
+    processSteps: ['Neck & Shoulder Release', 'Scalp Scaling & Nano-Steam', 'Acupressure & Hair Mask', 'Waterfall Rinse'],
   },
   {
     id: 'service-the-restore',
@@ -231,15 +257,15 @@ export const BOOKING_SERVICES: BookingServiceItem[] = [
     nameEn: 'The Aroma Scalp & Back Detox',
     nameKo: '아로마 스칼프 & 백 디톡스 (120분)',
     descriptionEn:
-      'The pinnacle of Korean holistic spa care: a full back tension melt seamlessly fused with our premier wet head spa. Begins face-down on a heated wellness table with warm herbal oil back massage and heated black basalt river stones along the spine and neck. Transition to the head spa basin for AI scalp scaling, nano-mist steam, deep acupressure cleanse, intensive hair repair mask, and extended Golden Halo waterfall immersion.',
+      'The pinnacle of Korean holistic spa care: a full back tension melt seamlessly fused with our premier wet head spa. Begins face-down on a heated wellness table with warm herbal oil back massage and heated black basalt river stones along the spine and neck. Transition to the head spa basin for botanical scalp scaling, nano-mist steam, deep acupressure cleanse, intensive hair repair mask, and extended Golden Halo waterfall immersion.',
     descriptionKo:
-      '전신 등 이완 케어와 프리미어 웻 헤드스파가 결합된 홀리스틱 스파 프로그램입니다. 온열 웰니스 베드에서 따뜻한 허브 오일 백 마사지와 현무암 스톤 테라피로 척추·목 긴장을 먼저 녹인 뒤, 헤드스파 베드에서 AI 두피 스케일링과 워터폴 케어를 진행합니다.',
+      '전신 등 이완 케어와 프리미어 웻 헤드스파가 결합된 홀리스틱 스파 프로그램입니다. 온열 웰니스 베드에서 따뜻한 허브 오일 백 마사지와 현무암 스톤 테라피로 척추·목 긴장을 먼저 녹인 뒤, 헤드스파 베드에서 보태니컬 두피 스케일링과 워터폴 케어를 진행합니다.',
     durationMin: 120,
     bufferMin: DEFAULT_TURNOVER_BUFFER_MIN,
     isAddon: false,
     addonIds: HEAD_SPA_ADDON_IDS,
     priceCentsByBranch: { manhattan: 35000, norwood: 30000 },
-    processSteps: ['Warm Herbal Back Massage', 'Heated Basalt Stones', 'AI Scalp Scaling', 'Extended Waterfall'],
+    processSteps: ['Warm Herbal Back Massage', 'Heated Basalt Stones', 'Botanical Scalp Scaling', 'Extended Waterfall'],
   },
   {
     id: 'service-head-spa-for-two',
@@ -251,7 +277,7 @@ export const BOOKING_SERVICES: BookingServiceItem[] = [
       'Share our luxury head spa ritual side-by-side in our private couple’s suite. Two guests enjoy simultaneous, individually tailored treatments featuring welcoming organic tea, décolleté and shoulder tension release, botanical scalp scaling, synchronized acupressure massage and cleanse, restorative hair mask with dual Golden Halo waterfalls, and revitalizing scalp tonics. Price reflects total for two guests.',
     descriptionKo:
       '프라이빗 커플 스위트에서 두 분이 나란히 동시에 즐기시는 럭셔리 2인 헤드스파입니다. 웰컴 오가닉 티, 데콜테·어깨 이완, 맞춤 두피 스케일링, 동시 지압 클렌징, 듀얼 골든 헤일로 워터폴 케어가 제공됩니다. (2인 합산 금액)',
-    durationMin: 180,
+    durationMin: 90,
     bufferMin: DEFAULT_TURNOVER_BUFFER_MIN,
     isAddon: false,
     isForTwo: true,
@@ -363,7 +389,7 @@ export const BOOKING_SERVICES: BookingServiceItem[] = [
       'Share our premier 90-minute medical aesthetic facial side-by-side in our private duo suite. Both guests receive synchronized diamond micro-peels, intensive Korean sculpting massage, full-vial medical-grade PDRN & peptide infusions powered by ellaB Quantum cellular wave therapy, and opulent 24K gold collagen lifting masks. Perfect for wedding prep, anniversaries, or celebratory mother-daughter escapes. Total for two.',
     descriptionKo:
       '프라이빗 듀오 스위트에서 두 분이 동시에 받으시는 90분 프리미엄 안티에이징 페이셜입니다. 두 분 모두에게 다이아몬드 마이크로 필, 윤곽 스컬프팅, PDRN·펩타이드 앰플, ellaB 퀀텀 테라피 및 24K 골드 콜라겐 마스크가 제공됩니다. (2인 합산 금액)',
-    durationMin: 180,
+    durationMin: 90,
     bufferMin: DEFAULT_TURNOVER_BUFFER_MIN,
     isAddon: false,
     isForTwo: true,
@@ -430,7 +456,7 @@ export const BOOKING_SERVICES: BookingServiceItem[] = [
   },
   {
     id: 'service-complete-body-master-for-two',
-    branchIds: ['manhattan', 'fort-lee', 'norwood'],
+    branchIds: ['manhattan', 'fort-lee'],
     category: 'Aroma Renewal',
     nameEn: 'K Aroma VIP Body Master for Two',
     nameKo: 'K 아로마 VIP 바디 마스터 2인 (90분 · 2인)',
@@ -438,12 +464,12 @@ export const BOOKING_SERVICES: BookingServiceItem[] = [
       'The pinnacle of shared luxury wellness. Two guests escape into an immersive 90-minute aromatic journey in our private duo sanctuary. Features synchronized full-body silk brush lymphatic brushing, warm herbal wraps, botanical facial peeling, theta-wave cranial detox, ellaB Quantum energy therapy, and rhythmic Tornado sculpting, concluding with a Tibetan singing bowl alignment and herbal tea ceremony. Total for two.',
     descriptionKo:
       '프라이빗 듀오 생추어리에서 두 분이 함께 경험하시는 최상위 90분 VIP 웰니스 프로그램입니다. 전신 실크 브러시 림프 순환, 온열 허브 랩, 페이셜 필링, 세타파 두피 디톡스, ellaB 퀀텀·토네이도 케어 후 싱잉볼과 허브 티 세레모니로 마무리됩니다. (2인 합산 금액)',
-    durationMin: 180,
+    durationMin: 90,
     bufferMin: DEFAULT_TURNOVER_BUFFER_MIN,
     isAddon: false,
     isForTwo: true,
     addonIds: [],
-    priceCentsByBranch: { manhattan: 76000, 'fort-lee': 60000, norwood: 60000 },
+    priceCentsByBranch: { manhattan: 76000, 'fort-lee': 60000 },
     processSteps: ['Private Duo Sanctuary', '5-Modality Body Master', 'Singing Bowl & Tea'],
   },
   {
@@ -560,6 +586,24 @@ export function getServicesForBranch(branchId: BranchId): BookingServiceItem[] {
   );
 }
 
+export function isForTwoServiceSelection(serviceIds: string[]): boolean {
+  return serviceIds.some((id) => {
+    const svc = BOOKING_SERVICES.find((s) => s.id === id);
+    return Boolean(svc?.isForTwo);
+  });
+}
+
+export function isForTwoSupportedAtBranch(branchId: BranchId): boolean {
+  return getBranchRooms(branchId).length >= 2;
+}
+
+export function getRequiredRoomsForServices(branchId: BranchId, serviceIds: string[]): number {
+  void branchId;
+  if (!isForTwoServiceSelection(serviceIds)) return 1;
+  // All for Two treatments require 2 rooms simultaneously (Manhattan & Fort Lee only; Norwood is single-bed).
+  return 2;
+}
+
 export function getEffectiveAddonPriceCents(
   mainService: BookingServiceItem,
   addonService: BookingServiceItem,
@@ -591,6 +635,264 @@ export function getDayOfWeekFromDateKey(dateKey: string): number {
   const month = Number(match[2]);
   const day = Number(match[3]);
   return new Date(Date.UTC(year, month - 1, day, 12, 0, 0)).getUTCDay();
+}
+
+export function formatShortHourEn(totalMin: number): string {
+  const h24 = Math.floor(totalMin / 60);
+  const m = totalMin % 60;
+  const period = h24 >= 12 ? 'PM' : 'AM';
+  const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
+  return m === 0 ? `${h12} ${period}` : `${h12}:${String(m).padStart(2, '0')} ${period}`;
+}
+
+export function formatShortHourKo(totalMin: number): string {
+  const h24 = Math.floor(totalMin / 60);
+  const m = totalMin % 60;
+  const period = h24 >= 12 ? '오후' : '오전';
+  const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
+  return m === 0 ? `${period} ${h12}시` : `${period} ${h12}시 ${m}분`;
+}
+
+const WEEKDAY_EN = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
+const WEEKDAY_KO = ['일', '월', '화', '수', '목', '금', '토'] as const;
+
+function joinEnList(items: string[]): string {
+  if (items.length === 0) return '';
+  if (items.length === 1) return items[0];
+  if (items.length === 2) return `${items[0]} & ${items[1]}`;
+  return `${items.slice(0, -1).join(', ')} & ${items[items.length - 1]}`;
+}
+
+export function buildWeeklyHoursLabels(
+  weeklyHours: Record<number, BusinessHoursWindow | null>
+): { hoursLabelEn: string; hoursLabelKo: string } {
+  const openDays: { dow: number; hours: BusinessHoursWindow }[] = [];
+  const closedDows: number[] = [];
+
+  for (let dow = 0; dow <= 6; dow += 1) {
+    const win = weeklyHours[dow] ?? null;
+    if (win && Number.isFinite(win.openMin) && Number.isFinite(win.closeMin) && win.openMin < win.closeMin) {
+      openDays.push({ dow, hours: win });
+    } else {
+      closedDows.push(dow);
+    }
+  }
+
+  if (openDays.length === 0) {
+    return {
+      hoursLabelEn: 'Temporarily Closed',
+      hoursLabelKo: '임시 휴무 (운영 요일 없음)',
+    };
+  }
+
+  const firstWin = openDays[0].hours;
+  const allSameHours = openDays.every(
+    (d) => d.hours.openMin === firstWin.openMin && d.hours.closeMin === firstWin.closeMin
+  );
+
+  if (allSameHours) {
+    const rangeEn = `${formatShortHourEn(firstWin.openMin)}–${formatShortHourEn(firstWin.closeMin)}`;
+    const rangeKo = `${formatShortHourKo(firstWin.openMin)}–${formatShortHourKo(firstWin.closeMin)}`;
+
+    if (openDays.length === 7) {
+      return {
+        hoursLabelEn: `Daily · ${rangeEn}`,
+        hoursLabelKo: `매일 ${rangeKo}`,
+      };
+    }
+
+    const openEnList = joinEnList(openDays.map((d) => WEEKDAY_EN[d.dow]));
+    const closedEnList = closedDows.map((d) => WEEKDAY_EN[d]).join(', ');
+    const openKoList = openDays.map((d) => WEEKDAY_KO[d.dow]).join('·');
+    const closedKoList = closedDows.map((d) => WEEKDAY_KO[d]).join('·');
+
+    return {
+      hoursLabelEn: `${openEnList} · ${rangeEn} (Closed ${closedEnList})`,
+      hoursLabelKo: `${openKoList} ${rangeKo} (${closedKoList} 휴무)`,
+    };
+  }
+
+  const partsEn = openDays.map(
+    (d) => `${WEEKDAY_EN[d.dow]} ${formatShortHourEn(d.hours.openMin)}–${formatShortHourEn(d.hours.closeMin)}`
+  );
+  const partsKo = openDays.map(
+    (d) => `${WEEKDAY_KO[d.dow]} ${formatShortHourKo(d.hours.openMin)}–${formatShortHourKo(d.hours.closeMin)}`
+  );
+  const closedEnSuffix =
+    closedDows.length > 0 ? ` (Closed ${closedDows.map((d) => WEEKDAY_EN[d]).join(', ')})` : '';
+  const closedKoSuffix =
+    closedDows.length > 0 ? ` (${closedDows.map((d) => WEEKDAY_KO[d]).join('·')} 휴무)` : '';
+
+  return {
+    hoursLabelEn: `${partsEn.join(', ')}${closedEnSuffix}`,
+    hoursLabelKo: `${partsKo.join(' / ')}${closedKoSuffix}`,
+  };
+}
+
+export function buildDefaultOverrideLabels(params: {
+  mode: 'open' | 'closed';
+  branchId: BranchId;
+  dateKey: string;
+  hours: BusinessHoursWindow | null;
+  allowedRoomIds?: string[];
+}): { labelEn: string; labelKo: string } {
+  if (params.mode === 'closed' || !params.hours) {
+    return {
+      labelEn: `Special Closure (${params.dateKey})`,
+      labelKo: `임시 휴무 (${params.dateKey})`,
+    };
+  }
+  const rangeEn = `${formatShortHourEn(params.hours.openMin)}–${formatShortHourEn(params.hours.closeMin)}`;
+  const rangeKo = `${formatShortHourKo(params.hours.openMin)}–${formatShortHourKo(params.hours.closeMin)}`;
+  const allRooms = getBranchRooms(params.branchId);
+  const hasRoomRestriction =
+    Array.isArray(params.allowedRoomIds) &&
+    params.allowedRoomIds.length > 0 &&
+    params.allowedRoomIds.length < allRooms.length;
+  const roomSuffixEn = hasRoomRestriction ? ` · ${params.allowedRoomIds!.length} Room Open` : '';
+  const roomSuffixKo = hasRoomRestriction ? ` · ${params.allowedRoomIds!.length}개 룸만 운영` : '';
+  return {
+    labelEn: `Special Hours (${params.dateKey}) · ${rangeEn}${roomSuffixEn}`,
+    labelKo: `특별 운영 (${params.dateKey}) · ${rangeKo}${roomSuffixKo}`,
+  };
+}
+
+export function getEffectiveBranchConfig(
+  branchId: BranchId,
+  dynamicSchedules?: DynamicScheduleMap
+): BranchConfig {
+  const base = BRANCHES[branchId];
+  const dyn = dynamicSchedules?.[branchId];
+  if (!dyn) return base;
+  const weeklyHours = dyn.weeklyHours ?? base.weeklyHours;
+  return {
+    ...base,
+    weeklyHours,
+    hoursLabelEn: dyn.hoursLabelEn ?? base.hoursLabelEn,
+    hoursLabelKo: dyn.hoursLabelKo ?? base.hoursLabelKo,
+  };
+}
+
+export function getBranchDateOverride(
+  branchId: BranchId,
+  dateKey: string,
+  dynamicSchedules?: DynamicScheduleMap
+): BranchDateOverride | null {
+  const dynOverrides = dynamicSchedules?.[branchId]?.dateOverrides;
+  if (dynOverrides && Object.prototype.hasOwnProperty.call(dynOverrides, dateKey)) {
+    return dynOverrides[dateKey] ?? null;
+  }
+  const branch = BRANCHES[branchId];
+  if (!branch?.dateOverrides) return null;
+  return branch.dateOverrides[dateKey] ?? null;
+}
+
+export function getBranchHoursForDate(
+  branchId: BranchId,
+  dateKey: string,
+  dynamicSchedules?: DynamicScheduleMap
+): BusinessHoursWindow | null {
+  const dynOverrides = dynamicSchedules?.[branchId]?.dateOverrides;
+  if (dynOverrides && Object.prototype.hasOwnProperty.call(dynOverrides, dateKey)) {
+    const dynOverride = dynOverrides[dateKey];
+    if (dynOverride !== null && dynOverride !== undefined) {
+      return dynOverride.hours ?? null;
+    }
+    // null explicitly inherits weeklyHours and ignores static dateOverrides
+    const effective = getEffectiveBranchConfig(branchId, dynamicSchedules);
+    const dow = getDayOfWeekFromDateKey(dateKey);
+    return effective.weeklyHours[dow] ?? null;
+  }
+
+  const branch = BRANCHES[branchId];
+  if (!branch) return null;
+  if (branch.dateOverrides && Object.prototype.hasOwnProperty.call(branch.dateOverrides, dateKey)) {
+    return branch.dateOverrides[dateKey]?.hours ?? null;
+  }
+  const effective = getEffectiveBranchConfig(branchId, dynamicSchedules);
+  const dow = getDayOfWeekFromDateKey(dateKey);
+  return effective.weeklyHours[dow] ?? null;
+}
+
+export function getBranchRoomsForDate(
+  branchId: BranchId,
+  dateKey?: string,
+  dynamicSchedules?: DynamicScheduleMap
+): RoomConfig[] {
+  const rooms = getBranchRooms(branchId);
+  if (!dateKey) return rooms;
+  const hours = getBranchHoursForDate(branchId, dateKey, dynamicSchedules);
+  if (!hours) return [];
+  const override = getBranchDateOverride(branchId, dateKey, dynamicSchedules);
+  if (!override) return rooms;
+  if (Array.isArray(override.allowedRoomIds)) {
+    const allowedSet = new Set(override.allowedRoomIds);
+    return rooms.filter((r) => allowedSet.has(r.id));
+  }
+  return rooms;
+}
+
+export function isRoomClosedOnDate(
+  branchId: BranchId,
+  roomId: string,
+  dateKey: string,
+  dynamicSchedules?: DynamicScheduleMap
+): boolean {
+  if (isBranchClosedOnDate(branchId, dateKey, dynamicSchedules)) return true;
+  const openRooms = getBranchRoomsForDate(branchId, dateKey, dynamicSchedules);
+  return !openRooms.some((r) => r.id === roomId);
+}
+
+export function getBranchHoursNoticeForDate(
+  branchId: BranchId,
+  dateKey: string,
+  dynamicSchedules?: DynamicScheduleMap
+): { labelEn: string; labelKo: string; isOverride: boolean } {
+  const override = getBranchDateOverride(branchId, dateKey, dynamicSchedules);
+  if (override) {
+    return {
+      labelEn: override.labelEn,
+      labelKo: override.labelKo,
+      isOverride: true,
+    };
+  }
+  const effective = getEffectiveBranchConfig(branchId, dynamicSchedules);
+  return {
+    labelEn: effective?.hoursLabelEn || '',
+    labelKo: effective?.hoursLabelKo || '',
+    isOverride: false,
+  };
+}
+
+export function isBranchClosedOnDate(
+  branchId: BranchId,
+  dateKey: string,
+  dynamicSchedules?: DynamicScheduleMap
+): boolean {
+  return !getBranchHoursForDate(branchId, dateKey, dynamicSchedules);
+}
+
+export function getNextOpenDateKey(
+  branchId: BranchId,
+  fromDateKey: string,
+  includeFrom: boolean = false,
+  dynamicSchedules?: DynamicScheduleMap
+): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(fromDateKey);
+  if (!match) return fromDateKey;
+  const baseYear = Number(match[1]);
+  const baseMonth = Number(match[2]);
+  const baseDay = Number(match[3]);
+  const startOffset = includeFrom ? 0 : 1;
+  for (let offset = startOffset; offset <= 60; offset += 1) {
+    const candidate = new Date(Date.UTC(baseYear, baseMonth - 1, baseDay + offset, 12, 0, 0))
+      .toISOString()
+      .slice(0, 10);
+    if (!isBranchClosedOnDate(branchId, candidate, dynamicSchedules)) {
+      return candidate;
+    }
+  }
+  return fromDateKey;
 }
 
 export function isValidDateKey(dateKey: unknown): dateKey is string {

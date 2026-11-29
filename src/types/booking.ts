@@ -22,6 +22,8 @@ export type BookingPaymentStatus =
 
 export type BookingAuthProvider = 'google' | 'apple' | 'email_otp';
 
+export type BookingRole = 'primary' | 'companion';
+
 export interface BookingNotificationPrefs {
   appointmentReminder: 'both' | 'email' | 'text' | 'none';
   appointmentReminderEmail?: boolean;
@@ -44,6 +46,13 @@ export interface BusinessHoursWindow {
   closeMin: number; // e.g. 1080 = 18:00
 }
 
+export interface BranchDateOverride {
+  hours: BusinessHoursWindow | null;
+  allowedRoomIds?: string[];
+  labelEn: string;
+  labelKo: string;
+}
+
 export interface BranchConfig {
   id: BranchId;
   slug: BranchId;
@@ -56,6 +65,8 @@ export interface BranchConfig {
   hoursLabelKo: string;
   // 0 = Sunday, 1 = Monday ... 6 = Saturday
   weeklyHours: Record<number, BusinessHoursWindow | null>;
+  // Optional date-specific schedule overrides keyed by YYYY-MM-DD (America/New_York)
+  dateOverrides?: Record<string, BranchDateOverride>;
 }
 
 export interface RoomConfig {
@@ -155,6 +166,10 @@ export interface BookingRecord {
   canceledAt?: string;
   cancelReason?: string;
   refundedCents?: number;
+  bookingRole?: BookingRole;
+  parentBookingId?: string;
+  companionBookingIds?: string[];
+  isForTwo?: boolean;
 }
 
 export interface RoomBlockRecord {
@@ -176,4 +191,54 @@ export interface AvailabilitySlot {
   period: 'morning' | 'afternoon' | 'evening';
   available: boolean;
   availableRoomsCount: number;
+}
+
+export type ScheduleOverrideMode = 'open' | 'closed' | 'inherit_weekly';
+
+export interface BranchDateOverrideRecord {
+  id: string;
+  env: 'production' | 'staging' | 'development';
+  branchId: BranchId;
+  dateKey: string;
+  mode: ScheduleOverrideMode;
+  hours: BusinessHoursWindow | null;
+  allowedRoomIds?: string[];
+  labelEn: string;
+  labelKo: string;
+  updatedBy: string;
+  updatedAt: string;
+}
+
+export interface BranchWeeklyScheduleRecord {
+  id: string;
+  env: 'production' | 'staging' | 'development';
+  branchId: BranchId;
+  weeklyHours: Record<number, BusinessHoursWindow | null>;
+  hoursLabelEn: string;
+  hoursLabelKo: string;
+  updatedBy: string;
+  updatedAt: string;
+}
+
+export interface DynamicBranchSchedule {
+  weeklyHours?: Record<number, BusinessHoursWindow | null>;
+  hoursLabelEn?: string;
+  hoursLabelKo?: string;
+  dateOverrides?: Record<string, BranchDateOverride | null>;
+}
+
+export type DynamicScheduleMap = Partial<Record<BranchId, DynamicBranchSchedule>>;
+
+export interface ScheduleConflictItem {
+  bookingId: string;
+  bookingCode: string;
+  branchId: BranchId;
+  dateKey: string;
+  roomId: string;
+  roomName: string;
+  startMin: number;
+  durationMin: number;
+  customerName: string;
+  status: BookingStatus;
+  reason: 'branch_closed' | 'outside_hours' | 'room_closed';
 }

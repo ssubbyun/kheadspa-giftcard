@@ -4,12 +4,18 @@ import React, { useEffect, useState, useSyncExternalStore } from 'react';
 import {
   Ban,
   Calendar,
+  CalendarCog,
   CheckCircle2,
+  Clock,
   DoorOpen,
   FileText,
+  Link2,
   Plus,
   RefreshCw,
+  RotateCcw,
+  ShieldAlert,
   Trash2,
+  Users,
   X,
   XCircle,
 } from 'lucide-react';
@@ -18,14 +24,55 @@ import {
   BRANCHES,
   ROOMS,
   SLOT_INTERVAL_MIN,
+  buildWeeklyHoursLabels,
   formatCentsUsd,
   formatMinutesLabel,
+  getBranchDateOverride,
+  getBranchHoursForDate,
+  getBranchHoursNoticeForDate,
   getBranchRooms,
-  getDayOfWeekFromDateKey,
+  getBranchRoomsForDate,
+  getEffectiveBranchConfig,
   getNyTodayDateKey,
+  getRequiredRoomsForServices,
   getServicesForBranch,
+  isBranchClosedOnDate,
+  isRoomClosedOnDate,
 } from '@/lib/booking-catalog';
-import { BookingRecord, BranchId, RoomBlockRecord } from '@/types/booking';
+import {
+  BookingRecord,
+  BranchDateOverrideRecord,
+  BranchId,
+  BranchWeeklyScheduleRecord,
+  BusinessHoursWindow,
+  DynamicScheduleMap,
+  RoomBlockRecord,
+  ScheduleConflictItem,
+  ScheduleOverrideMode,
+} from '@/types/booking';
+
+const SCHEDULE_TIME_OPTIONS = Array.from({ length: 61 }, (_, i) => 7 * 60 + i * 15);
+const STUDIO_IDS: BranchId[] = ['manhattan', 'fort-lee', 'norwood'];
+const WEEKDAY_ROWS: { dow: number; ko: string; en: string }[] = [
+  { dow: 0, ko: '일요일', en: 'Sunday' },
+  { dow: 1, ko: '월요일', en: 'Monday' },
+  { dow: 2, ko: '화요일', en: 'Tuesday' },
+  { dow: 3, ko: '수요일', en: 'Wednesday' },
+  { dow: 4, ko: '목요일', en: 'Thursday' },
+  { dow: 5, ko: '금요일', en: 'Friday' },
+  { dow: 6, ko: '토요일', en: 'Saturday' },
+];
+
+function cloneWeeklyHoursRecord(
+  src: Record<number, BusinessHoursWindow | null>
+): Record<number, BusinessHoursWindow | null> {
+  const out: Record<number, BusinessHoursWindow | null> = {};
+  for (let dow = 0; dow <= 6; dow += 1) {
+    const win = src[dow];
+    out[dow] = win ? { openMin: win.openMin, closeMin: win.closeMin } : null;
+  }
+  return out;
+}
 
 function subscribeNoop() {
   return () => {};
@@ -62,6 +109,7 @@ export default function AdminRoomCalendar({
   const [errorMsg, setErrorMsg] = useState('');
   const [selectedBooking, setSelectedBooking] = useState<BookingRecord | null>(null);
   const [viewingIntakeBooking, setViewingIntakeBooking] = useState<BookingRecord | null>(null);
+  const [viewingIntakeFromCompanion, setViewingIntakeFromCompanion] = useState(false);
   const [cancelConfirmId, setCancelConfirmId] = useState<string | null>(null);
   const [showCanceled, setShowCanceled] = useState(false);
   const [reloadTick, setReloadTick] = useState(0);
@@ -80,6 +128,39 @@ export default function AdminRoomCalendar({
   const [manualName, setManualName] = useState('');
   const [manualEmail, setManualEmail] = useState('');
 
+  // Dynamic schedule overrides & weekly hours state
+  const [scheduleMap, setScheduleMap] = useState<DynamicScheduleMap>({});
+  const [dateOverridesList, setDateOverridesList] = useState<BranchDateOverrideRecord[]>([]);
+  const [weeklySchedulesList, setWeeklySchedulesList] = useState<BranchWeeklyScheduleRecord[]>([]);
+  const [scheduleOpen, setScheduleOpen] = useState(false);
+  const [scheduleTab, setScheduleTab] = useState<'date' | 'weekly'>('date');
+  const [scheduleSaving, setScheduleSaving] = useState(false);
+  const [scheduleSuccessMsg, setScheduleSuccessMsg] = useState('');
+  const [scheduleErrorMsg, setScheduleErrorMsg] = useState('');
+  const [scheduleConflicts, setScheduleConflicts] = useState<ScheduleConflictItem[]>([]);
+
+  // Date override form state
+  const [ovBranchTarget, setOvBranchTarget] = useState<'all' | BranchId>('manhattan');
+  const [ovStartDate, setOvStartDate] = useState('');
+  const [ovEndDate, setOvEndDate] = useState('');
+  const [ovMode, setOvMode] = useState<ScheduleOverrideMode>('open');
+  const [ovOpenMin, setOvOpenMin] = useState(10 * 60);
+  const [ovCloseMin, setOvCloseMin] = useState(18 * 60);
+  const [ovAllowedRoomIds, setOvAllowedRoomIds] = useState<string[]>([
+    'manhattan-r1',
+    'manhattan-r2',
+  ]);
+  const [ovLabelKo, setOvLabelKo] = useState('');
+  const [ovLabelEn, setOvLabelEn] = useState('');
+
+  // Weekly hours form state
+  const [wkBranch, setWkBranch] = useState<BranchId>('manhattan');
+  const [wkHours, setWkHours] = useState<Record<number, BusinessHoursWindow | null>>(() =>
+    cloneWeeklyHoursRecord(BRANCHES.manhattan.weeklyHours)
+  );
+  const [wkLabelEn, setWkLabelEn] = useState('');
+  const [wkLabelKo, setWkLabelKo] = useState('');
+
   const activeDate = selectedDate || todayKey;
 
   useEffect(() => {
@@ -91,7 +172,6 @@ export default function AdminRoomCalendar({
       cache: 'no-store',
       headers: {
         'x-staff-pin': staffPin,
-        ...(managerEmail ? { 'x-admin-email': managerEmail } : {}),
         ...(managerEmail ? { 'x-admin-email': managerEmail } : {}),
       },
     })
@@ -111,6 +191,17 @@ export default function AdminRoomCalendar({
         setErrorMsg('');
         setBookings(Array.isArray(data.bookings) ? data.bookings : []);
         setBlocks(Array.isArray(data.blocks) ? data.blocks : []);
+        if (data.schedule && typeof data.schedule === 'object') {
+          if (data.schedule.scheduleMap) {
+            setScheduleMap(data.schedule.scheduleMap as DynamicScheduleMap);
+          }
+          if (Array.isArray(data.schedule.dateOverrides)) {
+            setDateOverridesList(data.schedule.dateOverrides as BranchDateOverrideRecord[]);
+          }
+          if (Array.isArray(data.schedule.weeklySchedules)) {
+            setWeeklySchedulesList(data.schedule.weeklySchedules as BranchWeeklyScheduleRecord[]);
+          }
+        }
         if (data.summary) setSummary(data.summary);
         setLoading(false);
       })
@@ -124,7 +215,7 @@ export default function AdminRoomCalendar({
     return () => {
       cancelled = true;
     };
-  }, [staffPin, activeDate, branchFilter, reloadTick, lang]);
+  }, [staffPin, activeDate, branchFilter, reloadTick, lang, managerEmail]);
 
   const triggerReload = () => {
     setLoading(true);
@@ -242,7 +333,10 @@ export default function AdminRoomCalendar({
     }
     if (data.booking) {
       const created = data.booking as BookingRecord;
-      setBookings((prev) => [...prev, created]);
+      const companions = Array.isArray(data.companionBookings)
+        ? (data.companionBookings as BookingRecord[])
+        : [];
+      setBookings((prev) => [...prev, created, ...companions]);
       setSummary((prev) => ({
         ...prev,
         totalBookings: prev.totalBookings + 1,
@@ -256,18 +350,243 @@ export default function AdminRoomCalendar({
     triggerReload();
   };
 
+  const applyScheduleResponse = (scheduleObj: unknown) => {
+    if (!scheduleObj || typeof scheduleObj !== 'object') return;
+    const s = scheduleObj as {
+      scheduleMap?: DynamicScheduleMap;
+      dateOverrides?: BranchDateOverrideRecord[];
+      weeklySchedules?: BranchWeeklyScheduleRecord[];
+    };
+    if (s.scheduleMap) setScheduleMap(s.scheduleMap);
+    if (Array.isArray(s.dateOverrides)) setDateOverridesList(s.dateOverrides);
+    if (Array.isArray(s.weeklySchedules)) setWeeklySchedulesList(s.weeklySchedules);
+  };
+
+  const openScheduleDrawer = (defaultDate?: string, defaultBranch?: 'all' | BranchId) => {
+    setScheduleSuccessMsg('');
+    setScheduleErrorMsg('');
+    setScheduleConflicts([]);
+    const targetBranch =
+      defaultBranch ?? (branchFilter === 'all' ? 'manhattan' : branchFilter);
+    const targetDate = defaultDate || activeDate;
+    setOvBranchTarget(targetBranch);
+    setOvStartDate(targetDate);
+    setOvEndDate('');
+    if (targetBranch !== 'all') {
+      const existing = getBranchDateOverride(targetBranch, targetDate, scheduleMap);
+      const branchRooms = getBranchRooms(targetBranch);
+      if (existing) {
+        if (existing.hours) {
+          setOvMode('open');
+          setOvOpenMin(existing.hours.openMin);
+          setOvCloseMin(existing.hours.closeMin);
+          setOvAllowedRoomIds(
+            Array.isArray(existing.allowedRoomIds) && existing.allowedRoomIds.length > 0
+              ? existing.allowedRoomIds
+              : branchRooms.map((r) => r.id)
+          );
+        } else {
+          setOvMode('closed');
+          setOvAllowedRoomIds(branchRooms.map((r) => r.id));
+        }
+        setOvLabelKo(existing.labelKo || '');
+        setOvLabelEn(existing.labelEn || '');
+      } else {
+        const defaultHours = getBranchHoursForDate(targetBranch, targetDate, scheduleMap);
+        setOvMode('open');
+        setOvOpenMin(defaultHours?.openMin ?? 10 * 60);
+        setOvCloseMin(defaultHours?.closeMin ?? 18 * 60);
+        setOvAllowedRoomIds(branchRooms.map((r) => r.id));
+        setOvLabelKo('');
+        setOvLabelEn('');
+      }
+      const eff = getEffectiveBranchConfig(targetBranch, scheduleMap);
+      setWkBranch(targetBranch);
+      setWkHours(cloneWeeklyHoursRecord(eff.weeklyHours));
+      setWkLabelEn('');
+      setWkLabelKo('');
+    }
+    setScheduleOpen(true);
+  };
+
+  const handleSelectWeeklyBranch = (bId: BranchId) => {
+    setWkBranch(bId);
+    const eff = getEffectiveBranchConfig(bId, scheduleMap);
+    setWkHours(cloneWeeklyHoursRecord(eff.weeklyHours));
+    const existingWs = weeklySchedulesList.find((w) => w.branchId === bId);
+    setWkLabelEn(existingWs?.hoursLabelEn || '');
+    setWkLabelKo(existingWs?.hoursLabelKo || '');
+    setScheduleErrorMsg('');
+    setScheduleSuccessMsg('');
+    setScheduleConflicts([]);
+  };
+
+  const handleSaveDateOverride = async (overridePayload?: {
+    branchId?: 'all' | BranchId;
+    dateKey?: string;
+    endDateKey?: string;
+    mode?: ScheduleOverrideMode | 'reset';
+  }) => {
+    setScheduleSaving(true);
+    setScheduleSuccessMsg('');
+    setScheduleErrorMsg('');
+    setScheduleConflicts([]);
+    const targetBranch = overridePayload?.branchId ?? ovBranchTarget;
+    const targetDate = overridePayload?.dateKey ?? (ovStartDate || activeDate);
+    const targetMode = overridePayload?.mode ?? ovMode;
+    try {
+      const res = await fetch('/api/bookings/admin', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-staff-pin': staffPin,
+          ...(managerEmail ? { 'x-admin-email': managerEmail } : {}),
+        },
+        body: JSON.stringify({
+          type: 'schedule_override',
+          branchId: targetBranch,
+          dateKey: targetDate,
+          endDateKey: overridePayload?.endDateKey ?? (ovEndDate || undefined),
+          mode: targetMode,
+          hours: targetMode === 'open' ? { openMin: ovOpenMin, closeMin: ovCloseMin } : null,
+          allowedRoomIds:
+            targetMode === 'open' && targetBranch !== 'all' ? ovAllowedRoomIds : undefined,
+          labelKo: overridePayload ? undefined : ovLabelKo.trim() || undefined,
+          labelEn: overridePayload ? undefined : ovLabelEn.trim() || undefined,
+          updatedBy: managerEmail || 'Staff',
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setScheduleErrorMsg(
+          data.error || (lang === 'ko' ? '일정 변경 저장 실패' : 'Failed to save schedule override')
+        );
+        if (Array.isArray(data.conflicts)) {
+          setScheduleConflicts(data.conflicts as ScheduleConflictItem[]);
+        }
+        return;
+      }
+      applyScheduleResponse(data.schedule);
+      setScheduleSuccessMsg(
+        lang === 'ko'
+          ? `일정 설정이 저장되었습니다. (${targetDate})`
+          : `Schedule override saved (${targetDate}).`
+      );
+      triggerReload();
+    } catch {
+      setScheduleErrorMsg(lang === 'ko' ? '네트워크 오류' : 'Network error');
+    } finally {
+      setScheduleSaving(false);
+    }
+  };
+
+  const handleSaveWeeklySchedule = async () => {
+    setScheduleSaving(true);
+    setScheduleSuccessMsg('');
+    setScheduleErrorMsg('');
+    setScheduleConflicts([]);
+    try {
+      const res = await fetch('/api/bookings/admin', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-staff-pin': staffPin,
+          ...(managerEmail ? { 'x-admin-email': managerEmail } : {}),
+        },
+        body: JSON.stringify({
+          type: 'weekly_schedule',
+          branchId: wkBranch,
+          weeklyHours: wkHours,
+          hoursLabelEn: wkLabelEn.trim() || undefined,
+          hoursLabelKo: wkLabelKo.trim() || undefined,
+          updatedBy: managerEmail || 'Staff',
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setScheduleErrorMsg(
+          data.error || (lang === 'ko' ? '정규 영업시간 저장 실패' : 'Failed to save weekly schedule')
+        );
+        if (Array.isArray(data.conflicts)) {
+          setScheduleConflicts(data.conflicts as ScheduleConflictItem[]);
+        }
+        return;
+      }
+      applyScheduleResponse(data.schedule);
+      setScheduleSuccessMsg(
+        lang === 'ko'
+          ? `${BRANCHES[wkBranch].nameKo} 정규 영업시간이 업데이트되었습니다.`
+          : `Updated regular weekly hours for ${BRANCHES[wkBranch].nameEn}.`
+      );
+      triggerReload();
+    } catch {
+      setScheduleErrorMsg(lang === 'ko' ? '네트워크 오류' : 'Network error');
+    } finally {
+      setScheduleSaving(false);
+    }
+  };
+
+  const handleResetWeeklySchedule = async () => {
+    setScheduleSaving(true);
+    setScheduleSuccessMsg('');
+    setScheduleErrorMsg('');
+    setScheduleConflicts([]);
+    try {
+      const res = await fetch('/api/bookings/admin', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-staff-pin': staffPin,
+          ...(managerEmail ? { 'x-admin-email': managerEmail } : {}),
+        },
+        body: JSON.stringify({
+          type: 'reset_weekly_schedule',
+          branchId: wkBranch,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setScheduleErrorMsg(
+          data.error || (lang === 'ko' ? '기본 영업시간 복원 실패' : 'Failed to reset weekly schedule')
+        );
+        if (Array.isArray(data.conflicts)) {
+          setScheduleConflicts(data.conflicts as ScheduleConflictItem[]);
+        }
+        return;
+      }
+      applyScheduleResponse(data.schedule);
+      setWkHours(cloneWeeklyHoursRecord(BRANCHES[wkBranch].weeklyHours));
+      setWkLabelEn('');
+      setWkLabelKo('');
+      setScheduleSuccessMsg(
+        lang === 'ko'
+          ? `${BRANCHES[wkBranch].nameKo} 정규 영업시간이 기본값으로 복원되었습니다.`
+          : `Reset weekly hours for ${BRANCHES[wkBranch].nameEn} to default.`
+      );
+      triggerReload();
+    } catch {
+      setScheduleErrorMsg(lang === 'ko' ? '네트워크 오류' : 'Network error');
+    } finally {
+      setScheduleSaving(false);
+    }
+  };
+
   const isManualSlotAvailable = (
     startMin: number,
     branchOverride?: BranchId,
-    serviceOverride?: string
+    serviceOverride?: string,
+    dateOverride?: string
   ): boolean => {
     const targetBranch = branchOverride || manualBranch;
     const targetServiceId = serviceOverride || manualServiceId;
+    const targetDate = dateOverride || activeDate;
     const svc = getServicesForBranch(targetBranch).find((s) => s.id === targetServiceId);
     const dur = svc ? svc.durationMin + svc.bufferMin : 75;
     const endMin = startMin + dur;
-    const branchRooms = getBranchRooms(targetBranch);
-    return branchRooms.some((room) => {
+    const branchRooms = getBranchRoomsForDate(targetBranch, targetDate, scheduleMap);
+    const requiredRooms = getRequiredRoomsForServices(targetBranch, [targetServiceId]);
+    let availableRoomsCount = 0;
+    for (const room of branchRooms) {
       const hasBooking = bookings.some(
         (b) =>
           b.roomId === room.id &&
@@ -281,8 +600,11 @@ export default function AdminRoomCalendar({
           startMin < blk.endMin &&
           blk.startMin < endMin
       );
-      return !hasBooking && !hasBlock;
-    });
+      if (!hasBooking && !hasBlock) {
+        availableRoomsCount += 1;
+      }
+    }
+    return availableRoomsCount >= requiredRooms;
   };
 
   const getManualTimeSlots = (
@@ -293,8 +615,7 @@ export default function AdminRoomCalendar({
     const targetBranch = branchOverride || manualBranch;
     const targetServiceId = serviceOverride || manualServiceId;
     const targetDate = dateOverride || activeDate;
-    const dow = getDayOfWeekFromDateKey(targetDate);
-    const hours = BRANCHES[targetBranch].weeklyHours[dow];
+    const hours = getBranchHoursForDate(targetBranch, targetDate, scheduleMap);
     if (!hours) return [];
     const svc = getServicesForBranch(targetBranch).find((s) => s.id === targetServiceId);
     const treatmentDur = svc ? svc.durationMin : 60;
@@ -312,7 +633,7 @@ export default function AdminRoomCalendar({
   ): number => {
     const candidates = getManualTimeSlots(branchOverride, serviceOverride, dateOverride);
     for (const m of candidates) {
-      if (isManualSlotAvailable(m, branchOverride, serviceOverride)) {
+      if (isManualSlotAvailable(m, branchOverride, serviceOverride, dateOverride)) {
         return m;
       }
     }
@@ -400,6 +721,34 @@ export default function AdminRoomCalendar({
           <button
             type="button"
             onClick={() => {
+              if (scheduleOpen) {
+                setScheduleOpen(false);
+              } else {
+                openScheduleDrawer();
+              }
+            }}
+            data-testid="toggle-schedule-drawer"
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-semibold cursor-pointer ${
+              scheduleOpen
+                ? 'bg-[#775a19] text-white border-[#775a19]'
+                : 'bg-white text-[#775a19] border-[#d6c9bf] hover:bg-amber-50'
+            }`}
+          >
+            <CalendarCog className="w-3.5 h-3.5" />
+            <span>{lang === 'ko' ? '영업/휴일 설정' : 'Schedule & Holidays'}</span>
+            {dateOverridesList.length > 0 && (
+              <span
+                className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold ${
+                  scheduleOpen ? 'bg-white/20 text-white' : 'bg-amber-100 text-amber-900'
+                }`}
+              >
+                {dateOverridesList.length}
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
               const nextOpen = !manualOpen;
               if (nextOpen) {
                 setManualStartMin(findFirstAvailableManualSlot());
@@ -419,6 +768,655 @@ export default function AdminRoomCalendar({
           {errorMsg}
         </div>
       )}
+
+      {/* Schedule & Holiday Override Drawer */}
+      {scheduleOpen && (() => {
+        const weeklyPreview = buildWeeklyHoursLabels(wkHours);
+        const staticHolidayItems = STUDIO_IDS.flatMap((bId) => {
+          const ovMap = BRANCHES[bId].dateOverrides || {};
+          return Object.entries(ovMap)
+            .filter(([dk]) => !dateOverridesList.some((d) => d.branchId === bId && d.dateKey === dk))
+            .map(([dk, ov]) => ({ branchId: bId, dateKey: dk, override: ov }));
+        });
+        const selectedBranchRooms =
+          ovBranchTarget === 'all' ? [] : getBranchRooms(ovBranchTarget);
+
+        return (
+          <div
+            data-testid="admin-schedule-drawer"
+            className="p-5 rounded-2xl bg-white border border-[#d6c9bf] shadow-sm space-y-4"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#ece0d8]">
+              <div className="flex items-center gap-2">
+                <CalendarCog className="w-4 h-4 text-[#775a19]" />
+                <h3 className="text-sm font-bold text-[#061910]">
+                  {lang === 'ko'
+                    ? '휴일 · 특별 오픈 · 정규 영업시간 관리'
+                    : 'Holidays, Special Hours & Weekly Schedule'}
+                </h3>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <div className="inline-flex rounded-xl bg-[#fef1e9] p-1 border border-[#ece0d8]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setScheduleTab('date');
+                      setScheduleErrorMsg('');
+                      setScheduleSuccessMsg('');
+                      setScheduleConflicts([]);
+                    }}
+                    className={`px-3 py-1 rounded-lg text-xs font-semibold cursor-pointer ${
+                      scheduleTab === 'date'
+                        ? 'bg-[#061910] text-white'
+                        : 'text-[#5c6560]'
+                    }`}
+                  >
+                    {lang === 'ko' ? '특정 날짜 예외' : 'Date Overrides'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setScheduleTab('weekly');
+                      setScheduleErrorMsg('');
+                      setScheduleSuccessMsg('');
+                      setScheduleConflicts([]);
+                    }}
+                    className={`px-3 py-1 rounded-lg text-xs font-semibold cursor-pointer ${
+                      scheduleTab === 'weekly'
+                        ? 'bg-[#061910] text-white'
+                        : 'text-[#5c6560]'
+                    }`}
+                  >
+                    {lang === 'ko' ? '정규 요일 영업시간' : 'Weekly Hours'}
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setScheduleOpen(false)}
+                  className="p-1.5 rounded-lg hover:bg-stone-100 text-[#5c6560] cursor-pointer"
+                  aria-label="Close schedule drawer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            {scheduleSuccessMsg && (
+              <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 font-medium flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-700" />
+                <span>{scheduleSuccessMsg}</span>
+              </div>
+            )}
+
+            {scheduleErrorMsg && (
+              <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 space-y-2">
+                <div className="font-semibold flex items-center gap-2">
+                  <ShieldAlert className="w-4 h-4 shrink-0 text-rose-700" />
+                  <span>{scheduleErrorMsg}</span>
+                </div>
+                {scheduleConflicts.length > 0 && (
+                  <div className="space-y-1.5 pt-1">
+                    {scheduleConflicts.map((c) => (
+                      <div
+                        key={c.bookingId}
+                        className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-white border border-rose-200 text-[11px]"
+                      >
+                        <div>
+                          <strong className="text-rose-900">{c.bookingCode}</strong> ·{' '}
+                          <span>{c.dateKey}</span> ·{' '}
+                          <span>{formatMinutesLabel(c.startMin)}</span> ·{' '}
+                          <span>{c.roomName}</span> · <span>{c.customerName}</span>
+                          <span className="ml-1.5 px-1.5 py-0.5 rounded bg-rose-100 text-rose-800 font-semibold">
+                            {c.reason === 'branch_closed'
+                              ? lang === 'ko'
+                                ? '지점 휴무 충돌'
+                                : 'Studio Closed'
+                              : c.reason === 'outside_hours'
+                                ? lang === 'ko'
+                                  ? '영업시간 외'
+                                  : 'Outside Hours'
+                                : lang === 'ko'
+                                  ? '미운영 룸'
+                                  : 'Room Closed'}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setLoading(true);
+                            setSelectedDate(c.dateKey);
+                          }}
+                          className="px-2 py-1 rounded bg-[#061910] text-white text-[10px] font-semibold cursor-pointer"
+                        >
+                          {lang === 'ko' ? '해당 날짜 보기' : 'Jump to Date'}
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {scheduleTab === 'date' ? (
+              <div className="space-y-5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-semibold mb-1 text-[#061910]">
+                      {lang === 'ko' ? '대상 지점' : 'Studio'}
+                    </label>
+                    <select
+                      value={ovBranchTarget}
+                      onChange={(e) => {
+                        const val = e.target.value as 'all' | BranchId;
+                        setOvBranchTarget(val);
+                        if (val !== 'all') {
+                          setOvAllowedRoomIds(getBranchRooms(val).map((r) => r.id));
+                        }
+                      }}
+                      className="w-full px-2.5 py-2 rounded-lg border border-[#d6c9bf] text-xs bg-white"
+                    >
+                      <option value="manhattan">{lang === 'ko' ? '맨해튼' : 'Manhattan'}</option>
+                      <option value="fort-lee">{lang === 'ko' ? '포트리' : 'Fort Lee'}</option>
+                      <option value="norwood">{lang === 'ko' ? '노우드' : 'Norwood'}</option>
+                      <option value="all">
+                        {lang === 'ko' ? '전체 3개 지점 일괄' : 'All 3 Studios'}
+                      </option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-semibold mb-1 text-[#061910]">
+                      {lang === 'ko' ? '적용 날짜 (시작일)' : 'Date (Start)'}
+                    </label>
+                    <input
+                      type="date"
+                      value={ovStartDate || activeDate}
+                      onChange={(e) => setOvStartDate(e.target.value)}
+                      className="w-full px-2.5 py-2 rounded-lg border border-[#d6c9bf] text-xs bg-white"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-semibold mb-1 text-[#061910]">
+                      {lang === 'ko' ? '종료일 (연휴 일괄 선택)' : 'End Date (Optional Range)'}
+                    </label>
+                    <input
+                      type="date"
+                      value={ovEndDate}
+                      min={ovStartDate || activeDate}
+                      onChange={(e) => setOvEndDate(e.target.value)}
+                      className="w-full px-2.5 py-2 rounded-lg border border-[#d6c9bf] text-xs bg-white"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-semibold mb-1 text-[#061910]">
+                      {lang === 'ko' ? '운영 상태' : 'Schedule Mode'}
+                    </label>
+                    <select
+                      value={ovMode}
+                      onChange={(e) => setOvMode(e.target.value as ScheduleOverrideMode)}
+                      className="w-full px-2.5 py-2 rounded-lg border border-[#d6c9bf] text-xs bg-white font-semibold"
+                    >
+                      <option value="open">
+                        {lang === 'ko' ? '특별 오픈 / 영업시간 변경' : 'Special Open / Custom Hours'}
+                      </option>
+                      <option value="closed">
+                        {lang === 'ko' ? '임시 휴무 (예약 차단)' : 'Special Closure (Closed)'}
+                      </option>
+                      <option value="inherit_weekly">
+                        {lang === 'ko'
+                          ? '정규 요일 일정 적용 (기본 휴일 해제)'
+                          : 'Use Regular Weekly Hours (Override Holiday)'}
+                      </option>
+                    </select>
+                  </div>
+                </div>
+
+                {ovMode === 'open' && (
+                  <div className="p-4 rounded-xl bg-[#fff8f5] border border-[#ece0d8] space-y-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                      <div>
+                        <label className="block text-[11px] font-semibold mb-1">
+                          {lang === 'ko' ? '오픈 시간' : 'Open Time'}
+                        </label>
+                        <select
+                          value={ovOpenMin}
+                          onChange={(e) => setOvOpenMin(Number(e.target.value))}
+                          className="w-full px-2.5 py-2 rounded-lg border border-[#d6c9bf] text-xs bg-white"
+                        >
+                          {SCHEDULE_TIME_OPTIONS.slice(0, -4).map((m) => (
+                            <option key={m} value={m}>
+                              {formatMinutesLabel(m)}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold mb-1">
+                          {lang === 'ko' ? '마감 시간' : 'Close Time'}
+                        </label>
+                        <select
+                          value={ovCloseMin}
+                          onChange={(e) => setOvCloseMin(Number(e.target.value))}
+                          className="w-full px-2.5 py-2 rounded-lg border border-[#d6c9bf] text-xs bg-white"
+                        >
+                          {SCHEDULE_TIME_OPTIONS.slice(4).map((m) => (
+                            <option key={m} value={m}>
+                              {formatMinutesLabel(m)}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      {selectedBranchRooms.length > 1 && (
+                        <div className="sm:col-span-2">
+                          <label className="block text-[11px] font-semibold mb-1">
+                            {lang === 'ko' ? '오픈할 룸 선택' : 'Open Rooms'}
+                          </label>
+                          <div className="flex flex-wrap items-center gap-3 pt-1">
+                            {selectedBranchRooms.map((rm) => {
+                              const checked = ovAllowedRoomIds.includes(rm.id);
+                              return (
+                                <label
+                                  key={rm.id}
+                                  className="inline-flex items-center gap-1.5 text-xs font-medium cursor-pointer"
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={(e) => {
+                                      const next = e.target.checked
+                                        ? [...ovAllowedRoomIds, rm.id]
+                                        : ovAllowedRoomIds.filter((id) => id !== rm.id);
+                                      setOvAllowedRoomIds(next);
+                                    }}
+                                  />
+                                  <span>{rm.name}</span>
+                                </label>
+                              );
+                            })}
+                          </div>
+                          {ovAllowedRoomIds.length === 1 && (
+                            <p className="text-[10px] text-amber-800 mt-1">
+                              {lang === 'ko'
+                                ? '※ 1개 룸만 오픈 시 2인(for Two) 동시 시술은 자동 비활성화됩니다.'
+                                : '※ With 1 room open, 2-guest (for Two) treatments are automatically blocked.'}
+                            </p>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {ovMode !== 'inherit_weekly' && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-[11px] font-semibold mb-1">
+                        {lang === 'ko'
+                          ? '한국어 안내 문구 (선택 · 미입력 시 자동 생성)'
+                          : 'Korean Notice Label (Optional)'}
+                      </label>
+                      <input
+                        type="text"
+                        value={ovLabelKo}
+                        onChange={(e) => setOvLabelKo(e.target.value)}
+                        placeholder={
+                          ovMode === 'closed'
+                            ? '예: 설날 임시 휴무'
+                            : '예: 연휴 특별 오픈 (오전 10시–오후 6시)'
+                        }
+                        className="w-full px-3 py-2 rounded-lg border border-[#d6c9bf] text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold mb-1">
+                        {lang === 'ko'
+                          ? '영어 안내 문구 (선택 · 미입력 시 자동 생성)'
+                          : 'English Notice Label (Optional)'}
+                      </label>
+                      <input
+                        type="text"
+                        value={ovLabelEn}
+                        onChange={(e) => setOvLabelEn(e.target.value)}
+                        placeholder={
+                          ovMode === 'closed'
+                            ? 'e.g., Closed for Holiday'
+                            : 'e.g., Special Holiday Hours (10 AM–6 PM)'
+                        }
+                        className="w-full px-3 py-2 rounded-lg border border-[#d6c9bf] text-xs"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={scheduleSaving}
+                    onClick={() => handleSaveDateOverride()}
+                    className="px-4 py-2 rounded-xl bg-[#061910] text-white text-xs font-semibold hover:bg-[#1b2e24] disabled:opacity-50 cursor-pointer"
+                  >
+                    {scheduleSaving
+                      ? lang === 'ko'
+                        ? '저장 중...'
+                        : 'Saving...'
+                      : lang === 'ko'
+                        ? '날짜 설정 저장'
+                        : 'Save Date Override'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={scheduleSaving}
+                    onClick={() => handleSaveDateOverride({ mode: 'reset' })}
+                    className="inline-flex items-center gap-1 px-3 py-2 rounded-xl border border-[#d6c9bf] bg-white text-xs font-semibold text-[#5c6560] hover:bg-stone-50 cursor-pointer disabled:opacity-50"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>{lang === 'ko' ? '기본 설정으로 복원' : 'Reset to Default'}</span>
+                  </button>
+                </div>
+
+                {/* Active Overrides & Built-in Holidays */}
+                <div className="pt-3 border-t border-[#ece0d8] space-y-2">
+                  <div className="text-xs font-bold text-[#061910]">
+                    {lang === 'ko'
+                      ? `등록된 날짜 예외 (${dateOverridesList.length}건)`
+                      : `Configured Date Overrides (${dateOverridesList.length})`}
+                  </div>
+                  {dateOverridesList.length === 0 && staticHolidayItems.length === 0 ? (
+                    <p className="text-[11px] text-[#737874]">
+                      {lang === 'ko'
+                        ? '등록된 날짜 예외가 없습니다.'
+                        : 'No date overrides configured.'}
+                    </p>
+                  ) : (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                      {dateOverridesList.map((ov) => (
+                        <div
+                          key={ov.id}
+                          className="p-3 rounded-xl border border-[#ece0d8] bg-[#fffaf6] flex items-start justify-between gap-2 text-[11px]"
+                        >
+                          <div className="space-y-0.5 min-w-0">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <strong className="text-[#061910]">
+                                {lang === 'ko'
+                                  ? BRANCHES[ov.branchId].nameKo
+                                  : BRANCHES[ov.branchId].nameEn}
+                              </strong>
+                              <span className="font-mono text-[#775a19] font-semibold">
+                                {ov.dateKey}
+                              </span>
+                              <span
+                                className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                                  ov.mode === 'open'
+                                    ? 'bg-emerald-100 text-emerald-900'
+                                    : ov.mode === 'closed'
+                                      ? 'bg-rose-100 text-rose-900'
+                                      : 'bg-sky-100 text-sky-900'
+                                }`}
+                              >
+                                {ov.mode === 'open'
+                                  ? lang === 'ko'
+                                    ? '특별오픈'
+                                    : 'Special Open'
+                                  : ov.mode === 'closed'
+                                    ? lang === 'ko'
+                                      ? '임시휴무'
+                                      : 'Closed'
+                                    : lang === 'ko'
+                                      ? '정규일정적용'
+                                      : 'Weekly Hours'}
+                              </span>
+                            </div>
+                            <div className="text-[#424844] truncate">
+                              {lang === 'ko' ? ov.labelKo : ov.labelEn}
+                            </div>
+                            <div className="text-[10px] text-[#8a8078]">
+                              {ov.hours
+                                ? `${formatMinutesLabel(ov.hours.openMin)}–${formatMinutesLabel(ov.hours.closeMin)}`
+                                : lang === 'ko'
+                                  ? '휴무'
+                                  : 'Closed'}{' '}
+                              · {ov.updatedBy}
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setLoading(true);
+                                setSelectedDate(ov.dateKey);
+                                openScheduleDrawer(ov.dateKey, ov.branchId);
+                              }}
+                              className="px-2 py-1 rounded border border-[#d6c9bf] bg-white text-[10px] font-semibold cursor-pointer"
+                            >
+                              {lang === 'ko' ? '수정' : 'Edit'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={scheduleSaving}
+                              onClick={() =>
+                                handleSaveDateOverride({
+                                  branchId: ov.branchId,
+                                  dateKey: ov.dateKey,
+                                  endDateKey: '',
+                                  mode: 'reset',
+                                })
+                              }
+                              className="px-2 py-1 rounded border border-rose-200 bg-rose-50 text-rose-700 text-[10px] font-semibold cursor-pointer"
+                            >
+                              {lang === 'ko' ? '복원' : 'Reset'}
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                      {staticHolidayItems.map((item) => (
+                        <div
+                          key={`static-${item.branchId}-${item.dateKey}`}
+                          className="p-3 rounded-xl border border-stone-200 bg-stone-50 flex items-start justify-between gap-2 text-[11px]"
+                        >
+                          <div className="space-y-0.5 min-w-0">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <strong className="text-[#061910]">
+                                {lang === 'ko'
+                                  ? BRANCHES[item.branchId].nameKo
+                                  : BRANCHES[item.branchId].nameEn}
+                              </strong>
+                              <span className="font-mono text-stone-700 font-semibold">
+                                {item.dateKey}
+                              </span>
+                              <span className="px-1.5 py-0.5 rounded bg-stone-200 text-stone-700 text-[10px] font-semibold">
+                                {lang === 'ko' ? '기본 공휴일' : 'Default Holiday'}
+                              </span>
+                            </div>
+                            <div className="text-stone-600 truncate">
+                              {lang === 'ko' ? item.override.labelKo : item.override.labelEn}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setOvBranchTarget(item.branchId);
+                              setOvStartDate(item.dateKey);
+                              setOvEndDate('');
+                              setOvMode('open');
+                              setOvOpenMin(10 * 60);
+                              setOvCloseMin(18 * 60);
+                              setOvAllowedRoomIds(getBranchRooms(item.branchId).map((r) => r.id));
+                            }}
+                            className="px-2 py-1 rounded border border-[#d6c9bf] bg-white text-[10px] font-semibold cursor-pointer shrink-0"
+                          >
+                            {lang === 'ko' ? '오픈으로 변경' : 'Open Instead'}
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center gap-2">
+                  {STUDIO_IDS.map((bId) => {
+                    const active = wkBranch === bId;
+                    const hasCustom = weeklySchedulesList.some((w) => w.branchId === bId);
+                    return (
+                      <button
+                        key={bId}
+                        type="button"
+                        onClick={() => handleSelectWeeklyBranch(bId)}
+                        className={`px-3 py-1.5 rounded-xl border text-xs font-semibold cursor-pointer inline-flex items-center gap-1.5 ${
+                          active
+                            ? 'bg-[#061910] text-white border-[#061910]'
+                            : 'bg-white text-[#424844] border-[#d6c9bf]'
+                        }`}
+                      >
+                        <span>{lang === 'ko' ? BRANCHES[bId].nameKo : BRANCHES[bId].nameEn}</span>
+                        {hasCustom && (
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[9px] font-bold ${
+                              active ? 'bg-amber-400 text-[#061910]' : 'bg-amber-100 text-amber-900'
+                            }`}
+                          >
+                            {lang === 'ko' ? '수정됨' : 'Custom'}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                  {WEEKDAY_ROWS.map((row) => {
+                    const win = wkHours[row.dow] ?? null;
+                    const isOpen = Boolean(win);
+                    return (
+                      <div
+                        key={row.dow}
+                        className="p-2.5 rounded-xl border border-[#ece0d8] bg-[#fffaf6] flex flex-wrap items-center justify-between gap-2 text-xs"
+                      >
+                        <label className="inline-flex items-center gap-2 font-semibold text-[#061910] min-w-[92px] cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={isOpen}
+                            onChange={(e) => {
+                              const nextChecked = e.target.checked;
+                              setWkHours((prev) => ({
+                                ...prev,
+                                [row.dow]: nextChecked
+                                  ? { openMin: 10 * 60, closeMin: 18 * 60 }
+                                  : null,
+                              }));
+                            }}
+                          />
+                          <span>{lang === 'ko' ? row.ko : row.en}</span>
+                        </label>
+
+                        {isOpen && win ? (
+                          <div className="flex items-center gap-1.5">
+                            <select
+                              value={win.openMin}
+                              onChange={(e) => {
+                                const openMin = Number(e.target.value);
+                                setWkHours((prev) => ({
+                                  ...prev,
+                                  [row.dow]: { openMin, closeMin: win.closeMin },
+                                }));
+                              }}
+                              className="px-2 py-1 rounded-lg border border-[#d6c9bf] bg-white text-[11px]"
+                            >
+                              {SCHEDULE_TIME_OPTIONS.slice(0, -4).map((m) => (
+                                <option key={m} value={m}>
+                                  {formatMinutesLabel(m)}
+                                </option>
+                              ))}
+                            </select>
+                            <span className="text-[#737874]">–</span>
+                            <select
+                              value={win.closeMin}
+                              onChange={(e) => {
+                                const closeMin = Number(e.target.value);
+                                setWkHours((prev) => ({
+                                  ...prev,
+                                  [row.dow]: { openMin: win.openMin, closeMin },
+                                }));
+                              }}
+                              className="px-2 py-1 rounded-lg border border-[#d6c9bf] bg-white text-[11px]"
+                            >
+                              {SCHEDULE_TIME_OPTIONS.slice(4).map((m) => (
+                                <option key={m} value={m}>
+                                  {formatMinutesLabel(m)}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        ) : (
+                          <span className="text-[11px] font-semibold text-stone-500">
+                            {lang === 'ko' ? '정기 휴무' : 'Closed'}
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div className="p-3 rounded-xl bg-[#fef1e9]/60 border border-[#ece0d8] space-y-2 text-xs">
+                  <div className="flex items-center gap-1.5 font-semibold text-[#775a19]">
+                    <Clock className="w-3.5 h-3.5" />
+                    <span>
+                      {lang === 'ko' ? '고객 화면 영업시간 안내 문구' : 'Displayed Hours Summary'}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <input
+                      type="text"
+                      value={wkLabelKo}
+                      onChange={(e) => setWkLabelKo(e.target.value)}
+                      placeholder={weeklyPreview.hoursLabelKo}
+                      className="px-2.5 py-1.5 rounded-lg border border-[#d6c9bf] bg-white text-[11px]"
+                    />
+                    <input
+                      type="text"
+                      value={wkLabelEn}
+                      onChange={(e) => setWkLabelEn(e.target.value)}
+                      placeholder={weeklyPreview.hoursLabelEn}
+                      className="px-2.5 py-1.5 rounded-lg border border-[#d6c9bf] bg-white text-[11px]"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={scheduleSaving}
+                    onClick={handleSaveWeeklySchedule}
+                    className="px-4 py-2 rounded-xl bg-[#061910] text-white text-xs font-semibold hover:bg-[#1b2e24] disabled:opacity-50 cursor-pointer"
+                  >
+                    {scheduleSaving
+                      ? lang === 'ko'
+                        ? '저장 중...'
+                        : 'Saving...'
+                      : lang === 'ko'
+                        ? '정규 영업시간 저장'
+                        : 'Save Weekly Hours'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={scheduleSaving}
+                    onClick={handleResetWeeklySchedule}
+                    className="inline-flex items-center gap-1 px-3 py-2 rounded-xl border border-[#d6c9bf] bg-white text-xs font-semibold text-[#5c6560] hover:bg-stone-50 cursor-pointer disabled:opacity-50"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>{lang === 'ko' ? '기본 영업시간으로 복원' : 'Reset to Default'}</span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {/* Manual Booking Drawer */}
       {manualOpen && (
@@ -477,7 +1475,13 @@ export default function AdminRoomCalendar({
             >
               {manualStartMin === -1 && (
                 <option value={-1} disabled>
-                  {lang === 'ko' ? '예약 가능 시간 없음' : 'No available times'}
+                  {isBranchClosedOnDate(manualBranch, activeDate, scheduleMap)
+                    ? lang === 'ko'
+                      ? '지점 휴무일 (예약 불가)'
+                      : 'Studio Closed on this date'
+                    : lang === 'ko'
+                      ? '예약 가능 시간 없음'
+                      : 'No available times'}
                 </option>
               )}
               {getManualTimeSlots().map((m) => {
@@ -511,6 +1515,46 @@ export default function AdminRoomCalendar({
           >
             {lang === 'ko' ? '등록' : 'Create'}
           </button>
+          {isBranchClosedOnDate(manualBranch, activeDate, scheduleMap) && (() => {
+            const notice = getBranchHoursNoticeForDate(manualBranch, activeDate, scheduleMap);
+            return (
+              <div className="sm:col-span-2 lg:col-span-6 text-[11px] px-3 py-2 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 font-medium">
+                {lang === 'ko'
+                  ? `선택한 날짜(${activeDate})는 ${BRANCHES[manualBranch].nameKo} 휴무일입니다. (${notice.labelKo})`
+                  : `${BRANCHES[manualBranch].nameEn} is closed on ${activeDate}. (${notice.labelEn})`}
+              </div>
+            );
+          })()}
+          {(() => {
+            const selectedManualSvc = getServicesForBranch(manualBranch).find(
+              (s) => s.id === manualServiceId
+            );
+            if (!selectedManualSvc?.isForTwo) return null;
+            const openRoomsForDate = getBranchRoomsForDate(manualBranch, activeDate, scheduleMap);
+            if (openRoomsForDate.length < 2 && !isBranchClosedOnDate(manualBranch, activeDate, scheduleMap)) {
+              const notice = getBranchHoursNoticeForDate(manualBranch, activeDate, scheduleMap);
+              return (
+                <div className="sm:col-span-2 lg:col-span-6 text-[11px] px-3 py-2 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 font-medium flex items-center gap-1.5">
+                  <Users className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    {lang === 'ko'
+                      ? `선택한 날짜(${activeDate})는 ${openRoomsForDate.length}개 방만 운영되어 2인(for Two) 동시 시술을 등록할 수 없습니다. (${notice.labelKo})`
+                      : `Only ${openRoomsForDate.length} room is open on ${activeDate}, so 2-room 'for Two' bookings cannot be created. (${notice.labelEn})`}
+                  </span>
+                </div>
+              );
+            }
+            return (
+              <div className="sm:col-span-2 lg:col-span-6 text-[11px] px-3 py-2 rounded-lg bg-[#fef1e9] border border-[#e5c9a8] text-[#775a19] font-medium flex items-center gap-1.5">
+                <Users className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  {lang === 'ko'
+                    ? '2인(for Two) 90분 시술: 가용 룸 2개(대표 예약 + $0 동반 룸)가 동시에 자동 생성됩니다.'
+                    : 'For Two (90 min): Automatically books 2 rooms (Primary + $0 Duo Companion Room).'}
+                </span>
+              </div>
+            );
+          })()}
         </div>
       )}
 
@@ -521,19 +1565,56 @@ export default function AdminRoomCalendar({
             (b) => b.roomId === room.id && (showCanceled || b.status !== 'CANCELED')
           );
           const roomBlocks = blocks.filter((blk) => blk.roomId === room.id);
+          const roomHours =
+            activeDate !== '2026-01-01'
+              ? getBranchHoursForDate(room.branchId, activeDate, scheduleMap)
+              : null;
+          const roomDateOverride =
+            activeDate !== '2026-01-01'
+              ? getBranchDateOverride(room.branchId, activeDate, scheduleMap)
+              : null;
+          const isRoomClosed =
+            activeDate !== '2026-01-01' &&
+            isRoomClosedOnDate(room.branchId, room.id, activeDate, scheduleMap);
+          const isRoomSpecialOpen = !isRoomClosed && Boolean(roomDateOverride?.hours);
           return (
             <div
               key={room.id}
-              className="rounded-2xl border border-[#ece0d8] bg-white p-3 space-y-2.5 min-h-[240px]"
+              data-room-closed={isRoomClosed ? 'true' : 'false'}
+              className={`rounded-2xl border p-3 space-y-2.5 min-h-[240px] ${
+                isRoomClosed
+                  ? 'border-stone-200 bg-stone-50/90'
+                  : 'border-[#ece0d8] bg-white'
+              }`}
             >
-              <div className="pb-2 border-b border-[#ece0d8] flex items-center justify-between">
-                <span className="text-xs font-bold text-[#061910] flex items-center gap-1">
-                  <DoorOpen className="w-3.5 h-3.5 text-[#775a19]" />
-                  {room.name}
-                </span>
-                <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#fef1e9] text-[#775a19] font-semibold">
-                  {roomBookings.filter((b) => b.status === 'CONFIRMED' || b.status === 'COMPLETED').length}
-                </span>
+              <div className="pb-2 border-b border-[#ece0d8] space-y-1">
+                <div className="flex items-center justify-between gap-1">
+                  <span className="text-xs font-bold text-[#061910] flex items-center gap-1">
+                    <DoorOpen className="w-3.5 h-3.5 text-[#775a19]" />
+                    {room.name}
+                  </span>
+                  {isRoomClosed ? (
+                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-stone-200 text-stone-700 font-semibold">
+                      {lang === 'ko' ? '휴무' : 'Closed'}
+                    </span>
+                  ) : (
+                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#fef1e9] text-[#775a19] font-semibold">
+                      {roomBookings.filter((b) => b.status === 'CONFIRMED' || b.status === 'COMPLETED').length}
+                    </span>
+                  )}
+                </div>
+                {!isRoomClosed && roomHours && (
+                  <div className="flex items-center justify-between gap-1 text-[10px] text-[#737874] font-medium">
+                    <span>
+                      {formatMinutesLabel(roomHours.openMin)} – {formatMinutesLabel(roomHours.closeMin)}
+                    </span>
+                    {isRoomSpecialOpen && (
+                      <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 font-semibold">
+                        {lang === 'ko' ? '특별' : 'Special'}
+                      </span>
+                    )}
+                  </div>
+                )}
               </div>
 
               {roomBlocks.map((blk) => (
@@ -558,36 +1639,91 @@ export default function AdminRoomCalendar({
               ))}
 
               {roomBookings.length === 0 && roomBlocks.length === 0 ? (
-                <p className="text-[11px] text-[#8d9691] py-6 text-center">
-                  {lang === 'ko' ? '예약 없음' : 'No bookings'}
-                </p>
+                isRoomClosed ? (
+                  <div className="py-6 text-center space-y-1">
+                    <p className="text-[11px] font-semibold text-stone-500">
+                      {roomHours
+                        ? lang === 'ko'
+                          ? '당일 미운영 룸'
+                          : 'Room Closed Today'
+                        : lang === 'ko'
+                          ? '지점 휴무일'
+                          : 'Studio Closed'}
+                    </p>
+                    <p className="text-[10px] text-stone-400 leading-snug">
+                      {roomDateOverride
+                        ? lang === 'ko'
+                          ? roomDateOverride.labelKo
+                          : roomDateOverride.labelEn
+                        : lang === 'ko'
+                          ? getEffectiveBranchConfig(room.branchId, scheduleMap).hoursLabelKo
+                          : getEffectiveBranchConfig(room.branchId, scheduleMap).hoursLabelEn}
+                    </p>
+                  </div>
+                ) : (
+                  <p className="text-[11px] text-[#8d9691] py-6 text-center">
+                    {lang === 'ko' ? '예약 없음' : 'No bookings'}
+                  </p>
+                )
               ) : (
-                roomBookings.map((bk) => (
-                  <button
-                    key={bk.id}
-                    type="button"
-                    onClick={() => setSelectedBooking(bk)}
-                    className={`w-full text-left p-2.5 rounded-xl border text-[11px] space-y-1 cursor-pointer transition-all ${
-                      bk.status === 'CONFIRMED'
-                        ? 'bg-emerald-50 border-emerald-200 hover:border-emerald-500'
-                        : bk.status === 'COMPLETED'
-                          ? 'bg-amber-50 border-amber-200'
-                          : 'bg-stone-100 border-stone-200 opacity-60'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between font-bold text-[#061910]">
-                      <span>{formatMinutesLabel(bk.startMin)}</span>
-                      <span className="text-[9px] uppercase">{formatBookingStatusLabel(bk.status)}</span>
-                    </div>
-                    <div className="font-semibold truncate">{bk.customerName}</div>
-                    <div className="text-[10px] text-[#5c6560] truncate">
-                      {bk.items.map((i) => i.nameEn).join(', ')}
-                    </div>
-                    <div className="text-[10px] font-semibold text-[#775a19]">
-                      {bk.durationMin}m (+{bk.bufferMin}m buf) · {formatCentsUsd(bk.subtotalCents)}
-                    </div>
-                  </button>
-                ))
+                roomBookings.map((bk) => {
+                  const isCompanion = bk.bookingRole === 'companion';
+                  const hasCompanions =
+                    !isCompanion &&
+                    Array.isArray(bk.companionBookingIds) &&
+                    bk.companionBookingIds.length > 0;
+                  const cardTone = isCompanion
+                    ? bk.status === 'CONFIRMED'
+                      ? 'bg-indigo-50/70 border-dashed border-indigo-300 hover:border-indigo-500'
+                      : bk.status === 'COMPLETED'
+                        ? 'bg-amber-50/70 border-dashed border-amber-300'
+                        : 'bg-stone-100 border-dashed border-stone-300 opacity-60'
+                    : bk.status === 'CONFIRMED'
+                      ? 'bg-emerald-50 border-emerald-200 hover:border-emerald-500'
+                      : bk.status === 'COMPLETED'
+                        ? 'bg-amber-50 border-amber-200'
+                        : 'bg-stone-100 border-stone-200 opacity-60';
+                  return (
+                    <button
+                      key={bk.id}
+                      type="button"
+                      onClick={() => setSelectedBooking(bk)}
+                      className={`w-full text-left p-2.5 rounded-xl border text-[11px] space-y-1 cursor-pointer transition-all ${cardTone}`}
+                    >
+                      <div className="flex items-center justify-between font-bold text-[#061910]">
+                        <span>{formatMinutesLabel(bk.startMin)}</span>
+                        <span className="text-[9px] uppercase">{formatBookingStatusLabel(bk.status)}</span>
+                      </div>
+                      {(isCompanion || hasCompanions || bk.isForTwo) && (
+                        <div className="flex flex-wrap items-center gap-1">
+                          {isCompanion ? (
+                            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-900 text-[9px] font-bold">
+                              <Link2 className="w-2.5 h-2.5" />
+                              {lang === 'ko' ? '2인 동반 룸 ($0)' : 'Duo Companion ($0)'}
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-[#fef1e9] text-[#775a19] border border-[#e5c9a8] text-[9px] font-bold">
+                              <Users className="w-2.5 h-2.5" />
+                              {lang === 'ko' ? '2인 (2룸)' : 'For Two (2 Rooms)'}
+                            </span>
+                          )}
+                        </div>
+                      )}
+                      <div className="font-semibold truncate">{bk.customerName}</div>
+                      <div className="text-[10px] text-[#5c6560] truncate">
+                        {bk.items.map((i) => i.nameEn).join(', ')}
+                      </div>
+                      <div className="text-[10px] font-semibold text-[#775a19]">
+                        {bk.durationMin}m (+{bk.bufferMin}m buf) ·{' '}
+                        {isCompanion
+                          ? lang === 'ko'
+                            ? '$0.00 (연동)'
+                            : '$0.00 (Linked)'
+                          : formatCentsUsd(bk.subtotalCents)}
+                      </div>
+                    </button>
+                  );
+                })
               )}
             </div>
           );
@@ -647,11 +1783,33 @@ export default function AdminRoomCalendar({
       </div>
 
       {/* Selected Booking Detail Modal/Panel */}
-      {selectedBooking && (
+      {selectedBooking && (() => {
+        const isCompanionSelected = selectedBooking.bookingRole === 'companion';
+        const linkedPrimary =
+          isCompanionSelected && selectedBooking.parentBookingId
+            ? bookings.find((b) => b.id === selectedBooking.parentBookingId) || null
+            : null;
+        const linkedCompanions = !isCompanionSelected
+          ? bookings.filter(
+              (b) =>
+                b.parentBookingId === selectedBooking.id ||
+                (selectedBooking.companionBookingIds || []).includes(b.id)
+            )
+          : [];
+        const isPairedBooking = Boolean(linkedPrimary || linkedCompanions.length > 0);
+
+        return (
         <div className="p-5 rounded-2xl bg-[#fffaf6] border border-[#d6c9bf] space-y-4">
           <div className="flex items-start justify-between gap-3">
             <div>
-              <div className="text-xs font-bold text-[#775a19]">{selectedBooking.bookingCode}</div>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-bold text-[#775a19]">{selectedBooking.bookingCode}</span>
+                {isCompanionSelected && (
+                  <span className="px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-900 text-[10px] font-bold">
+                    {lang === 'ko' ? '2인 동반 룸 ($0)' : 'Duo Companion Room ($0)'}
+                  </span>
+                )}
+              </div>
               <h3 className="text-base font-bold text-[#061910]">
                 {selectedBooking.customerName} ({selectedBooking.customerEmail})
               </h3>
@@ -663,6 +1821,44 @@ export default function AdminRoomCalendar({
                 {formatMinutesLabel(selectedBooking.startMin)} ({selectedBooking.durationMin}
                 {lang === 'ko' ? '분' : ' min'})
               </p>
+
+              {/* Paired Duo Room Cross-Link */}
+              {linkedPrimary && (
+                <div className="mt-2">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedBooking(linkedPrimary)}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-900 text-[11px] font-semibold hover:bg-indigo-100 cursor-pointer"
+                  >
+                    <Link2 className="w-3 h-3" />
+                    <span>
+                      {lang === 'ko'
+                        ? `원 예약(대표자) 보기: ${linkedPrimary.roomName} (${linkedPrimary.bookingCode}) →`
+                        : `View Primary Booking: ${linkedPrimary.roomName} (${linkedPrimary.bookingCode}) →`}
+                    </span>
+                  </button>
+                </div>
+              )}
+              {linkedCompanions.length > 0 && (
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  {linkedCompanions.map((comp) => (
+                    <button
+                      key={comp.id}
+                      type="button"
+                      onClick={() => setSelectedBooking(comp)}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-900 text-[11px] font-semibold hover:bg-indigo-100 cursor-pointer"
+                    >
+                      <Link2 className="w-3 h-3" />
+                      <span>
+                        {lang === 'ko'
+                          ? `연결된 동반 룸 ($0): ${comp.roomName} (${comp.bookingCode}) →`
+                          : `Linked Companion Room ($0): ${comp.roomName} (${comp.bookingCode}) →`}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+
               <div className="mt-1.5 flex flex-wrap gap-1.5 text-[11px]">
                 <span className="px-2 py-0.5 rounded bg-white border border-[#d6c9bf] font-semibold">
                   {selectedBooking.items.map((i) => i.nameEn).join(' + ')}
@@ -684,11 +1880,15 @@ export default function AdminRoomCalendar({
                   </span>
                 )}
                 <span className="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-800 font-semibold">
-                  {selectedBooking.paymentMethod === 'card_on_file' ||
-                  selectedBooking.paymentStatus === 'card_on_file' ||
-                  selectedBooking.paymentStatus === 'demo_card_on_file'
-                    ? `Card on File ($0 today · Due: ${formatCentsUsd(selectedBooking.subtotalCents)})`
-                    : `${selectedBooking.paymentMethod}: ${formatCentsUsd(selectedBooking.totalChargedCents)}`}
+                  {isCompanionSelected
+                    ? lang === 'ko'
+                      ? '2인 동반 룸 ($0 · 대표 예약 합산 결제)'
+                      : 'Linked Duo Room ($0 · Billed on Primary)'
+                    : selectedBooking.paymentMethod === 'card_on_file' ||
+                        selectedBooking.paymentStatus === 'card_on_file' ||
+                        selectedBooking.paymentStatus === 'demo_card_on_file'
+                      ? `Card on File ($0 today · Due: ${formatCentsUsd(selectedBooking.subtotalCents)})`
+                      : `${selectedBooking.paymentMethod}: ${formatCentsUsd(selectedBooking.totalChargedCents)}`}
                 </span>
               </div>
             </div>
@@ -704,33 +1904,56 @@ export default function AdminRoomCalendar({
           {/* Room Move */}
           <div className="flex flex-wrap items-center gap-2 text-xs">
             <span className="font-semibold">{lang === 'ko' ? '방 이동:' : 'Move Room:'}</span>
-            {getBranchRooms(selectedBooking.branchId).map((r) => (
-              <button
-                key={r.id}
-                type="button"
-                disabled={r.id === selectedBooking.roomId}
-                onClick={() =>
-                  handleUpdateBooking(selectedBooking.id, { newRoomId: r.id })
-                }
-                className="px-3 py-1.5 rounded-lg border border-[#d6c9bf] bg-white disabled:opacity-40 cursor-pointer"
-              >
-                {r.name}
-              </button>
-            ))}
+            {getBranchRooms(selectedBooking.branchId).map((r) => {
+              const targetClosed = isRoomClosedOnDate(
+                selectedBooking.branchId,
+                r.id,
+                selectedBooking.dateKey,
+                scheduleMap
+              );
+              return (
+                <button
+                  key={r.id}
+                  type="button"
+                  disabled={r.id === selectedBooking.roomId || targetClosed}
+                  onClick={() =>
+                    handleUpdateBooking(selectedBooking.id, { newRoomId: r.id })
+                  }
+                  className="px-3 py-1.5 rounded-lg border border-[#d6c9bf] bg-white disabled:opacity-40 cursor-pointer"
+                >
+                  {r.name}
+                  {targetClosed ? (lang === 'ko' ? ' (휴무)' : ' (Closed)') : ''}
+                </button>
+              );
+            })}
+            {isPairedBooking && (
+              <span className="text-[11px] text-[#775a19]">
+                {lang === 'ko'
+                  ? '(2룸 연동 예약: 방 선택 시 두 방이 자동 스왑됩니다)'
+                  : '(Paired 2-room booking: automatically swaps rooms)'}
+              </span>
+            )}
           </div>
 
           {/* Status Actions */}
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => setViewingIntakeBooking(selectedBooking)}
+              onClick={() => {
+                setViewingIntakeFromCompanion(isCompanionSelected);
+                setViewingIntakeBooking(linkedPrimary || selectedBooking);
+              }}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#1b2e24] hover:bg-[#061910] text-[#ffdea5] text-xs font-semibold cursor-pointer shadow-xs transition"
             >
               <FileText className="w-3.5 h-3.5 text-[#ffdea5]" />
               <span>
-                {lang === 'ko'
-                  ? '📋 Intake Form 문진·서명 조회'
-                  : '📋 View Intake & Signature'}
+                {isCompanionSelected
+                  ? lang === 'ko'
+                    ? '📋 대표자 Intake Form 문진·서명 조회'
+                    : '📋 View Primary Intake & Signature'
+                  : lang === 'ko'
+                    ? '📋 Intake Form 문진·서명 조회'
+                    : '📋 View Intake & Signature'}
               </span>
             </button>
             <button
@@ -757,7 +1980,13 @@ export default function AdminRoomCalendar({
               cancelConfirmId === selectedBooking.id ? (
                 <div className="inline-flex items-center gap-2 bg-rose-50 border border-rose-200 px-3 py-1.5 rounded-lg">
                   <span className="text-xs font-semibold text-rose-800">
-                    {lang === 'ko' ? '정말 취소하시겠습니까?' : 'Confirm cancel?'}
+                    {isPairedBooking
+                      ? lang === 'ko'
+                        ? '연결된 2개 룸을 함께 취소하시겠습니까?'
+                        : 'Cancel both linked rooms?'
+                      : lang === 'ko'
+                        ? '정말 취소하시겠습니까?'
+                        : 'Confirm cancel?'}
                   </span>
                   <button
                     type="button"
@@ -789,8 +2018,16 @@ export default function AdminRoomCalendar({
               )
             )}
           </div>
+          {isPairedBooking && (
+            <p className="text-[11px] text-[#775a19]">
+              {lang === 'ko'
+                ? '※ 2인 연동 예약의 상태 변경(완료·노쇼·취소)은 연결된 두 룸에 동시에 반영됩니다.'
+                : '※ Status updates and cancellations automatically sync across both linked duo rooms.'}
+            </p>
+          )}
         </div>
-      )}
+        );
+      })()}
 
       {/* Intake Detail Modal */}
       {viewingIntakeBooking && (
@@ -830,6 +2067,20 @@ export default function AdminRoomCalendar({
 
             {/* Modal Body - Scrollable */}
             <div className="p-6 overflow-y-auto space-y-5 text-xs text-[#061910]">
+              {viewingIntakeFromCompanion && (
+                <div className="p-3.5 rounded-2xl bg-indigo-50 border border-indigo-200 text-indigo-950 text-xs">
+                  <p className="font-semibold">
+                    {lang === 'ko'
+                      ? 'ℹ️ 2인 예약 대표자 문진표 연동 표시'
+                      : "ℹ️ Showing Primary Guest's Intake Form"}
+                  </p>
+                  <p className="text-[11px] text-indigo-800 mt-0.5">
+                    {lang === 'ko'
+                      ? '온라인 예약 시 대표자 1회 문진이 작성되었습니다. 동반 고객 1인은 시술 전 현장 추가 문진을 권장합니다.'
+                      : 'Online intake is submitted once by the primary guest. Please conduct a brief consultation for the second guest before treatment.'}
+                  </p>
+                </div>
+              )}
               {!viewingIntakeBooking.intake ||
               !viewingIntakeBooking.intake.answers ||
               Object.keys(viewingIntakeBooking.intake.answers).length === 0 ||

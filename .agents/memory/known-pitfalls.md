@@ -243,6 +243,19 @@
 
 ---
 
+## PITFALL-022: 예약 Step 2 날짜 전환 시 직전 날짜의 `sameDayBlocked`/`closedDay` 상태 잔존으로 인한 로딩 중 안내 깜빡임
+- **증상**: `/book` Step 2에서 당일(`sameDayBlocked: true`)이 선택된 상태에서 다른 미래 날짜 칩을 클릭할 때, `/api/bookings/availability` 응답이 도착하기 전 찰나에 이전 날짜의 `"당일 예약은 전화 또는 문자로 문의해 주세요"` 안내 카드가 일시 노출되었다가 응답 후 정상 슬롯/안내로 전환됨.
+- **근본 원인**: 날짜·시술·지점 전환 이벤트 핸들러에서 `setSlotsLoading(true)`만 설정하고 직전 날짜의 서버 응답 상태(`sameDayBlocked`, `closedDay`, `slots`)를 초기화하지 않았으며, 렌더 분기가 `slotsLoading`보다 `sameDayBlocked`/`closedDay`를 먼저 평가함.
+- **절대 금지**:
+  - 날짜/시술/지점 전환 시 이전 날짜의 `sameDayBlocked`/`closedDay`를 초기화하지 않거나 `availabilityDateKey` 및 `!slotsLoading` 가드 없이 서버 플래그를 직접 렌더 분기에 사용 금지.
+  - 이미 선택된 날짜 칩(`dk === activeDate`) 클릭 시 `slotsLoading`만 `true`로 두고 `useEffect` 재실행 없이 로딩에 고착시키는 패턴 금지.
+- **올바른 패턴**:
+  - `BookingClient.tsx`에 `resetAvailabilityForReload()` 헬퍼(`setSlotsLoading(true)`, `setSameDayBlocked(false)`, `setClosedDay(false)`, `setSlots([])`, `setAvailabilityDateKey('')`)를 두고 모든 날짜·시술·지점 전환 핸들러에서 호출 (`PITFALL-011` 준수로 `useEffect` 내 동기 호출 금지).
+  - 서버 응답 플래그는 `isAvailabilityForActiveDate = !slotsLoading && availabilityDateKey === activeDate`와 결합한 `effectiveSameDayBlocked` / `effectiveClosedDay`로만 평가하고, 동일 날짜 칩 클릭은 `if (isClosedChip || dk === activeDate) return;`으로 조기 반환.
+- **회귀 테스트 ID**: `QA-61`
+
+---
+
 ## 신규 버그 사후 기록 템플릿 (Postmortem Template)
 새로운 버그를 해결할 때마다 아래 형식으로 이 파일에 추가하고 대응하는 회귀 테스트를 `run-qa-suite.mjs`에 등록하세요:
 

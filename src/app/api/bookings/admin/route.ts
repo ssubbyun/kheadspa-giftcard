@@ -40,7 +40,11 @@ export async function POST(request: NextRequest) {
   const denied = authOrFail(request);
   if (denied) return denied;
   const body = await request.json().catch(() => ({}));
-  const res = await handleAdminBookings({ method: 'POST', body });
+  const res = await handleAdminBookings({
+    method: 'POST',
+    body,
+    updatedBy: request.headers.get('x-admin-email') || undefined,
+  });
   return NextResponse.json(res.body, {
     status: res.status,
     headers: { 'Cache-Control': 'no-store, no-cache, must-revalidate' },

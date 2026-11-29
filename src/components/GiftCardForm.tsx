@@ -730,15 +730,15 @@ export default function GiftCardForm({
             )}
           </div>
 
-          {/* Thanksgiving Special Promotion Callout */}
+          {/* Black Friday Special Promotion Callout */}
           <div className="p-3.5 rounded-2xl bg-[#fff8f5] border border-[#e5c9a8] flex items-center justify-between gap-3 text-xs">
             <div className="flex items-center gap-2 text-[#775a19]">
               <Sparkles className="w-4 h-4 text-[#e9c176] shrink-0" />
               <div>
                 <span className="font-bold">
                   {lang === 'ko'
-                    ? 'Thanksgiving Special (11월 30일까지 · Through Nov 30)'
-                    : 'Thanksgiving Special · Through Nov 30'}
+                    ? 'Black Friday Special (11월 30일까지 · Through Nov 30)'
+                    : 'Black Friday Special · Through Nov 30'}
                 </span>
                 <p className="text-[11px] text-[#424844] mt-0.5">
                   {lang === 'ko'
@@ -1293,8 +1293,8 @@ export default function GiftCardForm({
                   <Sparkles className="w-3.5 h-3.5 shrink-0 mt-0.5" />
                   <span className="min-w-0 break-words">
                     {lang === 'ko'
-                      ? `땡스기빙 스페셜 프로모션 (${discountRate}% 할인 · 11월 30일까지)`
-                      : `Thanksgiving Special (${discountRate}% OFF · Through Nov 30)`}
+                      ? `블랙 프라이데이 스페셜 프로모션 (${discountRate}% 할인 · 11월 30일까지)`
+                      : `Black Friday Special (${discountRate}% OFF · Through Nov 30)`}
                   </span>
                 </span>
                 <span className="shrink-0 whitespace-nowrap tabular-nums">-${formatUsd(discountAmount)}</span>
