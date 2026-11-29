@@ -1,12 +1,17 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { verifyStaffAuth } from '@/lib/auth';
+import { verifyStaffAuthWithRbac } from '@/lib/rbac';
 import { handleListGiftCardSales } from '@/lib/gift-card-sales';
 
 const NO_STORE_HEADERS = { 'Cache-Control': 'no-store, no-cache, must-revalidate' };
 
-function unauthorizedResponse(auth: ReturnType<typeof verifyStaffAuth>) {
+function unauthorizedResponse(
+  auth: Awaited<ReturnType<typeof verifyStaffAuthWithRbac>>
+) {
   return NextResponse.json(
-    { error: auth.error || '직원 인증에 실패했습니다.' },
+    {
+      error: auth.error || '직원 인증에 실패했습니다.',
+      ...(auth.code ? { code: auth.code } : {}),
+    },
     {
       status: auth.status || 401,
       headers: {
@@ -22,7 +27,7 @@ function unauthorizedResponse(auth: ReturnType<typeof verifyStaffAuth>) {
  * Staff-authenticated gift card sales history (non-PII filter/pagination params only).
  */
 export async function GET(req: NextRequest) {
-  const auth = verifyStaffAuth(req);
+  const auth = await verifyStaffAuthWithRbac(req, 'sales');
   if (!auth.authorized) {
     return unauthorizedResponse(auth);
   }
@@ -51,7 +56,7 @@ export async function GET(req: NextRequest) {
  * inside the JSON body so PII never appears in URL query strings.
  */
 export async function POST(req: NextRequest) {
-  const auth = verifyStaffAuth(req);
+  const auth = await verifyStaffAuthWithRbac(req, 'sales');
   if (!auth.authorized) {
     return unauthorizedResponse(auth);
   }

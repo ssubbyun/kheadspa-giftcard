@@ -98,6 +98,11 @@ async function main() {
     copyFileIfExists(bookHtmlSrc, path.join(firebasePublicDir, 'book.html'));
   }
 
+  const adminHtmlSrc = path.join(nextDir, 'server', 'app', 'admin.html');
+  if (fs.existsSync(adminHtmlSrc)) {
+    copyFileIfExists(adminHtmlSrc, path.join(firebasePublicDir, 'admin.html'));
+  }
+
   const publicFavicon = path.join(firebasePublicDir, 'favicon.ico');
   if (!fs.existsSync(publicFavicon)) {
     copyFileIfExists(path.join(rootDir, 'src', 'app', 'favicon.ico'), publicFavicon);

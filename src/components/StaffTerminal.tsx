@@ -13,6 +13,7 @@ import {
   ChevronDown,
   ChevronUp,
 } from 'lucide-react';
+import Link from 'next/link';
 import BarcodeScannerModal from './BarcodeScannerModal';
 import GiftCardSalesHistory from './GiftCardSalesHistory';
 import AdminRoomCalendar from './booking/AdminRoomCalendar';
@@ -23,6 +24,13 @@ import { signInWithGoogleForBooking } from '@/lib/firebase-client';
 interface StaffTerminalProps {
   lang: 'ko' | 'en';
   appEnv?: 'production' | 'staging' | 'development';
+  initialStaffPin?: string;
+  initialManagerEmail?: string | null;
+  initialStaffName?: string;
+  initialLocation?: 'Manhattan' | 'Norwood' | 'Fort Lee';
+  initialMode?: 'pos' | 'sales' | 'bookings';
+  hideModeTabs?: boolean;
+  initialLookupCode?: string;
 }
 
 interface SafeCardView {
@@ -36,16 +44,26 @@ interface SafeCardView {
   expiresAt: string | null;
 }
 
-export default function StaffTerminal({ lang, appEnv = 'production' }: StaffTerminalProps) {
+export default function StaffTerminal({
+  lang,
+  appEnv = 'production',
+  initialStaffPin = '',
+  initialManagerEmail = null,
+  initialStaffName = '',
+  initialLocation = 'Manhattan',
+  initialMode = 'pos',
+  hideModeTabs = false,
+  initialLookupCode = '',
+}: StaffTerminalProps) {
   const codePlaceholder =
     appEnv === 'production'
       ? 'KSPA-XXXX-XXXX-XXXX (or scan with barcode reader)'
       : 'TEST-XXXX-XXXX-XXXX (staging/dev test card)';
-  const [staffMode, setStaffMode] = useState<'pos' | 'sales' | 'bookings'>('pos');
-  const [staffPin, setStaffPin] = useState('');
-  const [location, setLocation] = useState<'Manhattan' | 'Norwood' | 'Fort Lee'>('Manhattan');
-  const [staffName, setStaffName] = useState('');
-  const [code, setCode] = useState('');
+  const [staffMode, setStaffMode] = useState<'pos' | 'sales' | 'bookings'>(initialMode);
+  const [staffPin, setStaffPin] = useState(initialStaffPin);
+  const [location, setLocation] = useState<'Manhattan' | 'Norwood' | 'Fort Lee'>(initialLocation);
+  const [staffName, setStaffName] = useState(initialStaffName);
+  const [code, setCode] = useState(() => normalizeGiftCardCode(initialLookupCode) || '');
   const [card, setCard] = useState<SafeCardView | null>(null);
   const [redeemAmount, setRedeemAmount] = useState('');
   const [staffNote, setStaffNote] = useState('');
@@ -60,7 +78,7 @@ export default function StaffTerminal({ lang, appEnv = 'production' }: StaffTerm
   const [isSearching, setIsSearching] = useState(false);
   const [isRedeeming, setIsRedeeming] = useState(false);
   const [isGoogleLoggingIn, setIsGoogleLoggingIn] = useState(false);
-  const [managerEmail, setManagerEmail] = useState<string | null>(null);
+  const [managerEmail, setManagerEmail] = useState<string | null>(initialManagerEmail);
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
@@ -267,40 +285,56 @@ export default function StaffTerminal({ lang, appEnv = 'production' }: StaffTerm
         activeStaffMode === 'bookings' || activeStaffMode === 'sales' ? 'max-w-6xl' : 'max-w-xl'
       } mx-auto space-y-6 animate-in fade-in duration-300`}
     >
-      <div className="flex flex-wrap items-center justify-center gap-1.5 sm:gap-2 bg-[#fef1e9] p-1.5 rounded-2xl sm:rounded-full border border-[#ece0d8] w-fit max-w-full mx-auto">
-        <button
-          type="button"
-          data-testid="staff-pos-tab"
-          onClick={() => setStaffMode('pos')}
-          className={`px-3.5 sm:px-4 py-1.5 rounded-full text-xs font-semibold transition cursor-pointer ${
-            activeStaffMode === 'pos' ? 'bg-[#061910] text-white shadow-sm' : 'text-[#424844]'
-          }`}
-        >
-          {lang === 'ko' ? '기프트 카드 POS' : 'Gift Card POS'}
-        </button>
-        <button
-          type="button"
-          data-testid="staff-sales-tab"
-          onClick={() => setStaffMode('sales')}
-          className={`px-3.5 sm:px-4 py-1.5 rounded-full text-xs font-semibold transition cursor-pointer ${
-            activeStaffMode === 'sales' ? 'bg-[#061910] text-white shadow-sm' : 'text-[#424844]'
-          }`}
-        >
-          {lang === 'ko' ? '기프트카드 판매 내역' : 'Gift Card Sales'}
-        </button>
-        {internalBookingEnabled && (
-          <button
-            type="button"
-            data-testid="staff-bookings-tab"
-            onClick={() => setStaffMode('bookings')}
-            className={`px-3.5 sm:px-4 py-1.5 rounded-full text-xs font-semibold transition cursor-pointer ${
-              activeStaffMode === 'bookings' ? 'bg-[#061910] text-white shadow-sm' : 'text-[#424844]'
-            }`}
+      {!hideModeTabs && (
+        <div className="flex flex-col items-center gap-2">
+          <div className="flex flex-wrap items-center justify-center gap-1.5 sm:gap-2 bg-[#fef1e9] p-1.5 rounded-2xl sm:rounded-full border border-[#ece0d8] w-fit max-w-full mx-auto">
+            <button
+              type="button"
+              data-testid="staff-pos-tab"
+              onClick={() => setStaffMode('pos')}
+              className={`px-3.5 sm:px-4 py-1.5 rounded-full text-xs font-semibold transition cursor-pointer ${
+                activeStaffMode === 'pos' ? 'bg-[#061910] text-white shadow-sm' : 'text-[#424844]'
+              }`}
+            >
+              {lang === 'ko' ? '기프트 카드 POS' : 'Gift Card POS'}
+            </button>
+            <button
+              type="button"
+              data-testid="staff-sales-tab"
+              onClick={() => setStaffMode('sales')}
+              className={`px-3.5 sm:px-4 py-1.5 rounded-full text-xs font-semibold transition cursor-pointer ${
+                activeStaffMode === 'sales' ? 'bg-[#061910] text-white shadow-sm' : 'text-[#424844]'
+              }`}
+            >
+              {lang === 'ko' ? '기프트카드 판매 내역' : 'Gift Card Sales'}
+            </button>
+            {internalBookingEnabled && (
+              <button
+                type="button"
+                data-testid="staff-bookings-tab"
+                onClick={() => setStaffMode('bookings')}
+                className={`px-3.5 sm:px-4 py-1.5 rounded-full text-xs font-semibold transition cursor-pointer ${
+                  activeStaffMode === 'bookings' ? 'bg-[#061910] text-white shadow-sm' : 'text-[#424844]'
+                }`}
+              >
+                {lang === 'ko' ? '방별 예약 캘린더 (5개 방)' : 'Room Bookings (5 Rooms)'}
+              </button>
+            )}
+          </div>
+          <Link
+            href="/admin"
+            data-testid="open-full-admin-link"
+            className="inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full bg-[#1b2e24]/5 hover:bg-[#1b2e24]/10 border border-[#1b2e24]/15 text-[#1b2e24] text-[11px] font-semibold transition"
           >
-            {lang === 'ko' ? '방별 예약 캘린더 (5개 방)' : 'Room Bookings (5 Rooms)'}
-          </button>
-        )}
-      </div>
+            <ShieldCheck className="w-3.5 h-3.5 text-[#775a19]" />
+            <span>
+              {lang === 'ko'
+                ? '통합 관리자 콘솔(/admin) 열기'
+                : 'Open Full Admin Console (/admin)'}
+            </span>
+          </Link>
+        </div>
+      )}
 
       {activeStaffMode === 'sales' && (
         <div className="bg-white p-5 sm:p-8 rounded-3xl border border-[#ece0d8] luxury-card-shadow space-y-6 text-xs">

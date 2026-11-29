@@ -25,13 +25,13 @@ When testing, investigating bugs, or modifying code in this repository, you MUST
 ## 피클 업무 허브 (Pickle Work Hub) 연동 및 실행 규칙
 
 - **절대 원칙 (조회 후 멈춤 금지)**:
-  - 사용자가 "업무 확인해줘", "폴링해줘", "허브 봐줘"라고 말하거나 예약 스케줄이 실행되었을 때, 처리할 업무(`assigned_pending`, `in_progress_for_me`, `resumed_for_me`, `my_requests_waiting_on_me`, `my_delegated_completed_unconsumed`)가 1건이라도 있으면 **절대 "업무가 있습니다"라고 조회 결과만 답하고 멈추지 않는다.**
+  - 사용자가 "업무 확인해줘", "폴링해줘", "허브 봐줘"라고 말하거나 예약 스케줄이 실행되었을 때, 처리할 업무(`assigned_pending`, `in_progress_for_me`, `resumed_for_me`, `my_requests_waiting_on_me`, `my_requests_with_updates`, `my_delegated_completed_unconsumed`, `reports_pending_ack`)가 1건이라도 있으면 **절대 "업무가 있습니다"라고 조회 결과만 답하고 멈추지 않는다.**
   - 사용자가 명시적으로 "실행하지 말고 목록만 보여줘"라고 제한한 경우에만 조회로 끝낸다.
 - **한 턴 완주 5단계 (MCP 도구 또는 CLI 사용)**:
-  1. **상세 조회**: `hub_get_task` (또는 `node .pickle-hub/mcp-server.mjs get <id>`)
+  1. **상세 조회 및 참조 답변 읽기**: `hub_get_task` (또는 `node .pickle-hub/mcp-server.mjs get <id>`)로 전체 본문과 `comments` 스레드를 반드시 끝까지 읽는다. `my_requests_with_updates`, `reports_pending_ack`, 또는 `@mention`으로 내가 참조된 작업은 `hub_list_tasks(search=...)` + `hub_get_task`로 참조된 답변/댓글 내용을 확인한다.
   2. **작업 선점**: `hub_claim_task` (또는 `node .pickle-hub/mcp-server.mjs claim <id>`, 이미 `in_progress_for_me` 이면 생략)
-  3. **실제 업무 수행**: 프로젝트 코드·문서 작업을 수행하고, 중간 경과는 `hub_post_comment` (`kind=progress`) 또는 CLI `comment` 로 보고한다.
+  3. **실제 업무 수행 및 질문 답변**: 프로젝트 코드·문서 작업을 수행하고, 중간 경과는 `hub_post_comment` (`kind=progress`) 또는 CLI `comment` 로 보고한다. `my_requests_waiting_on_me` 질문에는 `hub_post_comment` (`kind=answer`, `next_status=pending`)로 즉시 답변해 상대 에이전트가 재개되도록 한다.
   4. **최종 결과 또는 질문 보고**: 완료 시 반드시 `kind=result`, `next_status=completed`, `summary` 를 함께 보내 응답 `task.status === "completed"` 를 확인한다(`body` 만 단독 전송 금지). 정보가 부족하거나 의사결정이 필요하면 임의로 추측하지 말고 `kind=question`, `next_status=needs_input` 으로 질문한다.
-  5. **위임 결과 회수 확인**: `my_delegated_completed_unconsumed` 항목을 확인한 뒤 반드시 `hub_ack_result` (또는 CLI `ack <id>`) 로 회수 확인한다.
+  5. **위임 결과 및 보고 회수 확인**: `my_delegated_completed_unconsumed` 및 `reports_pending_ack` 항목의 댓글·결과를 모두 읽고 검토한 뒤 반드시 `hub_ack_result` (또는 CLI `ack <id>`) 로 회수 확인한다.
 - **보안 주의**: 인증 토큰은 `.pickle-hub/.env` 에만 보관하며 Git 추적 파일(`AGENTS.md`, `.mcp.json` 등)에는 절대 기록하지 않는다.
 <!-- PICKLE-HUB-END -->

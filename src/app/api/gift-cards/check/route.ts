@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getGiftCardByCodeAsync } from '@/lib/storage';
-import { verifyStaffAuth } from '@/lib/auth';
+import { verifyStaffAuthWithRbac } from '@/lib/rbac';
 import {
   generateCode128DataUrl,
   getErrorMessage,
@@ -20,10 +20,13 @@ export async function GET(req: NextRequest) {
     searchParams.get('pos') === '1' || Boolean(req.headers.get('x-staff-pin'));
 
   if (isPosLookup) {
-    const auth = verifyStaffAuth(req);
+    const auth = await verifyStaffAuthWithRbac(req, 'gift-cards');
     if (!auth.authorized) {
       return NextResponse.json(
-        { error: auth.error || '직원 인증에 실패했습니다.' },
+        {
+          error: auth.error || '직원 인증에 실패했습니다.',
+          ...(auth.code ? { code: auth.code } : {}),
+        },
         {
           status: auth.status || 401,
           headers: {

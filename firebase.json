@@ -37,6 +37,16 @@
         "source": "/book/index.html",
         "destination": "/book",
         "type": 301
+      },
+      {
+        "source": "/admin/",
+        "destination": "/admin",
+        "type": 301
+      },
+      {
+        "source": "/admin/index.html",
+        "destination": "/admin",
+        "type": 301
       }
     ],
     "headers": [
@@ -64,6 +74,19 @@
           {
             "key": "Cache-Control",
             "value": "no-cache, no-store, must-revalidate"
+          }
+        ]
+      },
+      {
+        "source": "/admin",
+        "headers": [
+          {
+            "key": "Cache-Control",
+            "value": "no-cache, no-store, must-revalidate"
+          },
+          {
+            "key": "X-Robots-Tag",
+            "value": "noindex, nofollow"
           }
         ]
       },

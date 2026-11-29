@@ -43,11 +43,14 @@ import {
   handleGetPublicSchedule,
   handleLookupBooking,
 } from '../../src/lib/booking-handlers';
+import {
+  handleAdminBootstrap,
+  handleAdminPinVerify,
+  verifyStaffPinHeadersWithRbac,
+} from '../../src/lib/rbac';
+import { AdminTabId } from '../../src/types/admin';
+import { BranchId } from '../../src/types/booking';
 import { GiftCardDesignId } from '../../src/types/gift-card';
-
-const PIN_WINDOW_MS = 5 * 60 * 1000;
-const MAX_PIN_FAILURES = 5;
-const fnPinFailuresByIp = new Map<string, { count: number; resetAt: number }>();
 
 const ALLOWED_ADMIN_EMAILS = ['kheadspawellness@gmail.com'];
 function isAllowedAdminEmail(email?: string | null): boolean {
@@ -65,6 +68,13 @@ function isAllowedAdminEmail(email?: string | null): boolean {
       )
     : ALLOWED_ADMIN_EMAILS;
   return allowed.includes(email.trim().toLowerCase());
+}
+
+function toBranchIdOrNull(val: unknown): BranchId | null {
+  if (val === 'manhattan' || val === 'fort-lee' || val === 'norwood') {
+    return val;
+  }
+  return null;
 }
 
 interface ApiBody {
@@ -93,83 +103,25 @@ function getHeaderString(val: string | string[] | undefined): string {
   return val || '';
 }
 
-function verifyStaffPin(headers: Record<string, string | string[] | undefined>): {
-  authorized: boolean;
-  status?: 401 | 429;
-  retryAfterSec?: number;
-  error?: string;
-} {
-  const configuredPin = process.env.STAFF_PORTAL_PIN;
-  if (!configuredPin || configuredPin.trim().length < 4) {
-    return {
-      authorized: false,
-      status: 401,
-      error: '서버에 직원용 보안 PIN(STAFF_PORTAL_PIN)이 설정되어 있지 않습니다.',
-    };
+async function verifyStaffPin(
+  headers: Record<string, string | string[] | undefined>,
+  requiredTab?: AdminTabId,
+  options?: { requiredLocationId?: BranchId | null; requireWriteAccess?: boolean }
+) {
+  if (typeof crypto.timingSafeEqual !== 'function') {
+    throw new Error('crypto.timingSafeEqual is unavailable.');
   }
-
-  const fwd = getHeaderString(headers['x-forwarded-for']);
-  const realIp = getHeaderString(headers['x-real-ip']);
-  const clientIp = (fwd.split(',')[0] || realIp || 'local').trim() || 'local';
-  const now = Date.now();
-  const entry = fnPinFailuresByIp.get(clientIp);
-  if (entry && now < entry.resetAt && entry.count >= MAX_PIN_FAILURES) {
-    const retryAfterSec = Math.max(1, Math.ceil((entry.resetAt - now) / 1000));
-    return {
-      authorized: false,
-      status: 429,
-      retryAfterSec,
-      error: `PIN 입력 시도가 너무 많습니다. ${retryAfterSec}초 후 다시 시도해 주세요.`,
-    };
-  }
-  if (entry && now >= entry.resetAt) {
-    fnPinFailuresByIp.delete(clientIp);
-  }
-
   const adminEmail = getHeaderString(headers['x-admin-email']);
-  if (adminEmail && !isAllowedAdminEmail(adminEmail)) {
-    return {
-      authorized: false,
-      status: 401,
-      error:
-        '관리자 접근 권한이 없는 이메일 계정입니다. 허용된 계정(kheadspawellness@gmail.com)만 접속할 수 있습니다.',
-    };
+  const result = await verifyStaffPinHeadersWithRbac({
+    getHeader: (name) => getHeaderString(headers[name.toLowerCase()]) || undefined,
+    requiredTab,
+    requiredLocationId: options?.requiredLocationId,
+    requireWriteAccess: options?.requireWriteAccess,
+  });
+  if (!result.authorized && adminEmail && !isAllowedAdminEmail(adminEmail) && !result.retryAfterSec) {
+    return result;
   }
-
-  const xStaffPin = getHeaderString(headers['x-staff-pin']);
-  const authHeader = getHeaderString(headers['authorization']);
-  const headerPin = xStaffPin || authHeader.replace(/^Bearer\s+/i, '') || '';
-
-  if (!headerPin) {
-    return {
-      authorized: false,
-      status: 401,
-      error: '직원 인증 PIN이 필요합니다. 매장 관리자 인증 후 다시 시도해 주세요.',
-    };
-  }
-
-  const expectedBuf = Buffer.from(configuredPin.trim(), 'utf-8');
-  const providedBuf = Buffer.from(headerPin.trim(), 'utf-8');
-
-  if (
-    expectedBuf.length !== providedBuf.length ||
-    !crypto.timingSafeEqual(expectedBuf, providedBuf)
-  ) {
-    const cur = fnPinFailuresByIp.get(clientIp);
-    if (!cur || now >= cur.resetAt) {
-      fnPinFailuresByIp.set(clientIp, { count: 1, resetAt: now + PIN_WINDOW_MS });
-    } else {
-      cur.count += 1;
-    }
-    return {
-      authorized: false,
-      status: 401,
-      error: '직원 인증 PIN 번호가 올바르지 않습니다.',
-    };
-  }
-
-  fnPinFailuresByIp.delete(clientIp);
-  return { authorized: true };
+  return result;
 }
 
 function parseJsonBody(rawBody: unknown): ApiBody {
@@ -285,13 +237,14 @@ export const api = onRequest({ region: 'us-central1', invoker: 'public' }, async
       Boolean(getHeaderString(req.headers['x-staff-pin']));
 
     if (isPosLookup) {
-      const auth = verifyStaffPin(req.headers);
+      const auth = await verifyStaffPin(req.headers, 'gift-cards');
       if (!auth.authorized) {
         if (auth.retryAfterSec) {
           res.set('Retry-After', String(auth.retryAfterSec));
         }
         res.status(auth.status || 401).json({
           error: auth.error || '직원 인증에 실패했습니다.',
+          ...(auth.code ? { code: auth.code } : {}),
         });
         return;
       }
@@ -478,13 +431,14 @@ export const api = onRequest({ region: 'us-central1', invoker: 'public' }, async
   // 5. POST /api/gift-cards/redeem
   if (route === '/api/gift-cards/redeem' && method === 'POST') {
     try {
-      const auth = verifyStaffPin(req.headers);
+      const auth = await verifyStaffPin(req.headers, 'gift-cards');
       if (!auth.authorized) {
         if (auth.retryAfterSec) {
           res.set('Retry-After', String(auth.retryAfterSec));
         }
         res.status(auth.status || 401).json({
           error: auth.error || '직원 인증에 실패했습니다.',
+          ...(auth.code ? { code: auth.code } : {}),
         });
         return;
       }
@@ -558,13 +512,14 @@ export const api = onRequest({ region: 'us-central1', invoker: 'public' }, async
   // 6. POST /api/gift-cards/resend
   if (route === '/api/gift-cards/resend' && method === 'POST') {
     try {
-      const auth = verifyStaffPin(req.headers);
+      const auth = await verifyStaffPin(req.headers, 'gift-cards');
       if (!auth.authorized) {
         if (auth.retryAfterSec) {
           res.set('Retry-After', String(auth.retryAfterSec));
         }
         res.status(auth.status || 401).json({
           error: auth.error || '직원 인증에 실패했습니다.',
+          ...(auth.code ? { code: auth.code } : {}),
         });
         return;
       }
@@ -621,13 +576,14 @@ export const api = onRequest({ region: 'us-central1', invoker: 'public' }, async
 
   // 6.5. GET/POST /api/gift-cards/sales (Staff POS Gift Card Sales History)
   if (route === '/api/gift-cards/sales' && (method === 'GET' || method === 'POST')) {
-    const auth = verifyStaffPin(req.headers);
+    const auth = await verifyStaffPin(req.headers, 'sales');
     if (!auth.authorized) {
       if (auth.retryAfterSec) {
         res.set('Retry-After', String(auth.retryAfterSec));
       }
       res.status(auth.status || 401).json({
         error: auth.error || '직원 인증에 실패했습니다.',
+        ...(auth.code ? { code: auth.code } : {}),
       });
       return;
     }
@@ -724,25 +680,68 @@ export const api = onRequest({ region: 'us-central1', invoker: 'public' }, async
   }
 
   if (route === '/api/bookings/admin') {
-    const auth = verifyStaffPin(req.headers);
+    const body = (parseJsonBody(req.body) || {}) as Record<string, unknown>;
+    const rawQueryBranch = typeof req.query.branchId === 'string' ? req.query.branchId : null;
+    const requestedBranch =
+      method === 'GET'
+        ? toBranchIdOrNull(rawQueryBranch)
+        : toBranchIdOrNull(body.branchId);
+    const auth = await verifyStaffPin(req.headers, 'calendar', {
+      requiredLocationId: requestedBranch,
+      requireWriteAccess: method !== 'GET',
+    });
     if (!auth.authorized) {
       if (auth.retryAfterSec) {
         res.set('Retry-After', String(auth.retryAfterSec));
       }
       res.status(auth.status || 401).json({
         error: auth.error || '직원 인증에 실패했습니다.',
+        ...(auth.code ? { code: auth.code } : {}),
       });
       return;
     }
 
-    const body = (parseJsonBody(req.body) || {}) as Record<string, unknown>;
+    const ctx = auth.context;
+    const scopedBranchId =
+      method === 'GET'
+        ? requestedBranch ||
+          (ctx?.globalRole === 'STAFF' && ctx.assignedLocationId
+            ? ctx.assignedLocationId
+            : rawQueryBranch)
+        : rawQueryBranch;
+
     const result = await handleAdminBookings({
       method: method as 'GET' | 'POST' | 'PATCH' | 'DELETE',
       dateKey: typeof req.query.date === 'string' ? req.query.date : null,
-      branchId: typeof req.query.branchId === 'string' ? req.query.branchId : null,
+      branchId: scopedBranchId,
       body,
-      updatedBy: getHeaderString(req.headers['x-admin-email']) || undefined,
+      updatedBy: ctx?.email || getHeaderString(req.headers['x-admin-email']) || undefined,
     });
+    res.status(result.status).json(result.body);
+    return;
+  }
+
+  if (route === '/api/admin/bootstrap' && method === 'GET') {
+    const result = await handleAdminBootstrap({
+      getHeader: (name) => getHeaderString(req.headers[name.toLowerCase()]) || undefined,
+      requestedTab: typeof req.query.tab === 'string' ? req.query.tab : null,
+    });
+    if (result.retryAfterSec) {
+      res.set('Retry-After', String(result.retryAfterSec));
+    }
+    res.status(result.status).json(result.body);
+    return;
+  }
+
+  if (route === '/api/admin/pin/verify' && method === 'POST') {
+    const body = (parseJsonBody(req.body) || {}) as Record<string, unknown>;
+    const result = await handleAdminPinVerify({
+      getHeader: (name) => getHeaderString(req.headers[name.toLowerCase()]) || undefined,
+      body,
+    });
+    if (result.retryAfterSec) {
+      res.set('Retry-After', String(result.retryAfterSec));
+    }
     res.status(result.status).json(result.body);
     return;
   }

@@ -1440,12 +1440,14 @@ async function runTests() {
     const prevEnv = process.env.APP_ENV;
     const prevPubEnv = process.env.NEXT_PUBLIC_APP_ENV;
     const prevFlag = process.env.NEXT_PUBLIC_INTERNAL_BOOKING_ENABLED;
+    const realDateNow = Date.now;
     try {
       process.env.APP_ENV = 'staging';
       process.env.NEXT_PUBLIC_APP_ENV = 'staging';
       process.env.NEXT_PUBLIC_INTERNAL_BOOKING_ENABLED = 'true';
 
       const fixedNowMs = Date.parse('2026-11-24T17:00:00Z'); // Tue 2026-11-24 12:00 PM ET
+      Date.now = () => fixedNowMs;
       const tgDate = '2026-11-26';
 
       // 1. All 3 branches (Manhattan, Fort Lee, Norwood) closed all day on 2026-11-26
@@ -1523,7 +1525,7 @@ async function runTests() {
               paymentMethod: 'card_on_file',
               paymentStatus: 'card_on_file',
               totalChargedCents: 0,
-              idempotencyKey: 'qa57_closed_' + closedBranch + '_' + Date.now(),
+              idempotencyKey: 'qa57_closed_' + closedBranch + '_' + realDateNow(),
               policyAcceptedAtIso: '2026-11-24T17:00:00.000Z',
               nowMs: fixedNowMs,
             }),
@@ -1588,6 +1590,7 @@ async function runTests() {
       assert.strictEqual(mod.getNextOpenDateKey('fort-lee', '2026-11-25', false), '2026-11-27');
       assert.strictEqual(mod.getNextOpenDateKey('norwood', '2026-11-25', false), '2026-11-27');
     } finally {
+      Date.now = realDateNow;
       if (prevEnv === undefined) delete process.env.APP_ENV;
       else process.env.APP_ENV = prevEnv;
       if (prevPubEnv === undefined) delete process.env.NEXT_PUBLIC_APP_ENV;
@@ -2126,6 +2129,414 @@ async function runTests() {
       else process.env.APP_ENV = prevEnv;
       if (prevPubEnv === undefined) delete process.env.NEXT_PUBLIC_APP_ENV;
       else process.env.NEXT_PUBLIC_APP_ENV = prevPubEnv;
+      if (prevPin === undefined) delete process.env.STAFF_PORTAL_PIN;
+      else process.env.STAFF_PORTAL_PIN = prevPin;
+    }
+  });
+
+  // QA-66: Phase 1 RBAC & /api/admin/bootstrap role/tab/PII/rate-limit enforcement
+  await test('QA-66', 'Phase 1 RBAC & /api/admin/bootstrap enforces roles, PII masking, zero pinHash leak, and 429 rate limit', async () => {
+    const prevPin = process.env.STAFF_PORTAL_PIN;
+    process.env.STAFF_PORTAL_PIN = '9090';
+    mod.resetAdminPinRateLimitForTests();
+    mod.resetPinRateLimitForTests();
+
+    const makeHeaders = (map) => (name) => {
+      const lower = name.toLowerCase();
+      for (const [k, v] of Object.entries(map)) {
+        if (k.toLowerCase() === lower) return v;
+      }
+      return undefined;
+    };
+
+    try {
+      mod.setLocalStaffProfilesForTests([
+        {
+          id: 'hq-1',
+          email: 'kheadspawellness@gmail.com',
+          displayName: 'HQ Admin',
+          globalRole: 'HQ_ADMIN',
+          locationRole: 'BRANCH_MANAGER',
+          franchiseId: 'kheadspa-corp',
+          ownedFranchiseIds: ['kheadspa-corp'],
+          canReadClientPii: false,
+          maxDiscountPct: 100,
+          pinHash: mod.hashStaffPin('1001'),
+          isActive: true,
+        },
+        {
+          id: 'desk-fl',
+          email: 'desk.fortlee@kheadspawellness.com',
+          displayName: 'Fort Lee Front Desk',
+          globalRole: 'STAFF',
+          locationRole: 'FRONT_DESK',
+          franchiseId: 'kheadspa-corp',
+          ownedFranchiseIds: [],
+          assignedLocationId: 'fort-lee',
+          canReadClientPii: true,
+          maxDiscountPct: 15,
+          pinHash: mod.hashStaffPin('5001'),
+          isActive: true,
+        },
+        {
+          id: 'tech-fl',
+          email: 'mina.fortlee@kheadspawellness.com',
+          displayName: 'Mina (Technician)',
+          globalRole: 'STAFF',
+          locationRole: 'TECHNICIAN',
+          franchiseId: 'kheadspa-corp',
+          ownedFranchiseIds: [],
+          assignedLocationId: 'fort-lee',
+          canReadClientPii: false,
+          maxDiscountPct: 0,
+          pinHash: mod.hashStaffPin('6001'),
+          isActive: true,
+        },
+      ]);
+
+      // 1. Unauthenticated -> 401
+      const unauth = await mod.handleAdminBootstrap({
+        getHeader: makeHeaders({ 'x-forwarded-for': '10.10.66.1' }),
+      });
+      assert.strictEqual(unauth.status, 401);
+
+      // 2. HQ_ADMIN -> full tabs, all 3 studios, zero pinHash leak, PII masked by HQ policy
+      const hqRes = await mod.handleAdminBootstrap({
+        getHeader: makeHeaders({
+          'x-staff-pin': '1001',
+          'x-forwarded-for': '10.10.66.2',
+        }),
+      });
+      assert.strictEqual(hqRes.status, 200);
+      assert.strictEqual(hqRes.body.me.globalRole, 'HQ_ADMIN');
+      assert.strictEqual(hqRes.body.me.canReadClientPii, false);
+      assert.deepStrictEqual(hqRes.body.me.allowedTabs, [
+        'calendar',
+        'gift-cards',
+        'sales',
+        'clients',
+        'franchise',
+        'hq',
+      ]);
+      assert.strictEqual(hqRes.body.locations.length, 3);
+      for (const s of hqRes.body.staffDirectory) {
+        assert.strictEqual('pinHash' in s, false, 'staffDirectory must never leak pinHash');
+      }
+
+      // 3. TECHNICIAN -> restricted tabs ['clients', 'calendar'], single assigned studio, PII masked, ?tab=hq -> 403
+      const techOk = await mod.handleAdminBootstrap({
+        getHeader: makeHeaders({
+          'x-staff-pin': '6001',
+          'x-forwarded-for': '10.10.66.3',
+        }),
+      });
+      assert.strictEqual(techOk.status, 200);
+      assert.strictEqual(techOk.body.me.locationRole, 'TECHNICIAN');
+      assert.strictEqual(techOk.body.me.canReadClientPii, false);
+      assert.deepStrictEqual(techOk.body.me.allowedTabs, ['clients', 'calendar']);
+      assert.strictEqual(techOk.body.locations.length, 1);
+      assert.strictEqual(techOk.body.locations[0].id, 'fort-lee');
+
+      const techHqDenied = await mod.handleAdminBootstrap({
+        getHeader: makeHeaders({
+          'x-staff-pin': '6001',
+          'x-forwarded-for': '10.10.66.3',
+        }),
+        requestedTab: 'hq',
+      });
+      assert.strictEqual(techHqDenied.status, 403);
+      assert.strictEqual(techHqDenied.body.code, 'FORBIDDEN_TAB');
+
+      // 4. FRONT_DESK -> allowed on sales/calendar/clients, PII unmasked, blocked 403 on hq
+      const deskOk = await mod.handleAdminBootstrap({
+        getHeader: makeHeaders({
+          'x-staff-pin': '5001',
+          'x-forwarded-for': '10.10.66.4',
+        }),
+        requestedTab: 'sales',
+      });
+      assert.strictEqual(deskOk.status, 200);
+      assert.strictEqual(deskOk.body.me.canReadClientPii, true);
+
+      const deskHqDenied = await mod.handleAdminBootstrap({
+        getHeader: makeHeaders({
+          'x-staff-pin': '5001',
+          'x-forwarded-for': '10.10.66.4',
+        }),
+        requestedTab: 'hq',
+      });
+      assert.strictEqual(deskHqDenied.status, 403);
+
+      // 5. Brute-force 5x wrong PIN -> 6th attempt returns 429
+      for (let i = 0; i < 5; i++) {
+        const failRes = await mod.handleAdminBootstrap({
+          getHeader: makeHeaders({
+            'x-staff-pin': '0000',
+            'x-forwarded-for': '10.10.66.99',
+          }),
+        });
+        assert.strictEqual(failRes.status, 401);
+      }
+      const lockedRes = await mod.handleAdminBootstrap({
+        getHeader: makeHeaders({
+          'x-staff-pin': '1001',
+          'x-forwarded-for': '10.10.66.99',
+        }),
+      });
+      assert.strictEqual(lockedRes.status, 429);
+      assert.ok((lockedRes.retryAfterSec || 0) > 0);
+    } finally {
+      mod.resetLocalStaffProfilesForTests();
+      mod.resetAdminPinRateLimitForTests();
+      mod.resetPinRateLimitForTests();
+      if (prevPin === undefined) delete process.env.STAFF_PORTAL_PIN;
+      else process.env.STAFF_PORTAL_PIN = prevPin;
+    }
+  });
+
+  // QA-67: Phase 1 Fast POS Staff PIN Switch (/api/admin/pin/verify)
+  await test('QA-67', 'Phase 1 /api/admin/pin/verify enforces location isolation, pinHash hiding, and 429 rate limit', async () => {
+    const prevPin = process.env.STAFF_PORTAL_PIN;
+    process.env.STAFF_PORTAL_PIN = '9090';
+    mod.resetAdminPinRateLimitForTests();
+    mod.resetPinRateLimitForTests();
+
+    const makeHeaders = (map) => (name) => {
+      const lower = name.toLowerCase();
+      for (const [k, v] of Object.entries(map)) {
+        if (k.toLowerCase() === lower) return v;
+      }
+      return undefined;
+    };
+
+    try {
+      mod.setLocalStaffProfilesForTests([
+        {
+          id: 'hq-1',
+          email: 'kheadspawellness@gmail.com',
+          displayName: 'HQ Admin',
+          globalRole: 'HQ_ADMIN',
+          locationRole: 'BRANCH_MANAGER',
+          franchiseId: 'kheadspa-corp',
+          ownedFranchiseIds: ['kheadspa-corp'],
+          canReadClientPii: false,
+          maxDiscountPct: 100,
+          pinHash: mod.hashStaffPin('1001'),
+          isActive: true,
+        },
+        {
+          id: 'desk-fl',
+          email: 'desk.fortlee@kheadspawellness.com',
+          displayName: 'Fort Lee Front Desk',
+          globalRole: 'STAFF',
+          locationRole: 'FRONT_DESK',
+          franchiseId: 'kheadspa-corp',
+          ownedFranchiseIds: [],
+          assignedLocationId: 'fort-lee',
+          canReadClientPii: true,
+          maxDiscountPct: 15,
+          pinHash: mod.hashStaffPin('5001'),
+          isActive: true,
+        },
+      ]);
+
+      // 1. Valid location-matching staff PIN -> 200
+      const okSwitch = await mod.handleAdminPinVerify({
+        getHeader: makeHeaders({
+          'x-staff-pin': '1001',
+          'x-forwarded-for': '10.10.67.1',
+        }),
+        body: { pin: '5001', locationId: 'fort-lee' },
+      });
+      assert.strictEqual(okSwitch.status, 200);
+      assert.strictEqual(okSwitch.body.verified, true);
+      assert.strictEqual(okSwitch.body.actedByStaff.id, 'desk-fl');
+      assert.strictEqual('pinHash' in okSwitch.body.actedByStaff, false);
+
+      // 2. Cross-branch PIN switch -> 403 FORBIDDEN_LOCATION
+      const crossBranch = await mod.handleAdminPinVerify({
+        getHeader: makeHeaders({
+          'x-staff-pin': '1001',
+          'x-forwarded-for': '10.10.67.2',
+        }),
+        body: { pin: '5001', locationId: 'manhattan' },
+      });
+      assert.strictEqual(crossBranch.status, 403);
+      assert.strictEqual(crossBranch.body.code, 'FORBIDDEN_LOCATION');
+
+      // 3. Repeated invalid switch PIN -> 429 rate limit
+      for (let i = 0; i < 5; i++) {
+        const bad = await mod.handleAdminPinVerify({
+          getHeader: makeHeaders({
+            'x-staff-pin': '1001',
+            'x-forwarded-for': '10.10.67.99',
+          }),
+          body: { pin: '9999', locationId: 'fort-lee' },
+        });
+        assert.strictEqual(bad.status, 401);
+      }
+      const blocked = await mod.handleAdminPinVerify({
+        getHeader: makeHeaders({
+          'x-staff-pin': '1001',
+          'x-forwarded-for': '10.10.67.99',
+        }),
+        body: { pin: '5001', locationId: 'fort-lee' },
+      });
+      assert.strictEqual(blocked.status, 429);
+    } finally {
+      mod.resetLocalStaffProfilesForTests();
+      mod.resetAdminPinRateLimitForTests();
+      mod.resetPinRateLimitForTests();
+      if (prevPin === undefined) delete process.env.STAFF_PORTAL_PIN;
+      else process.env.STAFF_PORTAL_PIN = prevPin;
+    }
+  });
+
+  // QA-69: Unified RBAC auth for legacy POS/Sales/Calendar APIs
+  await test('QA-69', 'Unified verifyStaffPinHeadersWithRbac enforces role tab/location/write isolation and legacy fallback', async () => {
+    const prevPin = process.env.STAFF_PORTAL_PIN;
+    process.env.STAFF_PORTAL_PIN = '9090';
+    mod.resetAdminPinRateLimitForTests();
+    mod.resetPinRateLimitForTests();
+
+    const makeHeaders = (map) => (name) => {
+      const lower = name.toLowerCase();
+      for (const [k, v] of Object.entries(map)) {
+        if (k.toLowerCase() === lower) return v;
+      }
+      return undefined;
+    };
+
+    try {
+      mod.setLocalStaffProfilesForTests([
+        {
+          id: 'hq-1',
+          email: 'kheadspawellness@gmail.com',
+          displayName: 'HQ Admin',
+          globalRole: 'HQ_ADMIN',
+          locationRole: 'BRANCH_MANAGER',
+          franchiseId: 'kheadspa-corp',
+          ownedFranchiseIds: ['kheadspa-corp'],
+          canReadClientPii: false,
+          maxDiscountPct: 100,
+          pinHash: mod.hashStaffPin('1001'),
+          isActive: true,
+        },
+        {
+          id: 'desk-mh',
+          email: 'desk.mh@kheadspawellness.com',
+          displayName: 'Manhattan Desk',
+          globalRole: 'STAFF',
+          locationRole: 'FRONT_DESK',
+          franchiseId: 'kheadspa-corp',
+          ownedFranchiseIds: [],
+          assignedLocationId: 'manhattan',
+          canReadClientPii: true,
+          maxDiscountPct: 15,
+          pinHash: mod.hashStaffPin('2001'),
+          isActive: true,
+        },
+        {
+          id: 'tech-mh',
+          email: 'tech.mh@kheadspawellness.com',
+          displayName: 'Manhattan Tech',
+          globalRole: 'STAFF',
+          locationRole: 'TECHNICIAN',
+          franchiseId: 'kheadspa-corp',
+          ownedFranchiseIds: [],
+          assignedLocationId: 'manhattan',
+          canReadClientPii: false,
+          maxDiscountPct: 0,
+          pinHash: mod.hashStaffPin('3003'),
+          isActive: true,
+        },
+      ]);
+
+      // 1. FRONT_DESK (2001 @ manhattan): allowed on gift-cards, sales, calendar(manhattan), blocked 403 on fort-lee
+      for (const tab of ['gift-cards', 'sales']) {
+        const res = await mod.verifyStaffPinHeadersWithRbac({
+          getHeader: makeHeaders({ 'x-staff-pin': '2001', 'x-forwarded-for': '10.10.69.1' }),
+          requiredTab: tab,
+        });
+        assert.strictEqual(res.authorized, true);
+      }
+      const deskCalOk = await mod.verifyStaffPinHeadersWithRbac({
+        getHeader: makeHeaders({ 'x-staff-pin': '2001', 'x-forwarded-for': '10.10.69.1' }),
+        requiredTab: 'calendar',
+        requiredLocationId: 'manhattan',
+        requireWriteAccess: true,
+      });
+      assert.strictEqual(deskCalOk.authorized, true);
+
+      const deskOtherLoc = await mod.verifyStaffPinHeadersWithRbac({
+        getHeader: makeHeaders({ 'x-staff-pin': '2001', 'x-forwarded-for': '10.10.69.1' }),
+        requiredTab: 'calendar',
+        requiredLocationId: 'fort-lee',
+        requireWriteAccess: false,
+      });
+      assert.strictEqual(deskOtherLoc.authorized, false);
+      assert.strictEqual(deskOtherLoc.status, 403);
+      assert.strictEqual(deskOtherLoc.code, 'FORBIDDEN_LOCATION');
+
+      // 2. TECHNICIAN (3003 @ manhattan): allowed on calendar read, blocked 403 FORBIDDEN_ROLE on calendar write, blocked 403 FORBIDDEN_TAB on gift-cards/sales
+      const techCalRead = await mod.verifyStaffPinHeadersWithRbac({
+        getHeader: makeHeaders({ 'x-staff-pin': '3003', 'x-forwarded-for': '10.10.69.2' }),
+        requiredTab: 'calendar',
+        requiredLocationId: 'manhattan',
+        requireWriteAccess: false,
+      });
+      assert.strictEqual(techCalRead.authorized, true);
+
+      const techCalWrite = await mod.verifyStaffPinHeadersWithRbac({
+        getHeader: makeHeaders({ 'x-staff-pin': '3003', 'x-forwarded-for': '10.10.69.2' }),
+        requiredTab: 'calendar',
+        requiredLocationId: 'manhattan',
+        requireWriteAccess: true,
+      });
+      assert.strictEqual(techCalWrite.authorized, false);
+      assert.strictEqual(techCalWrite.status, 403);
+      assert.strictEqual(techCalWrite.code, 'FORBIDDEN_ROLE');
+
+      for (const tab of ['gift-cards', 'sales']) {
+        const denied = await mod.verifyStaffPinHeadersWithRbac({
+          getHeader: makeHeaders({ 'x-staff-pin': '3003', 'x-forwarded-for': '10.10.69.2' }),
+          requiredTab: tab,
+        });
+        assert.strictEqual(denied.authorized, false);
+        assert.strictEqual(denied.status, 403);
+        assert.strictEqual(denied.code, 'FORBIDDEN_TAB');
+      }
+
+      // 3. HQ_ADMIN (1001) & legacy STAFF_PORTAL_PIN (9090): allowed across all tabs & branches
+      const hqOk = await mod.verifyStaffPinHeadersWithRbac({
+        getHeader: makeHeaders({ 'x-staff-pin': '1001', 'x-forwarded-for': '10.10.69.3' }),
+        requiredTab: 'sales',
+        requiredLocationId: 'fort-lee',
+        requireWriteAccess: true,
+      });
+      assert.strictEqual(hqOk.authorized, true);
+
+      const legacyOk = await mod.verifyStaffPinHeadersWithRbac({
+        getHeader: makeHeaders({ 'x-staff-pin': '9090', 'x-forwarded-for': '10.10.69.4' }),
+        requiredTab: 'gift-cards',
+      });
+      assert.strictEqual(legacyOk.authorized, true);
+
+      // 4. Disallowed email with legacy PIN -> 401
+      const badEmail = await mod.verifyStaffPinHeadersWithRbac({
+        getHeader: makeHeaders({
+          'x-staff-pin': '9090',
+          'x-admin-email': 'intruder@example.com',
+          'x-forwarded-for': '10.10.69.5',
+        }),
+        requiredTab: 'gift-cards',
+      });
+      assert.strictEqual(badEmail.authorized, false);
+      assert.strictEqual(badEmail.status, 401);
+    } finally {
+      mod.resetLocalStaffProfilesForTests();
+      mod.resetAdminPinRateLimitForTests();
+      mod.resetPinRateLimitForTests();
       if (prevPin === undefined) delete process.env.STAFF_PORTAL_PIN;
       else process.env.STAFF_PORTAL_PIN = prevPin;
     }
@@ -3506,6 +3917,100 @@ function runStaticChecks(invariants) {
     }
   );
 
+  // QA-68: Phase 1 /admin dual-backend parity, static export, noindex, and PITFALL-001/011 checks
+  check(
+    'QA-68',
+    'Phase 1 /admin dual-backend parity, admin.html export, noindex, and prerender/React 19 safety',
+    () => {
+      const rbacSrc = readText('src/lib/rbac.ts');
+      const bootstrapRoute = readText('src/app/api/admin/bootstrap/route.ts');
+      const pinVerifyRoute = readText('src/app/api/admin/pin/verify/route.ts');
+      const fnSrc = readText('functions/src/index.ts');
+      const adminLayout = readText('src/app/admin/layout.tsx');
+      const adminShell = readText('src/components/admin/AdminShell.tsx');
+      const staffTerminal = readText('src/components/StaffTerminal.tsx');
+      const prepScript = readText('scripts/prepare-firebase-deploy.mjs');
+      const firebaseJson = readText('firebase.json');
+
+      if (!rbacSrc.includes('timingSafeEqual')) {
+        throw new Error('src/lib/rbac.ts must use crypto.timingSafeEqual');
+      }
+      for (const [label, src, tokens] of [
+        ['api/admin/bootstrap/route.ts', bootstrapRoute, ['handleAdminBootstrap', 'no-store', 'export async function GET']],
+        ['api/admin/pin/verify/route.ts', pinVerifyRoute, ['handleAdminPinVerify', 'no-store', 'export async function POST']],
+        ['functions/src/index.ts', fnSrc, ["'/api/admin/bootstrap'", "'/api/admin/pin/verify'", 'handleAdminBootstrap', 'handleAdminPinVerify']],
+      ]) {
+        for (const tok of tokens) {
+          if (!src.includes(tok)) {
+            throw new Error(`${label} missing required token: ${tok}`);
+          }
+        }
+      }
+
+      if (!adminLayout.includes('index: false') || !adminLayout.includes('follow: false')) {
+        throw new Error('src/app/admin/layout.tsx must enforce robots noindex/nofollow');
+      }
+      if (!firebaseJson.includes('"/admin"') || !firebaseJson.includes('X-Robots-Tag') || !firebaseJson.includes('noindex, nofollow')) {
+        throw new Error('firebase.json missing /admin no-store/noindex headers or redirects');
+      }
+      if (!prepScript.includes('admin.html')) {
+        throw new Error('scripts/prepare-firebase-deploy.mjs must copy admin.html to .firebase-public');
+      }
+      if (!staffTerminal.includes('href="/admin"') || !staffTerminal.includes('open-full-admin-link')) {
+        throw new Error('StaffTerminal.tsx must expose /admin link when hideModeTabs is false');
+      }
+      if (/useMemo\s*\([^)]*new\s+Date\s*\(/.test(adminShell) || /useEffect\s*\(\s*\(\)\s*=>\s*\{\s*set[A-Z]/.test(adminShell)) {
+        throw new Error('AdminShell.tsx violates PITFALL-001 or PITFALL-011');
+      }
+      for (const testId of [
+        'admin-pin-input',
+        'admin-login-btn',
+        'admin-open-pin-switcher',
+        'admin-pin-switch-modal',
+      ]) {
+        if (!adminShell.includes(testId)) {
+          throw new Error(`AdminShell.tsx missing required data-testid: ${testId}`);
+        }
+      }
+    }
+  );
+
+  // QA-70: Unified RBAC wiring across 5 legacy staff/admin API routes & AdminShell counterPin preservation
+  check(
+    'QA-70',
+    'Dual-backend unified RBAC wiring across check/redeem/resend/sales/bookings-admin and AdminShell PIN preservation',
+    () => {
+      const fnSrc = readText('functions/src/index.ts');
+      const adminShell = readText('src/components/admin/AdminShell.tsx');
+
+      for (const rel of [
+        'src/app/api/gift-cards/check/route.ts',
+        'src/app/api/gift-cards/redeem/route.ts',
+        'src/app/api/gift-cards/resend/route.ts',
+        'src/app/api/gift-cards/sales/route.ts',
+      ]) {
+        const src = readText(rel);
+        if (!src.includes('verifyStaffAuthWithRbac') || !src.includes('no-store')) {
+          throw new Error(`${rel} must wire verifyStaffAuthWithRbac and no-store header`);
+        }
+      }
+
+      const bookingAdminSrc = readText('src/app/api/bookings/admin/route.ts');
+      if (!bookingAdminSrc.includes('verifyStaffPinHeadersWithRbac') || !bookingAdminSrc.includes('requireWriteAccess')) {
+        throw new Error('src/app/api/bookings/admin/route.ts must enforce verifyStaffPinHeadersWithRbac with requireWriteAccess');
+      }
+
+      if (!fnSrc.includes('verifyStaffPinHeadersWithRbac') || !fnSrc.includes('timingSafeEqual')) {
+        throw new Error('functions/src/index.ts must wire verifyStaffPinHeadersWithRbac and keep timingSafeEqual');
+      }
+
+      if (!adminShell.includes('if (!counterPin) {\n        setCounterPin(cleanPin);') &&
+          !adminShell.includes('if (!counterPin) {\r\n        setCounterPin(cleanPin);')) {
+        throw new Error('AdminShell.tsx must guard setCounterPin(cleanPin) with if (!counterPin) so operator PIN switch preserves session PIN');
+      }
+    }
+  );
+
   return results;
 }
 
@@ -3534,6 +4039,7 @@ async function main() {
       `export * from ${JSON.stringify(path.join(ROOT_DIR, 'src/lib/booking-engine.ts').replace(/\\/g, '/'))};`,
       `export * from ${JSON.stringify(path.join(ROOT_DIR, 'src/lib/booking-handlers.ts').replace(/\\/g, '/'))};`,
       `export * from ${JSON.stringify(path.join(ROOT_DIR, 'src/lib/intake-schema.ts').replace(/\\/g, '/'))};`,
+      `export * from ${JSON.stringify(path.join(ROOT_DIR, 'src/lib/rbac.ts').replace(/\\/g, '/'))};`,
     ].join('\n');
 
     fs.writeFileSync(entryTs, entryContent, 'utf-8');

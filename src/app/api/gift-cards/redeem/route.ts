@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { redeemGiftCardAsync } from '@/lib/storage';
-import { verifyStaffAuth } from '@/lib/auth';
+import { verifyStaffAuthWithRbac } from '@/lib/rbac';
 import {
   getErrorMessage,
   isAllowedLocation,
@@ -12,10 +12,13 @@ const NO_STORE_HEADERS = { 'Cache-Control': 'no-store, no-cache, must-revalidate
 
 export async function POST(req: NextRequest) {
   try {
-    const auth = verifyStaffAuth(req);
+    const auth = await verifyStaffAuthWithRbac(req, 'gift-cards');
     if (!auth.authorized) {
       return NextResponse.json(
-        { error: auth.error || '직원 인증에 실패했습니다.' },
+        {
+          error: auth.error || '직원 인증에 실패했습니다.',
+          ...(auth.code ? { code: auth.code } : {}),
+        },
         {
           status: auth.status || 401,
           headers: {
