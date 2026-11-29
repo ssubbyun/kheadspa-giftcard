@@ -1,5 +1,7 @@
 import crypto from 'crypto';
 import Stripe from 'stripe';
+import type { PosTerminalReaderSummary } from '@/types/admin';
+import type { BranchId } from '@/types/booking';
 import { getAppEnv } from './barcode';
 
 export function hasRealStripeSecretKey(): boolean {
@@ -339,4 +341,301 @@ export async function verifySucceededPaymentIntent(params: {
   }
 
   return intent;
+}
+
+/**
+ * Issue a Stripe Terminal ConnectionToken for native mobile Tap to Pay / Bluetooth SDKs.
+ */
+export async function createStripeTerminalConnectionToken(params?: {
+  locationId?: string;
+  demoMode?: boolean;
+}): Promise<{ secret: string; demoMode: boolean }> {
+  const wantDemo = Boolean(params?.demoMode) || !hasRealStripeSecretKey();
+  if (wantDemo) {
+    if (!isDemoCheckoutAllowed()) {
+      throw new Error(
+        '프로덕션 또는 실결제(sk_live_) 환경에서는 데모 Terminal 토큰을 발급할 수 없습니다.'
+      );
+    }
+    return {
+      secret: `pst_demo_${crypto.randomBytes(16).toString('hex')}`,
+      demoMode: true,
+    };
+  }
+
+  const stripeClient = requireStripe();
+  const token = await stripeClient.terminal.connectionTokens.create(
+    params?.locationId ? { location: params.locationId } : {}
+  );
+  if (!token.secret) {
+    throw new Error('Stripe Terminal ConnectionToken 생성에 실패했습니다.');
+  }
+  return {
+    secret: token.secret,
+    demoMode: false,
+  };
+}
+
+function buildSimulatedReadersForBranch(branchId?: BranchId): PosTerminalReaderSummary[] {
+  const targets: BranchId[] = branchId ? [branchId] : ['manhattan', 'fort-lee', 'norwood'];
+  return targets.flatMap((id) => [
+    {
+      id: `tmr_sim_${id}_s700`,
+      label: `Stripe Reader S700 (${id.toUpperCase()} Counter)`,
+      deviceType: 'stripe_s700',
+      status: 'online' as const,
+      locationId: id,
+      simulated: true,
+    },
+    {
+      id: `tmr_sim_${id}_wisepos`,
+      label: `BBPOS WisePOS E (${id.toUpperCase()} Backup)`,
+      deviceType: 'bbpos_wisepos_e',
+      status: 'online' as const,
+      locationId: id,
+      simulated: true,
+    },
+  ]);
+}
+
+/**
+ * List available Stripe Terminal Wi-Fi readers (with staging simulator fallback when allowed).
+ */
+export async function listStripeTerminalReaders(params?: {
+  branchId?: BranchId;
+}): Promise<{ readers: PosTerminalReaderSummary[]; demoMode: boolean }> {
+  if (!hasRealStripeSecretKey()) {
+    if (!isDemoCheckoutAllowed()) {
+      return { readers: [], demoMode: false };
+    }
+    return {
+      readers: buildSimulatedReadersForBranch(params?.branchId),
+      demoMode: true,
+    };
+  }
+
+  const stripeClient = requireStripe();
+  const listed = await stripeClient.terminal.readers.list({ limit: 20 });
+  const mapped: PosTerminalReaderSummary[] = listed.data.map((r) => ({
+    id: r.id,
+    label: r.label || r.device_type || r.id,
+    deviceType: r.device_type || 'unknown',
+    status: r.status === 'online' ? 'online' : 'offline',
+    locationId:
+      r.metadata?.branchId === 'manhattan' ||
+      r.metadata?.branchId === 'fort-lee' ||
+      r.metadata?.branchId === 'norwood'
+        ? (r.metadata.branchId as BranchId)
+        : undefined,
+    simulated: false,
+  }));
+
+  const scoped = params?.branchId
+    ? mapped.filter((r) => !r.locationId || r.locationId === params.branchId)
+    : mapped;
+
+  if (scoped.length === 0 && isDemoCheckoutAllowed()) {
+    return {
+      readers: buildSimulatedReadersForBranch(params?.branchId),
+      demoMode: true,
+    };
+  }
+
+  return {
+    readers: scoped,
+    demoMode: false,
+  };
+}
+
+/**
+ * Create a POS card PaymentIntent for Wi-Fi Terminal, mobile Tap to Pay, or Card on File.
+ */
+export async function createPosCardPaymentIntent(params: {
+  orderId: string;
+  amountCents: number;
+  mode: 'card_terminal' | 'card_tap_to_pay' | 'card_on_file';
+  readerId?: string;
+  stripeCustomerId?: string;
+  stripePaymentMethodId?: string;
+  metadata?: Record<string, string>;
+  demoMode?: boolean;
+}): Promise<{
+  paymentIntentId: string;
+  clientSecret: string;
+  amountCents: number;
+  status: string;
+  mode: 'card_terminal' | 'card_tap_to_pay' | 'card_on_file';
+  readerId?: string;
+  demoMode: boolean;
+}> {
+  if (!Number.isInteger(params.amountCents) || params.amountCents < 1) {
+    throw new Error('유효한 카드 결제 금액(정수 센트 >= 1)을 입력해 주세요.');
+  }
+
+  const wantDemo = Boolean(params.demoMode) || !hasRealStripeSecretKey();
+  if (wantDemo) {
+    if (!isDemoCheckoutAllowed()) {
+      throw new Error(
+        '프로덕션 또는 실결제(sk_live_) 환경에서는 데모 POS 카드 결제를 사용할 수 없습니다.'
+      );
+    }
+    const ts = Date.now().toString(36);
+    const nonce = crypto.randomBytes(6).toString('hex');
+    const sig = computeDemoSig(ts, nonce, params.amountCents, params.amountCents);
+    const paymentIntentId = `pi_pos_demo_${ts}_${nonce}_${params.amountCents}_${sig}`;
+    return {
+      paymentIntentId,
+      clientSecret: `demo_secret_${paymentIntentId}`,
+      amountCents: params.amountCents,
+      status: 'succeeded',
+      mode: params.mode,
+      readerId: params.readerId,
+      demoMode: true,
+    };
+  }
+
+  if (params.amountCents < 50) {
+    throw new Error('실시간 Stripe 카드 결제는 최소 $0.50 (50센트) 이상이어야 합니다.');
+  }
+
+  const stripeClient = requireStripe();
+  const baseMetadata: Record<string, string> = {
+    type: 'admin_pos_order',
+    orderId: params.orderId,
+    posMode: params.mode,
+    ...params.metadata,
+  };
+
+  if (params.mode === 'card_on_file') {
+    if (!params.stripeCustomerId || !params.stripePaymentMethodId) {
+      throw new Error('저장된 카드(Card on File) 결제를 위한 고객/결제수단 ID가 없습니다.');
+    }
+    const intent = await stripeClient.paymentIntents.create({
+      amount: params.amountCents,
+      currency: 'usd',
+      customer: params.stripeCustomerId,
+      payment_method: params.stripePaymentMethodId,
+      off_session: true,
+      confirm: true,
+      metadata: baseMetadata,
+    });
+    return {
+      paymentIntentId: intent.id,
+      clientSecret: intent.client_secret || '',
+      amountCents: params.amountCents,
+      status: intent.status,
+      mode: params.mode,
+      demoMode: false,
+    };
+  }
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const intent = await (stripeClient.paymentIntents.create as any)({
+    amount: params.amountCents,
+    currency: 'usd',
+    payment_method_types: ['card_present'],
+    capture_method: 'automatic',
+    metadata: baseMetadata,
+  });
+
+  if (params.mode === 'card_terminal' && params.readerId && !params.readerId.startsWith('tmr_sim_')) {
+    await stripeClient.terminal.readers.processPaymentIntent(params.readerId, {
+      payment_intent: intent.id,
+    });
+  }
+
+  return {
+    paymentIntentId: intent.id,
+    clientSecret: intent.client_secret || '',
+    amountCents: params.amountCents,
+    status: intent.status,
+    mode: params.mode,
+    readerId: params.readerId,
+    demoMode: false,
+  };
+}
+
+/**
+ * Verify a succeeded POS card PaymentIntent (real Stripe API or timing-safe demo HMAC).
+ */
+export async function verifySucceededPosCardPaymentIntent(params: {
+  paymentIntentId: string;
+  expectedAmountCents: number;
+}): Promise<{
+  paymentIntentId: string;
+  amountCents: number;
+  cardBrand?: string;
+  cardLast4?: string;
+  demoMode: boolean;
+}> {
+  const id = (params.paymentIntentId || '').trim();
+  if (!id) {
+    throw new Error('카드 결제 검증을 위한 Stripe PaymentIntent ID가 필요합니다.');
+  }
+  if (!Number.isInteger(params.expectedAmountCents) || params.expectedAmountCents < 1) {
+    throw new Error('검증 대상 카드 금액(센트)이 올바르지 않습니다.');
+  }
+
+  if (id.startsWith('pi_pos_demo_')) {
+    if (!isDemoCheckoutAllowed()) {
+      throw new Error('데모 결제가 비활성화된 환경에서는 데모 POS 결제를 승인할 수 없습니다.');
+    }
+    const match = /^pi_pos_demo_([a-z0-9]+)_([a-f0-9]{12})_(\d+)_([a-f0-9]{16})$/.exec(id);
+    if (!match) {
+      throw new Error('유효하지 않은 데모 POS PaymentIntent 형식입니다.');
+    }
+    const [, ts, nonce, amountStr, providedSig] = match;
+    const amountCents = Number(amountStr);
+    const expectedSig = computeDemoSig(ts, nonce, amountCents, amountCents);
+    const expectedBuf = Buffer.from(expectedSig, 'utf-8');
+    const providedBuf = Buffer.from(providedSig, 'utf-8');
+    if (
+      expectedBuf.length !== providedBuf.length ||
+      !crypto.timingSafeEqual(expectedBuf, providedBuf)
+    ) {
+      throw new Error('데모 POS PaymentIntent 서명 검증에 실패했습니다.');
+    }
+    if (amountCents !== params.expectedAmountCents) {
+      throw new Error(
+        `POS 카드 결제 금액이 일치하지 않습니다. (기대: ${params.expectedAmountCents}¢, 실제: ${amountCents}¢)`
+      );
+    }
+    return {
+      paymentIntentId: id,
+      amountCents,
+      cardBrand: 'visa',
+      cardLast4: '4242',
+      demoMode: true,
+    };
+  }
+
+  const stripeClient = requireStripe();
+  if (!id.startsWith('pi_')) {
+    throw new Error('유효하지 않은 Stripe PaymentIntent ID 형식입니다.');
+  }
+  const intent = await stripeClient.paymentIntents.retrieve(id, {
+    expand: ['latest_charge'],
+  });
+  if (intent.status !== 'succeeded') {
+    throw new Error(`POS 카드 결제가 아직 완료되지 않았습니다. (상태: ${intent.status})`);
+  }
+  if (intent.amount !== params.expectedAmountCents || intent.amount_received < params.expectedAmountCents) {
+    throw new Error(
+      `POS 카드 결제 금액이 일치하지 않습니다. (기대: ${params.expectedAmountCents}¢, 실제: ${intent.amount_received}¢)`
+    );
+  }
+  const latestCharge =
+    intent.latest_charge && typeof intent.latest_charge !== 'string'
+      ? intent.latest_charge
+      : null;
+  const pmDetails = latestCharge?.payment_method_details;
+  const cardDetails = pmDetails?.card_present || pmDetails?.card;
+
+  return {
+    paymentIntentId: intent.id,
+    amountCents: intent.amount_received,
+    cardBrand: cardDetails?.brand || undefined,
+    cardLast4: cardDetails?.last4 || undefined,
+    demoMode: false,
+  };
 }

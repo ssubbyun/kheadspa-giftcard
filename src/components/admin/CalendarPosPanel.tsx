@@ -1,0 +1,1084 @@
+'use client';
+
+import React, { useEffect, useState, useSyncExternalStore } from 'react';
+import {
+  AlertTriangle,
+  Banknote,
+  Calendar,
+  CheckCircle2,
+  CreditCard,
+  Gift,
+  Plus,
+  RefreshCw,
+  ShoppingBag,
+  Smartphone,
+  Wifi,
+} from 'lucide-react';
+import { getErrorMessage, type AppEnv } from '@/lib/barcode';
+import { BOOKING_SERVICES, formatCentsUsd } from '@/lib/booking-catalog';
+import AdminRoomCalendar from '@/components/booking/AdminRoomCalendar';
+import {
+  POS_RETAIL_PRODUCTS,
+  POS_TAX_POLICIES_BY_BRANCH,
+} from '@/lib/pos-catalog';
+import type {
+  AdminClientView,
+  AdminLocationSummary,
+  AdminStaffSafe,
+  PosOrderRecord,
+  PosTerminalReaderSummary,
+  PosTenderInput,
+  PosTenderMethod,
+} from '@/types/admin';
+import type { BookingRecord, BranchId } from '@/types/booking';
+
+interface NativeTerminalBridge {
+  supportsTapToPay?: boolean;
+  collectTapToPay?: (params: {
+    clientSecret: string;
+    connectionTokenSecret: string;
+    amountCents: number;
+  }) => Promise<{ paymentIntentId: string; cardBrand?: string; cardLast4?: string }>;
+}
+
+function subscribeNoop() {
+  return () => {};
+}
+
+function getNativeTapToPaySnapshot(): boolean {
+  if (typeof window === 'undefined') return false;
+  const bridge = (
+    window as unknown as { KHeadSpaNativeTerminal?: NativeTerminalBridge }
+  ).KHeadSpaNativeTerminal;
+  return Boolean(bridge?.supportsTapToPay);
+}
+
+interface CalendarPosPanelProps {
+  authHeaders: Record<string, string>;
+  staffPin: string;
+  managerEmail: string;
+  locations: AdminLocationSummary[];
+  staffDirectory: AdminStaffSafe[];
+  currentOperator: AdminStaffSafe;
+  canUsePos: boolean;
+  internalBookingEnabled: boolean;
+  appEnv: AppEnv;
+  lang: 'ko' | 'en';
+  onRequireCounterPin: () => void;
+}
+
+export default function CalendarPosPanel({
+  authHeaders,
+  staffPin,
+  managerEmail,
+  locations,
+  staffDirectory,
+  currentOperator,
+  canUsePos,
+  internalBookingEnabled,
+  appEnv,
+  lang,
+  onRequireCounterPin,
+}: CalendarPosPanelProps) {
+  const nativeTapToPayAvailable = useSyncExternalStore(
+    subscribeNoop,
+    getNativeTapToPaySnapshot,
+    () => false
+  );
+
+  const [subTab, setSubTab] = useState<'calendar' | 'pos'>('calendar');
+  const [posLocationId, setPosLocationId] = useState<BranchId>(
+    currentOperator.assignedLocationId || locations[0]?.id || 'manhattan'
+  );
+  const [linkedBooking, setLinkedBooking] = useState<BookingRecord | null>(null);
+  const [selectedClientId, setSelectedClientId] = useState('');
+  const [clients, setClients] = useState<AdminClientView[]>([]);
+  const [orders, setOrders] = useState<PosOrderRecord[]>([]);
+  const [readers, setReaders] = useState<PosTerminalReaderSummary[]>([]);
+  const [selectedReaderId, setSelectedReaderId] = useState('');
+  const [demoCheckoutAllowed, setDemoCheckoutAllowed] = useState(false);
+
+  // Order builder state
+  const [selectedServiceIds, setSelectedServiceIds] = useState<string[]>([]);
+  const [retailQuantities, setRetailQuantities] = useState<Record<string, number>>({});
+  const [discountPct, setDiscountPct] = useState(0);
+  const [tipCents, setTipCents] = useState(0);
+  const [tipRecipientId, setTipRecipientId] = useState('');
+
+  // Active OPEN order & split-tender checkout state
+  const [activeOrder, setActiveOrder] = useState<PosOrderRecord | null>(null);
+  const [tenders, setTenders] = useState<PosTenderInput[]>([]);
+  const [cashInputDollars, setCashInputDollars] = useState('');
+  const [giftCodeInput, setGiftCodeInput] = useState('');
+  const [giftDollarsInput, setGiftDollarsInput] = useState('');
+  const [cardDollarsInput, setCardDollarsInput] = useState('');
+  const [posLoading, setPosLoading] = useState(false);
+  const [posBusy, setPosBusy] = useState(false);
+  const [posError, setPosError] = useState('');
+  const [posSuccess, setPosSuccess] = useState('');
+  const [reloadTick, setReloadTick] = useState(0);
+
+  const hasCounterPin = staffPin.trim().length >= 4;
+
+  useEffect(() => {
+    if (!canUsePos || subTab !== 'pos') return;
+    let cancelled = false;
+    const qs = new URLSearchParams({ locationId: posLocationId });
+
+    Promise.all([
+      fetch(`/api/admin/pos/orders?${qs.toString()}`, {
+        cache: 'no-store',
+        headers: authHeaders,
+      }).then((r) => r.json().then((d) => ({ ok: r.ok, d }))),
+      fetch(`/api/admin/pos/terminal/readers?${qs.toString()}`, {
+        cache: 'no-store',
+        headers: authHeaders,
+      }).then((r) => r.json().then((d) => ({ ok: r.ok, d }))),
+      fetch(`/api/admin/clients?${qs.toString()}`, {
+        cache: 'no-store',
+        headers: authHeaders,
+      }).then((r) => r.json().then((d) => ({ ok: r.ok, d }))),
+    ])
+      .then(([ordRes, rdrRes, cliRes]) => {
+        if (cancelled) return;
+        if (ordRes.ok) {
+          setOrders(Array.isArray(ordRes.d.orders) ? (ordRes.d.orders as PosOrderRecord[]) : []);
+          setDemoCheckoutAllowed(Boolean(ordRes.d.terminalCapabilities?.demoCheckoutAllowed));
+        }
+        if (rdrRes.ok) {
+          const rList = Array.isArray(rdrRes.d.readers)
+            ? (rdrRes.d.readers as PosTerminalReaderSummary[])
+            : [];
+          setReaders(rList);
+          if (rList[0]?.id) {
+            setSelectedReaderId((prev) => prev || rList[0].id);
+          }
+        }
+        if (cliRes.ok && Array.isArray(cliRes.d.clients)) {
+          setClients(cliRes.d.clients as AdminClientView[]);
+        }
+        setPosLoading(false);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setPosLoading(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [canUsePos, subTab, posLocationId, authHeaders, reloadTick]);
+
+  const handleOpenBookingInPos = (booking: BookingRecord) => {
+    setLinkedBooking(booking);
+    setPosLocationId(booking.branchId);
+    setSelectedServiceIds([]);
+    setRetailQuantities({});
+    setDiscountPct(0);
+    setTipCents(0);
+    setActiveOrder(null);
+    setTenders([]);
+    setPosError('');
+    setPosSuccess('');
+    setPosLoading(true);
+    setSubTab('pos');
+  };
+
+  // Compute live pre-create preview using exact integer-cent rules
+  const taxPolicy = POS_TAX_POLICIES_BY_BRANCH[posLocationId];
+  const branchServices = BOOKING_SERVICES.filter(
+    (s) => !s.isAddon && typeof s.priceCentsByBranch[posLocationId] === 'number'
+  );
+  const bookingServiceSubtotal = linkedBooking ? linkedBooking.subtotalCents : 0;
+  const extraServiceSubtotal = selectedServiceIds.reduce(
+    (sum, id) =>
+      sum + (BOOKING_SERVICES.find((s) => s.id === id)?.priceCentsByBranch[posLocationId] || 0),
+    0
+  );
+  const retailSubtotal = POS_RETAIL_PRODUCTS.reduce(
+    (sum, p) => sum + p.priceCents * (retailQuantities[p.id] || 0),
+    0
+  );
+  const previewServiceSubtotal = bookingServiceSubtotal + extraServiceSubtotal;
+  const previewSubtotal = previewServiceSubtotal + retailSubtotal;
+  const previewDiscountCents = Math.round((previewSubtotal * Math.max(0, Math.min(100, discountPct))) / 100);
+  const previewServiceDiscount =
+    previewSubtotal > 0 ? Math.round((previewDiscountCents * previewServiceSubtotal) / previewSubtotal) : 0;
+  const previewRetailDiscount = Math.max(0, previewDiscountCents - previewServiceDiscount);
+  const previewServiceTax = Math.round(
+    (Math.max(0, previewServiceSubtotal - previewServiceDiscount) * taxPolicy.taxRateServiceBps) / 10000
+  );
+  const previewRetailTax = Math.round(
+    (Math.max(0, retailSubtotal - previewRetailDiscount) * taxPolicy.taxRateRetailBps) / 10000
+  );
+  const previewTotalCents = Math.max(
+    0,
+    previewSubtotal - previewDiscountCents + previewServiceTax + previewRetailTax + tipCents
+  );
+
+  const handleCreateOrder = async () => {
+    setPosBusy(true);
+    setPosError('');
+    setPosSuccess('');
+    try {
+      const tipRecipient = staffDirectory.find((s) => s.id === tipRecipientId);
+      const retailItems = Object.entries(retailQuantities)
+        .filter(([, qty]) => qty > 0)
+        .map(([productId, quantity]) => ({ productId, quantity }));
+
+      const res = await fetch('/api/admin/pos/orders', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...authHeaders,
+        },
+        body: JSON.stringify({
+          locationId: posLocationId,
+          ...(linkedBooking ? { bookingId: linkedBooking.id } : {}),
+          ...(selectedClientId ? { clientId: selectedClientId } : {}),
+          serviceIds: selectedServiceIds,
+          retailItems,
+          discountPct,
+          tipCents,
+          ...(tipRecipient
+            ? {
+                tipRecipientStaffId: tipRecipient.id,
+                tipRecipientName: tipRecipient.displayName,
+              }
+            : {}),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(
+          typeof data.error === 'string' ? data.error : 'Failed to create POS order.'
+        );
+      }
+      const created = data.order as PosOrderRecord;
+      setActiveOrder(created);
+      setTenders([]);
+      setCardDollarsInput((created.totalCents / 100).toFixed(2));
+      setCashInputDollars((created.totalCents / 100).toFixed(2));
+      setGiftDollarsInput((created.totalCents / 100).toFixed(2));
+      setPosSuccess(
+        lang === 'ko'
+          ? `주문 ${created.orderNumber}가 생성되었습니다. 결제 수단을 선택해 주세요.`
+          : `Order ${created.orderNumber} created. Select split tenders below.`
+      );
+      setReloadTick((t) => t + 1);
+    } catch (err: unknown) {
+      setPosError(getErrorMessage(err, 'Failed to create POS order'));
+    } finally {
+      setPosBusy(false);
+    }
+  };
+
+  const remainingCents = activeOrder
+    ? Math.max(
+        0,
+        activeOrder.totalCents - tenders.reduce((sum, t) => sum + t.amountCents, 0)
+      )
+    : 0;
+
+  const handleAddCardTender = async (
+    mode: 'card_terminal' | 'card_tap_to_pay' | 'card_on_file'
+  ) => {
+    if (!activeOrder) return;
+    const requestedCents = Math.round((Number(cardDollarsInput) || 0) * 100) || remainingCents;
+    if (requestedCents < 1) {
+      setPosError(lang === 'ko' ? '카드 결제 금액을 입력해 주세요.' : 'Enter valid card amount.');
+      return;
+    }
+
+    setPosBusy(true);
+    setPosError('');
+    try {
+      if (mode === 'card_tap_to_pay') {
+        await fetch('/api/admin/pos/terminal/connection-token', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...authHeaders },
+          body: JSON.stringify({
+            locationId: activeOrder.locationId,
+            demoMode: demoCheckoutAllowed && appEnv !== 'production',
+          }),
+        });
+      }
+
+      const piRes = await fetch('/api/admin/pos/terminal/payment-intent', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeaders },
+        body: JSON.stringify({
+          orderId: activeOrder.id,
+          amountCents: requestedCents,
+          mode,
+          readerId: mode === 'card_terminal' ? selectedReaderId || undefined : undefined,
+          demoMode: demoCheckoutAllowed && appEnv !== 'production',
+        }),
+      });
+      const piData = await piRes.json().catch(() => ({}));
+      if (!piRes.ok) {
+        throw new Error(
+          typeof piData.error === 'string'
+            ? piData.error
+            : 'Failed to create terminal payment intent.'
+        );
+      }
+
+      let resolvedPiId = String(piData.paymentIntentId);
+      let cardBrand: string | undefined;
+      let cardLast4: string | undefined;
+
+      if (mode === 'card_tap_to_pay' && nativeTapToPayAvailable && !piData.demoMode) {
+        const tokenRes = await fetch('/api/admin/pos/terminal/connection-token', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...authHeaders },
+          body: JSON.stringify({ locationId: activeOrder.locationId }),
+        });
+        const tokenData = await tokenRes.json().catch(() => ({}));
+        const bridge = (
+          window as unknown as { KHeadSpaNativeTerminal?: NativeTerminalBridge }
+        ).KHeadSpaNativeTerminal;
+        if (bridge?.collectTapToPay && tokenData.secret) {
+          const collected = await bridge.collectTapToPay({
+            clientSecret: String(piData.clientSecret),
+            connectionTokenSecret: String(tokenData.secret),
+            amountCents: requestedCents,
+          });
+          resolvedPiId = collected.paymentIntentId;
+          cardBrand = collected.cardBrand;
+          cardLast4 = collected.cardLast4;
+        }
+      }
+
+      const nextTender: PosTenderInput = {
+        method: mode as PosTenderMethod,
+        amountCents: requestedCents,
+        stripePaymentIntentId: resolvedPiId,
+        ...(mode === 'card_terminal' && selectedReaderId
+          ? { terminalReaderId: selectedReaderId }
+          : {}),
+        ...(cardBrand ? { cardBrand } : {}),
+        ...(cardLast4 ? { cardLast4 } : {}),
+      };
+      const nextList = [...tenders, nextTender];
+      setTenders(nextList);
+      const nextRem = Math.max(
+        0,
+        activeOrder.totalCents - nextList.reduce((s, t) => s + t.amountCents, 0)
+      );
+      setCardDollarsInput((nextRem / 100).toFixed(2));
+      setCashInputDollars((nextRem / 100).toFixed(2));
+      setGiftDollarsInput((nextRem / 100).toFixed(2));
+    } catch (err: unknown) {
+      setPosError(getErrorMessage(err, 'Card tender failed'));
+    } finally {
+      setPosBusy(false);
+    }
+  };
+
+  const handleAddCashTender = () => {
+    if (!activeOrder) return;
+    const cents = Math.round((Number(cashInputDollars) || 0) * 100);
+    if (cents < 1) {
+      setPosError(lang === 'ko' ? '현금 금액을 입력해 주세요.' : 'Enter cash amount.');
+      return;
+    }
+    const nextList = [...tenders, { method: 'cash' as const, amountCents: cents }];
+    setTenders(nextList);
+    const nextRem = Math.max(
+      0,
+      activeOrder.totalCents - nextList.reduce((s, t) => s + t.amountCents, 0)
+    );
+    setCardDollarsInput((nextRem / 100).toFixed(2));
+    setCashInputDollars((nextRem / 100).toFixed(2));
+    setGiftDollarsInput((nextRem / 100).toFixed(2));
+    setPosError('');
+  };
+
+  const handleAddGiftTender = () => {
+    if (!activeOrder) return;
+    const code = giftCodeInput.trim();
+    const cents = Math.round((Number(giftDollarsInput) || 0) * 100);
+    if (!code || cents < 1) {
+      setPosError(
+        lang === 'ko'
+          ? '기프트카드 코드와 차감 금액을 입력해 주세요.'
+          : 'Enter gift card code and amount.'
+      );
+      return;
+    }
+    const nextList = [
+      ...tenders,
+      { method: 'giftcard' as const, amountCents: cents, giftCardCode: code },
+    ];
+    setTenders(nextList);
+    const nextRem = Math.max(
+      0,
+      activeOrder.totalCents - nextList.reduce((s, t) => s + t.amountCents, 0)
+    );
+    setCardDollarsInput((nextRem / 100).toFixed(2));
+    setCashInputDollars((nextRem / 100).toFixed(2));
+    setGiftDollarsInput((nextRem / 100).toFixed(2));
+    setGiftCodeInput('');
+    setPosError('');
+  };
+
+  const handleCompleteSplitCheckout = async () => {
+    if (!activeOrder) return;
+    setPosBusy(true);
+    setPosError('');
+    setPosSuccess('');
+    try {
+      const res = await fetch(
+        `/api/admin/pos/orders/${encodeURIComponent(activeOrder.id)}/checkout`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...authHeaders,
+          },
+          body: JSON.stringify({ tenders }),
+        }
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(
+          typeof data.error === 'string' ? data.error : 'Split checkout failed.'
+        );
+      }
+      const paidOrder = data.order as PosOrderRecord;
+      setActiveOrder(paidOrder);
+      setPosSuccess(
+        lang === 'ko'
+          ? `주문 ${paidOrder.orderNumber} 결제가 완료되었습니다! (총액 ${formatCentsUsd(paidOrder.totalCents)})`
+          : `Order ${paidOrder.orderNumber} settled (${formatCentsUsd(paidOrder.totalCents)})!`
+      );
+      setReloadTick((t) => t + 1);
+    } catch (err: unknown) {
+      setPosError(getErrorMessage(err, 'Checkout failed'));
+    } finally {
+      setPosBusy(false);
+    }
+  };
+
+  return (
+    <div className="bg-white rounded-3xl border border-[#ece0d8] p-5 sm:p-6 shadow-sm space-y-5">
+      {/* Sub-tab switcher */}
+      <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[#ece0d8]">
+        <div className="inline-flex rounded-2xl bg-[#fef1e9] p-1 border border-[#ece0d8]">
+          <button
+            type="button"
+            data-testid="calendar-subtab-btn"
+            onClick={() => setSubTab('calendar')}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold cursor-pointer transition ${
+              subTab === 'calendar'
+                ? 'bg-[#061910] text-white'
+                : 'text-[#5c6560] hover:text-[#061910]'
+            }`}
+          >
+            <Calendar className="w-3.5 h-3.5" />
+            <span>{lang === 'ko' ? '룸 캘린더' : 'Room Calendar'}</span>
+          </button>
+          {canUsePos && (
+            <button
+              type="button"
+              data-testid="pos-subtab-btn"
+              onClick={() => {
+                setPosLoading(true);
+                setSubTab('pos');
+              }}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold cursor-pointer transition ${
+                subTab === 'pos'
+                  ? 'bg-[#061910] text-white'
+                  : 'text-[#5c6560] hover:text-[#061910]'
+              }`}
+            >
+              <ShoppingBag className="w-3.5 h-3.5" />
+              <span>{lang === 'ko' ? '현장 통합 POS' : 'Integrated POS'}</span>
+            </button>
+          )}
+        </div>
+
+        {canUsePos && subTab === 'pos' && (
+          <div className="flex items-center gap-2 text-[11px]">
+            <span
+              data-testid="pos-terminal-capability-badge"
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#fef1e9] border border-[#ece0d8] text-[#775a19] font-semibold"
+            >
+              <Wifi className="w-3 h-3" />
+              <span>{lang === 'ko' ? 'Wi-Fi 단말기 + Tap to Pay 백엔드 활성' : 'Wi-Fi Reader + Tap to Pay Ready'}</span>
+            </span>
+          </div>
+        )}
+      </div>
+
+      {/* Calendar Sub-Tab */}
+      {subTab === 'calendar' && (
+        <>
+          {!internalBookingEnabled ? (
+            <div className="py-10 text-center space-y-2 text-xs text-[#5c6560]">
+              <p className="font-bold text-[#061910]">
+                {lang === 'ko'
+                  ? '현재 환경에서는 자체 예약 캘린더가 비활성화되어 있습니다.'
+                  : 'Internal booking calendar is disabled in this environment.'}
+              </p>
+              <p>
+                {lang === 'ko'
+                  ? 'NEXT_PUBLIC_INTERNAL_BOOKING_ENABLED=true 환경에서 룸 예약 캘린더를 사용할 수 있습니다.'
+                  : 'Enable NEXT_PUBLIC_INTERNAL_BOOKING_ENABLED=true to manage studio room bookings here.'}
+              </p>
+            </div>
+          ) : hasCounterPin ? (
+            <AdminRoomCalendar
+              staffPin={staffPin}
+              lang={lang}
+              managerEmail={managerEmail}
+              onOpenPosCheckout={canUsePos ? handleOpenBookingInPos : undefined}
+            />
+          ) : (
+            <div className="py-10 text-center space-y-3 text-xs">
+              <p className="text-[#5c6560]">
+                {lang === 'ko'
+                  ? 'Google 계정으로 로그인되었습니다. 기존 예약 API 조회를 위해 우측 상단 "작업자 PIN 전환"으로 매장 PIN을 1회 확인해 주세요.'
+                  : 'Signed in via Google. Please verify your counter Staff PIN once via "Switch Operator PIN" to load room bookings.'}
+              </p>
+              <button
+                type="button"
+                onClick={onRequireCounterPin}
+                className="px-4 py-2 rounded-xl bg-[#061910] text-white font-semibold cursor-pointer"
+              >
+                {lang === 'ko' ? '매장 PIN 확인하기' : 'Verify Counter PIN'}
+              </button>
+            </div>
+          )}
+        </>
+      )}
+
+      {/* Unified POS Sub-Tab */}
+      {subTab === 'pos' && canUsePos && (
+        <div data-testid="admin-unified-pos-panel" className="space-y-5">
+          {posError && (
+            <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              <span>{posError}</span>
+            </div>
+          )}
+          {posSuccess && (
+            <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-700" />
+              <span>{posSuccess}</span>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 lg:grid-cols-[1.2fr_1fr] gap-5 items-start">
+            {/* Left: Ticket Builder */}
+            <div className="space-y-4 p-4 rounded-2xl bg-[#fffaf6] border border-[#ece0d8]">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                <div>
+                  <label className="block font-semibold mb-1 text-[#061910]">
+                    {lang === 'ko' ? '결제 지점 (세율 자동 적용)' : 'Studio & State Tax'}
+                  </label>
+                  <select
+                    value={posLocationId}
+                    onChange={(e) => {
+                      setPosLoading(true);
+                      setPosLocationId(e.target.value as BranchId);
+                      setLinkedBooking(null);
+                      setSelectedServiceIds([]);
+                      setActiveOrder(null);
+                    }}
+                    className="w-full px-3 py-2 rounded-lg border border-[#d6c9bf] bg-white font-semibold"
+                  >
+                    {locations.map((loc) => {
+                      const pol = POS_TAX_POLICIES_BY_BRANCH[loc.id];
+                      return (
+                        <option key={loc.id} value={loc.id}>
+                          {lang === 'ko' ? loc.nameKo : loc.nameEn} ({pol.state} · Svc{' '}
+                          {(pol.taxRateServiceBps / 100).toFixed(2)}% / Retail{' '}
+                          {(pol.taxRateRetailBps / 100).toFixed(2)}%)
+                        </option>
+                      );
+                    })}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block font-semibold mb-1 text-[#061910]">
+                    {lang === 'ko' ? '고객 연결 (선택)' : 'Link Client (Optional)'}
+                  </label>
+                  <select
+                    value={selectedClientId}
+                    onChange={(e) => setSelectedClientId(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-[#d6c9bf] bg-white"
+                  >
+                    <option value="">{lang === 'ko' ? 'Walk-in / 미선택' : 'Walk-in Guest'}</option>
+                    {clients.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.contact?.fullName || c.maskedLabel} ({c.packageCredits} credits)
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {linkedBooking && (
+                <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs flex items-center justify-between gap-2">
+                  <div>
+                    <strong className="text-emerald-900">
+                      {lang === 'ko' ? '연동 예약' : 'Linked Booking'}: {linkedBooking.bookingCode}
+                    </strong>
+                    <div className="text-[11px] text-emerald-800">
+                      {linkedBooking.items.map((i) => i.nameEn).join(' + ')} (
+                      {formatCentsUsd(linkedBooking.subtotalCents)})
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setLinkedBooking(null)}
+                    className="text-[11px] underline text-rose-700 cursor-pointer"
+                  >
+                    {lang === 'ko' ? '연결 해제' : 'Unlink'}
+                  </button>
+                </div>
+              )}
+
+              {/* Services */}
+              <div className="space-y-1.5 text-xs">
+                <div className="font-bold text-[#061910]">
+                  {lang === 'ko' ? '시술 항목 추가' : 'Add Services'}
+                </div>
+                <div className="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto">
+                  {branchServices.map((svc) => {
+                    const price = svc.priceCentsByBranch[posLocationId] || 0;
+                    return (
+                      <button
+                        key={svc.id}
+                        type="button"
+                        onClick={() => setSelectedServiceIds((prev) => [...prev, svc.id])}
+                        className="px-2.5 py-1.5 rounded-lg border border-[#d6c9bf] bg-white hover:bg-[#fef1e9] text-[11px] font-medium cursor-pointer"
+                      >
+                        + {svc.nameEn} ({formatCentsUsd(price)})
+                      </button>
+                    );
+                  })}
+                </div>
+                {selectedServiceIds.length > 0 && (
+                  <div className="text-[11px] text-[#775a19]">
+                    {lang === 'ko' ? '선택된 추가 시술' : 'Selected Services'}:{' '}
+                    {selectedServiceIds.length}{' '}
+                    <button
+                      type="button"
+                      onClick={() => setSelectedServiceIds([])}
+                      className="underline ml-1 cursor-pointer"
+                    >
+                      {lang === 'ko' ? '초기화' : 'Clear'}
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* Retail Products */}
+              <div className="space-y-2 text-xs">
+                <div className="font-bold text-[#061910]">
+                  {lang === 'ko' ? '리테일 상품 추가' : 'Retail Products'}
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {POS_RETAIL_PRODUCTS.map((prod) => {
+                    const qty = retailQuantities[prod.id] || 0;
+                    return (
+                      <div
+                        key={prod.id}
+                        className="p-2.5 rounded-xl border border-[#ece0d8] bg-white flex items-center justify-between gap-2"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-semibold text-[11px] text-[#061910] truncate">
+                            {lang === 'ko' ? prod.nameKo : prod.nameEn}
+                          </div>
+                          <div className="text-[10px] text-[#775a19] font-semibold">
+                            {formatCentsUsd(prod.priceCents)}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setRetailQuantities((prev) => ({
+                                ...prev,
+                                [prod.id]: Math.max(0, (prev[prod.id] || 0) - 1),
+                              }))
+                            }
+                            className="w-6 h-6 rounded border border-[#d6c9bf] text-xs font-bold cursor-pointer"
+                          >
+                            -
+                          </button>
+                          <span className="w-5 text-center font-mono text-xs">{qty}</span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setRetailQuantities((prev) => ({
+                                ...prev,
+                                [prod.id]: (prev[prod.id] || 0) + 1,
+                              }))
+                            }
+                            className="w-6 h-6 rounded border border-[#d6c9bf] text-xs font-bold cursor-pointer"
+                          >
+                            +
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Discount & Tip */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs pt-2 border-t border-[#ece0d8]">
+                <div>
+                  <label className="block font-semibold mb-1">
+                    {lang === 'ko'
+                      ? `할인 % (한도 ${currentOperator.maxDiscountPct}%)`
+                      : `Discount % (Max ${currentOperator.maxDiscountPct}%)`}
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={100}
+                    value={discountPct}
+                    onChange={(e) => setDiscountPct(Number(e.target.value))}
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-[#d6c9bf] bg-white"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold mb-1">
+                    {lang === 'ko' ? '팁 금액 ($)' : 'Tip ($)'}
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    step="0.01"
+                    value={(tipCents / 100).toFixed(2)}
+                    onChange={(e) =>
+                      setTipCents(Math.max(0, Math.round((Number(e.target.value) || 0) * 100)))
+                    }
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-[#d6c9bf] bg-white"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold mb-1">
+                    {lang === 'ko' ? '팁 배분 시술자' : 'Tip Recipient'}
+                  </label>
+                  <select
+                    value={tipRecipientId}
+                    onChange={(e) => setTipRecipientId(e.target.value)}
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-[#d6c9bf] bg-white"
+                  >
+                    <option value="">{lang === 'ko' ? '선택 안 함' : 'Unassigned'}</option>
+                    {staffDirectory.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.displayName} ({s.locationRole})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#ece0d8] text-xs">
+                <div className="space-y-0.5 text-[11px] text-[#5c6560]">
+                  <div>
+                    Subtotal: {formatCentsUsd(previewSubtotal)} · Discount: -
+                    {formatCentsUsd(previewDiscountCents)}
+                  </div>
+                  <div>
+                    Tax ({taxPolicy.state}): Svc {formatCentsUsd(previewServiceTax)} + Retail{' '}
+                    {formatCentsUsd(previewRetailTax)} · Tip: {formatCentsUsd(tipCents)}
+                  </div>
+                  <div className="text-sm font-bold text-[#061910]">
+                    {lang === 'ko' ? '예상 합계' : 'Estimated Total'}:{' '}
+                    {formatCentsUsd(previewTotalCents)}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  data-testid="pos-create-order-btn"
+                  disabled={posBusy || previewSubtotal <= 0}
+                  onClick={handleCreateOrder}
+                  className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#061910] text-white font-bold cursor-pointer disabled:opacity-40"
+                >
+                  <Plus className="w-3.5 h-3.5 text-[#ffdea5]" />
+                  <span>{lang === 'ko' ? 'POS 주문 생성' : 'Create POS Order'}</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Right: Dual-Mode Terminal & Split Tender Checkout */}
+            <div className="space-y-4 p-4 rounded-2xl bg-[#fffaf6] border border-[#ece0d8]">
+              <div className="flex items-center justify-between gap-2 pb-2 border-b border-[#ece0d8]">
+                <div>
+                  <h3 className="font-bold text-sm text-[#061910]">
+                    {lang === 'ko'
+                      ? '분할결제 · 단말기 & Tap to Pay'
+                      : 'Split Tender · Reader & Tap to Pay'}
+                  </h3>
+                  <p className="text-[11px] text-[#5c6560]">
+                    {activeOrder
+                      ? `${activeOrder.orderNumber} · ${activeOrder.status} · Total ${formatCentsUsd(activeOrder.totalCents)}`
+                      : lang === 'ko'
+                        ? '좌측에서 주문을 먼저 생성하세요.'
+                        : 'Create a POS order first to collect tenders.'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPosLoading(true);
+                    setReloadTick((t) => t + 1);
+                  }}
+                  className="p-1.5 rounded-lg border border-[#d6c9bf] bg-white cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${posLoading ? 'animate-spin' : ''}`} />
+                </button>
+              </div>
+
+              {activeOrder && activeOrder.status === 'OPEN' && (
+                <div className="space-y-3 text-xs">
+                  <div className="p-3 rounded-xl bg-white border border-[#ece0d8] flex items-center justify-between">
+                    <span className="font-semibold text-[#5c6560]">
+                      {lang === 'ko' ? '남은 결제 잔액' : 'Remaining Due'}
+                    </span>
+                    <strong className="text-base text-[#061910]">
+                      {formatCentsUsd(remainingCents)}
+                    </strong>
+                  </div>
+
+                  {/* Card Terminal & Tap to Pay */}
+                  <div className="p-3 rounded-xl bg-white border border-[#ece0d8] space-y-2.5">
+                    <div className="font-bold text-[#061910] flex items-center gap-1.5">
+                      <CreditCard className="w-3.5 h-3.5 text-[#775a19]" />
+                      <span>
+                        {lang === 'ko'
+                          ? '카드 결제 (Wi-Fi 단말기 / Tap to Pay)'
+                          : 'Card Payment (Reader / Tap to Pay)'}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0.01"
+                        value={cardDollarsInput}
+                        onChange={(e) => setCardDollarsInput(e.target.value)}
+                        placeholder="Card $"
+                        className="px-2.5 py-1.5 rounded-lg border border-[#d6c9bf]"
+                      />
+                      <select
+                        value={selectedReaderId}
+                        onChange={(e) => setSelectedReaderId(e.target.value)}
+                        className="px-2.5 py-1.5 rounded-lg border border-[#d6c9bf]"
+                      >
+                        {readers.map((r) => (
+                          <option key={r.id} value={r.id}>
+                            {r.label} ({r.status})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        disabled={posBusy}
+                        onClick={() => handleAddCardTender('card_terminal')}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#061910] text-white font-semibold cursor-pointer disabled:opacity-40"
+                      >
+                        <Wifi className="w-3 h-3 text-[#ffdea5]" />
+                        <span>{lang === 'ko' ? 'Wi-Fi 단말기 청구' : 'Charge Reader'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={
+                          posBusy || (!nativeTapToPayAvailable && !demoCheckoutAllowed)
+                        }
+                        onClick={() => handleAddCardTender('card_tap_to_pay')}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#775a19] text-white font-semibold cursor-pointer disabled:opacity-40"
+                      >
+                        <Smartphone className="w-3 h-3" />
+                        <span>
+                          {nativeTapToPayAvailable
+                            ? lang === 'ko'
+                              ? '이 기기로 Tap to Pay'
+                              : 'Tap to Pay (Device)'
+                            : demoCheckoutAllowed
+                              ? lang === 'ko'
+                                ? 'Tap to Pay (스테이징 시뮬레이터)'
+                                : 'Tap to Pay (Simulator)'
+                              : lang === 'ko'
+                                ? 'Tap to Pay (모바일 앱 전용)'
+                                : 'Tap to Pay (Mobile App)'}
+                        </span>
+                      </button>
+                      {activeOrder.bookingId && (
+                        <button
+                          type="button"
+                          disabled={posBusy}
+                          onClick={() => handleAddCardTender('card_on_file')}
+                          className="px-3 py-1.5 rounded-lg border border-[#d6c9bf] bg-[#fef1e9] text-[#061910] font-semibold cursor-pointer disabled:opacity-40"
+                        >
+                          {lang === 'ko' ? '저장 카드 청구' : 'Card on File'}
+                        </button>
+                      )}
+                    </div>
+                    {!nativeTapToPayAvailable && (
+                      <p className="text-[10px] text-[#7a827d]">
+                        {lang === 'ko'
+                          ? '※ 단말기 없는 직접 Tap to Pay는 iPhone/Android 래퍼 앱에서 자동 활성화됩니다. 일반 브라우저/아이패드에서는 Wi-Fi 단말기 또는 저장 카드를 이용하세요.'
+                          : '※ Direct reader-less Tap to Pay activates inside the native iPhone/Android wrapper app. Use Wi-Fi Reader or Card on File in web browsers.'}
+                      </p>
+                    )}
+                  </div>
+
+                  {/* Cash + Gift Card Split */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div className="p-3 rounded-xl bg-white border border-[#ece0d8] space-y-2">
+                      <div className="font-bold flex items-center gap-1">
+                        <Banknote className="w-3.5 h-3.5 text-emerald-700" />
+                        <span>{lang === 'ko' ? '현금 추가' : 'Add Cash'}</span>
+                      </div>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0.01"
+                        value={cashInputDollars}
+                        onChange={(e) => setCashInputDollars(e.target.value)}
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-[#d6c9bf]"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleAddCashTender}
+                        className="w-full py-1.5 rounded-lg border border-[#061910] text-[#061910] font-semibold cursor-pointer"
+                      >
+                        {lang === 'ko' ? '+ 현금 추가' : '+ Add Cash'}
+                      </button>
+                    </div>
+
+                    <div className="p-3 rounded-xl bg-white border border-[#ece0d8] space-y-2">
+                      <div className="font-bold flex items-center gap-1">
+                        <Gift className="w-3.5 h-3.5 text-[#775a19]" />
+                        <span>{lang === 'ko' ? '기프트카드 추가' : 'Add Gift Card'}</span>
+                      </div>
+                      <input
+                        type="text"
+                        value={giftCodeInput}
+                        onChange={(e) => setGiftCodeInput(e.target.value)}
+                        placeholder="KSPA-XXXX-XXXX-XXXX"
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-[#d6c9bf] font-mono text-[11px]"
+                      />
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0.01"
+                        value={giftDollarsInput}
+                        onChange={(e) => setGiftDollarsInput(e.target.value)}
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-[#d6c9bf]"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleAddGiftTender}
+                        className="w-full py-1.5 rounded-lg border border-[#775a19] text-[#775a19] font-semibold cursor-pointer"
+                      >
+                        {lang === 'ko' ? '+ 기프트카드 추가' : '+ Add Gift Card'}
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Queued Tenders */}
+                  {tenders.length > 0 && (
+                    <div className="space-y-1.5">
+                      {tenders.map((t, idx) => (
+                        <div
+                          key={`${t.method}-${idx}`}
+                          className="flex items-center justify-between px-3 py-2 rounded-lg bg-white border border-[#ece0d8] text-[11px]"
+                        >
+                          <span className="font-semibold">
+                            {t.method}
+                            {t.giftCardCode ? ` (${t.giftCardCode})` : ''}
+                          </span>
+                          <div className="flex items-center gap-2">
+                            <span className="font-bold">{formatCentsUsd(t.amountCents)}</span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setTenders((prev) => prev.filter((_, i) => i !== idx))
+                              }
+                              className="text-rose-600 underline cursor-pointer"
+                            >
+                              {lang === 'ko' ? '삭제' : 'Remove'}
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  <button
+                    type="button"
+                    data-testid="pos-complete-checkout-btn"
+                    disabled={posBusy || tenders.length === 0 || remainingCents !== 0}
+                    onClick={handleCompleteSplitCheckout}
+                    className="w-full py-2.5 rounded-xl bg-emerald-800 hover:bg-emerald-900 text-white font-bold cursor-pointer disabled:opacity-40"
+                  >
+                    {posBusy
+                      ? lang === 'ko'
+                        ? '정산 처리 중...'
+                        : 'Settling...'
+                      : lang === 'ko'
+                        ? '분할결제 최종 확정'
+                        : 'Complete Split Checkout'}
+                  </button>
+                </div>
+              )}
+
+              {/* Recent Orders */}
+              <div className="pt-2 border-t border-[#ece0d8] space-y-2">
+                <div className="text-xs font-bold text-[#061910]">
+                  {lang === 'ko' ? `최근 POS 주문 (${orders.length}건)` : `Recent POS Orders (${orders.length})`}
+                </div>
+                <div className="space-y-1.5 max-h-56 overflow-y-auto">
+                  {orders.slice(0, 10).map((ord) => (
+                    <button
+                      key={ord.id}
+                      type="button"
+                      onClick={() => {
+                        setActiveOrder(ord);
+                        setTenders([]);
+                      }}
+                      className="w-full text-left p-2.5 rounded-xl bg-white border border-[#ece0d8] hover:border-[#775a19] text-[11px] flex items-center justify-between gap-2 cursor-pointer"
+                    >
+                      <div>
+                        <span className="font-mono font-bold text-[#061910]">
+                          {ord.orderNumber}
+                        </span>{' '}
+                        · <span>{ord.customerDisplayLabel}</span>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-bold">{formatCentsUsd(ord.totalCents)}</span>
+                        <span
+                          className={`px-1.5 py-0.5 rounded font-bold text-[10px] ${
+                            ord.status === 'PAID'
+                              ? 'bg-emerald-100 text-emerald-900'
+                              : 'bg-amber-100 text-amber-900'
+                          }`}
+                        >
+                          {ord.status}
+                        </span>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

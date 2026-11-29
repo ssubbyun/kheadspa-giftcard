@@ -49,3 +49,8 @@
 | `QA-69` | 통합 RBAC 인증 (`verifyStaffPinHeadersWithRbac`) | `FRONT_DESK`(POS·판매내역·본인지점 캘린더 허용, 타지점 `403`), `TECHNICIAN`(캘린더 조회만 허용, 쓰기 `403 FORBIDDEN_ROLE`, POS/판매내역 `403 FORBIDDEN_TAB`), `HQ_ADMIN`·레거시 PIN·비허용 이메일 `401` 검증 | 역할·지점·쓰기 권한 경계 100% 통과 |
 | `QA-70` | 기존 5개 API RBAC 통합 및 세션 PIN 보존 | `check`/`redeem`/`resend`/`sales`/`bookings/admin` 양쪽 백엔드 통합 RBAC 연결 및 `AdminShell.tsx` `if (!counterPin)` 가드 정적 검증 | 이중 백엔드 동기화 및 세션 PIN 보존 100% 통과 |
 | `QA-71` | 비대칭 룸별 주간 영업시간(Asymmetric Room Weekly Hours), 슬롯/이동 단위 검증 및 Date Override 우선순위 | `handleAdminBookings(weekly_schedule, roomWeeklyHours)`로 수요일 R1(10–18)·R2(12–16) 설정 후 시간대별 1룸/2룸 가용성, 룸 이동 차단 및 일요일 Date Override 우선 적용 검증 | 슬롯·예약·룸이동·예외일 우선순위 모두 통과 |
+| `QA-72` | Phase 2 CRM & 두피 SOAP 차트 | `privatePii/contact` 격리 저장, `TECHNICIAN`/`HQ_ADMIN` PII 마스킹 및 원문 검색 차단, 타지점 `403`, 테크니션 두피 SOAP 차트 작성(`201`) 검증 | 개인정보 격리·마스킹 및 차트 기록 100% 통과 |
+| `QA-73` | Phase 2 통합 POS 주문 & NY/NJ 세금·할인 한도 | 맨해튼(NY 4.5%/8.88%) vs 포트리(NJ 0%/6.63%) 세금 분리 계산, `maxDiscountPct` 초과 시 `403 DISCOUNT_LIMIT_EXCEEDED`, `TECHNICIAN` `403 FORBIDDEN_TAB` 검증 | 주별 세금·할인 한도·역할 가드 100% 통과 |
+| `QA-74` | Phase 2 3종 분할결제(Tap to Pay+현금+기프트카드) & 정합성 가드 | `TENDER_TOTAL_MISMATCH`(`400`), 센트 미만 소수점 차단, 변조 PI 차단, 기프트카드 잔액 원자적 차감 및 이중결제 `409 ORDER_ALREADY_PAID` 검증 | 분할결제 정합성·원자적 차감 100% 통과 |
+| `QA-75` | Phase 2 겸용 Stripe Terminal (Wi-Fi 단말기 + Tap to Pay) & 운영 데모 차단 | 스테이징 리더 조회(`readers`), `pst_demo_` 토큰 발급, `card_terminal` PI 생성 및 `APP_ENV=production` 데모 차단 검증 | 단말기·Tap to Pay 백엔드 및 운영 차단 100% 통과 |
+| `QA-76` | Phase 2 이중 백엔드 동기화 & React 19/Next 16 안전성 | 신규 CRM/POS/Terminal 8개 API의 Next.js↔Functions 동기화, `no-store` 헤더, `AdminShell` 패널 마운트 및 프리렌더 안전성 검증 | 정적 불변 조건 및 UI 통합 100% 통과 |

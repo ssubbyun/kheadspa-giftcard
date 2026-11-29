@@ -23,7 +23,8 @@ import {
 } from 'lucide-react';
 import GiftCardSalesHistory from '@/components/GiftCardSalesHistory';
 import StaffTerminal from '@/components/StaffTerminal';
-import AdminRoomCalendar from '@/components/booking/AdminRoomCalendar';
+import CalendarPosPanel from '@/components/admin/CalendarPosPanel';
+import ClientsChartPanel from '@/components/admin/ClientsChartPanel';
 import { getErrorMessage } from '@/lib/barcode';
 import {
   isFirebaseClientAuthConfigured,
@@ -591,45 +592,22 @@ export default function AdminShell() {
           )}
 
           {activeTabSafe === 'calendar' && (
-            <div className="bg-white rounded-3xl border border-[#ece0d8] p-5 sm:p-6 shadow-sm">
-              {!bootstrap.internalBookingEnabled ? (
-                <div className="py-10 text-center space-y-2 text-xs text-[#5c6560]">
-                  <p className="font-bold text-[#061910]">
-                    {lang === 'ko'
-                      ? '현재 환경에서는 자체 예약 캘린더가 비활성화되어 있습니다.'
-                      : 'Internal booking calendar is disabled in this environment.'}
-                  </p>
-                  <p>
-                    {lang === 'ko'
-                      ? 'NEXT_PUBLIC_INTERNAL_BOOKING_ENABLED=true 환경(스테이징/로컬)에서 룸 예약 캘린더를 사용할 수 있습니다.'
-                      : 'Enable NEXT_PUBLIC_INTERNAL_BOOKING_ENABLED=true to manage studio room bookings here.'}
-                  </p>
-                </div>
-              ) : hasCounterPin ? (
-                <AdminRoomCalendar
-                  staffPin={counterPin}
-                  lang={lang}
-                  managerEmail={me.email}
-                />
-              ) : (
-                <div className="py-10 text-center space-y-3 text-xs">
-                  <p className="text-[#5c6560]">
-                    {lang === 'ko'
-                      ? 'Google 계정으로 로그인되었습니다. 기존 예약 API 조회를 위해 우측 상단 "작업자 PIN 전환"으로 매장 PIN을 1회 확인해 주세요.'
-                      : 'Signed in via Google. Please verify your counter Staff PIN once via "Switch Operator PIN" to load room bookings.'}
-                  </p>
-                  {capabilities.canSwitchPin && (
-                    <button
-                      type="button"
-                      onClick={() => setPinModalOpen(true)}
-                      className="px-4 py-2 rounded-xl bg-[#061910] text-white font-semibold cursor-pointer"
-                    >
-                      {lang === 'ko' ? '매장 PIN 확인하기' : 'Verify Counter PIN'}
-                    </button>
-                  )}
-                </div>
-              )}
-            </div>
+            <CalendarPosPanel
+              authHeaders={authHeaders || {}}
+              staffPin={counterPin}
+              managerEmail={me.email}
+              locations={locations}
+              staffDirectory={staffDirectory}
+              currentOperator={currentOperator}
+              canUsePos={
+                me.allowedTabs.includes('gift-cards') &&
+                !(me.globalRole === 'STAFF' && me.locationRole === 'TECHNICIAN')
+              }
+              internalBookingEnabled={bootstrap.internalBookingEnabled}
+              appEnv={bootstrap.appEnv}
+              lang={lang}
+              onRequireCounterPin={() => setPinModalOpen(true)}
+            />
           )}
 
           {activeTabSafe === 'gift-cards' && (
@@ -681,35 +659,15 @@ export default function AdminShell() {
           )}
 
           {activeTabSafe === 'clients' && (
-            <section
-              data-testid="admin-clients-panel"
-              className="bg-white rounded-3xl border border-[#ece0d8] p-6 shadow-sm space-y-4"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <span className="text-[10px] font-bold uppercase tracking-[0.14em] text-[#775a19]">
-                    Phase 2 Module · CRM &amp; Scalp SOAP Charts
-                  </span>
-                  <h2 className="font-serif-luxury text-2xl text-[#061910]">
-                    {lang === 'ko' ? '고객 CRM 및 두피 차트' : 'Clients & Scalp Charts'}
-                  </h2>
-                </div>
-                <span className="px-3 py-1 rounded-full bg-[#fef1e9] border border-[#ece0d8] text-xs font-semibold text-[#061910]">
-                  {me.canReadClientPii
-                    ? lang === 'ko'
-                      ? '연락처 열람 권한 활성'
-                      : 'Contact PII Unmasked'
-                    : lang === 'ko'
-                      ? '연락처 마스킹 정책 적용'
-                      : 'Contact PII Masked'}
-                </span>
-              </div>
-              <p className="text-xs text-[#5c6560] leading-relaxed">
-                {lang === 'ko'
-                  ? 'Phase 1 기반 권한 및 마스킹 정책이 연결되었습니다. Phase 2에서 고객 마스터 등록·검색, 알레르기·노쇼 차단, 패키지 크레딧 및 두피 SOAP 차트 작성이 활성화됩니다.'
-                  : 'Phase 1 RBAC and PII masking policies are active. Client profiles, allergy/no-show tracking, package credits, and scalp SOAP charting will mount here in Phase 2.'}
-              </p>
-            </section>
+            <ClientsChartPanel
+              authHeaders={authHeaders || {}}
+              locations={locations}
+              canReadClientPii={me.canReadClientPii}
+              canWriteClients={
+                !(me.globalRole === 'STAFF' && me.locationRole === 'TECHNICIAN')
+              }
+              lang={lang}
+            />
           )}
 
           {activeTabSafe === 'franchise' && (

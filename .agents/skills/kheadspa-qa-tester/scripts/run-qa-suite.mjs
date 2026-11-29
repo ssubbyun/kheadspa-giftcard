@@ -2791,6 +2791,594 @@ async function runTests() {
     }
   });
 
+  // QA-72: Phase 2 CRM & Scalp SOAP Charts (privatePii isolation, TECHNICIAN PII masking & chart write, location boundary)
+  await test('QA-72', 'Phase 2 CRM enforces privatePii isolation, TECHNICIAN/HQ PII masking, non-PII search, and technician SOAP chart creation', async () => {
+    const prevEnv = process.env.APP_ENV;
+    const prevPubEnv = process.env.NEXT_PUBLIC_APP_ENV;
+    const prevPin = process.env.STAFF_PORTAL_PIN;
+    process.env.APP_ENV = 'staging';
+    process.env.NEXT_PUBLIC_APP_ENV = 'staging';
+    process.env.STAFF_PORTAL_PIN = '9090';
+    mod.resetLocalCrmStoreForTests();
+    mod.resetAdminPinRateLimitForTests();
+    mod.resetPinRateLimitForTests();
+
+    const makeHeaders = (map) => (name) => {
+      const lower = name.toLowerCase();
+      for (const [k, v] of Object.entries(map)) {
+        if (k.toLowerCase() === lower) return v;
+      }
+      return undefined;
+    };
+
+    try {
+      mod.setLocalStaffProfilesForTests([
+        {
+          id: 'hq-72',
+          email: 'kheadspawellness@gmail.com',
+          displayName: 'HQ Admin',
+          globalRole: 'HQ_ADMIN',
+          locationRole: 'BRANCH_MANAGER',
+          franchiseId: 'kheadspa-corp',
+          ownedFranchiseIds: ['kheadspa-corp'],
+          canReadClientPii: false,
+          maxDiscountPct: 100,
+          isActive: true,
+        },
+        {
+          id: 'desk-mh-72',
+          email: 'desk-mh@kheadspawellness.com',
+          displayName: 'Manhattan Desk',
+          globalRole: 'STAFF',
+          locationRole: 'FRONT_DESK',
+          franchiseId: 'kheadspa-corp',
+          ownedFranchiseIds: [],
+          assignedLocationId: 'manhattan',
+          canReadClientPii: true,
+          maxDiscountPct: 15,
+          pinHash: mod.hashStaffPin('2001', 'salt-mh-72'),
+          isActive: true,
+        },
+        {
+          id: 'tech-mh-72',
+          email: 'tech-mh@kheadspawellness.com',
+          displayName: 'Manhattan Tech',
+          globalRole: 'STAFF',
+          locationRole: 'TECHNICIAN',
+          franchiseId: 'kheadspa-corp',
+          ownedFranchiseIds: [],
+          assignedLocationId: 'manhattan',
+          canReadClientPii: false,
+          maxDiscountPct: 0,
+          pinHash: mod.hashStaffPin('3003', 'salt-tmh-72'),
+          isActive: true,
+        },
+        {
+          id: 'desk-fl-72',
+          email: 'desk-fl@kheadspawellness.com',
+          displayName: 'Fort Lee Desk',
+          globalRole: 'STAFF',
+          locationRole: 'FRONT_DESK',
+          franchiseId: 'kheadspa-corp',
+          ownedFranchiseIds: [],
+          assignedLocationId: 'fort-lee',
+          canReadClientPii: true,
+          maxDiscountPct: 15,
+          pinHash: mod.hashStaffPin('2002', 'salt-fl-72'),
+          isActive: true,
+        },
+      ]);
+
+      // 1. FRONT_DESK (Manhattan) creates client with allergies & package credits -> receives unmasked contact
+      const createRes = await mod.handleAdminCreateClient({
+        getHeader: makeHeaders({ 'x-staff-pin': '2001', 'x-forwarded-for': '10.10.72.1' }),
+        body: {
+          fullName: 'Alice Sanctuary',
+          email: 'alice.sanctuary@example.com',
+          phone: '2125550199',
+          homeLocationId: 'manhattan',
+          allergies: ['Tea Tree', 'Peppermint'],
+          scalpSummary: 'Dry crown with mild sensitivity',
+          packageCredits: 3,
+        },
+      });
+      assert.strictEqual(createRes.status, 201);
+      assert.strictEqual(createRes.body.client.piiMasked, false);
+      assert.strictEqual(createRes.body.client.contact.fullName, 'Alice Sanctuary');
+      assert.strictEqual(createRes.body.client.contact.email, 'alice.sanctuary@example.com');
+      const clientId = createRes.body.client.id;
+
+      // 2. TECHNICIAN cannot create or edit client profile (403 FORBIDDEN_ROLE)
+      const techCreateBlocked = await mod.handleAdminCreateClient({
+        getHeader: makeHeaders({ 'x-staff-pin': '3003', 'x-forwarded-for': '10.10.72.2' }),
+        body: { fullName: 'Blocked Tech Create', homeLocationId: 'manhattan' },
+      });
+      assert.strictEqual(techCreateBlocked.status, 403);
+      assert.strictEqual(techCreateBlocked.body.code, 'FORBIDDEN_ROLE');
+
+      const techUpdateBlocked = await mod.handleAdminUpdateClient({
+        getHeader: makeHeaders({ 'x-staff-pin': '3003', 'x-forwarded-for': '10.10.72.2' }),
+        clientId,
+        body: { noShowCount: 1 },
+      });
+      assert.strictEqual(techUpdateBlocked.status, 403);
+
+      // 3. TECHNICIAN & HQ_ADMIN list/detail mask PII and cannot search by raw email
+      const techList = await mod.handleAdminListClients({
+        getHeader: makeHeaders({ 'x-staff-pin': '3003', 'x-forwarded-for': '10.10.72.3' }),
+      });
+      assert.strictEqual(techList.status, 200);
+      assert.strictEqual(techList.body.piiMasked, true);
+      assert.strictEqual(techList.body.clients.length, 1);
+      assert.strictEqual(techList.body.clients[0].contact, undefined);
+      assert.ok(techList.body.clients[0].maskedEmail.includes('***'));
+
+      const techRawEmailSearch = await mod.handleAdminListClients({
+        getHeader: makeHeaders({ 'x-staff-pin': '3003', 'x-forwarded-for': '10.10.72.3' }),
+        search: 'alice.sanctuary@example.com',
+      });
+      assert.strictEqual(techRawEmailSearch.body.clients.length, 0);
+
+      const hqDetail = await mod.handleAdminGetClientDetail({
+        getHeader: makeHeaders({
+          'x-staff-pin': '9090',
+          'x-admin-email': 'kheadspawellness@gmail.com',
+          'x-forwarded-for': '10.10.72.4',
+        }),
+        clientId,
+      });
+      assert.strictEqual(hqDetail.status, 200);
+      assert.strictEqual(hqDetail.body.client.piiMasked, true);
+      assert.strictEqual(hqDetail.body.client.contact, undefined);
+
+      // 4. Fort Lee Desk cannot access Manhattan client (403 FORBIDDEN_LOCATION)
+      const flCrossLoc = await mod.handleAdminGetClientDetail({
+        getHeader: makeHeaders({ 'x-staff-pin': '2002', 'x-forwarded-for': '10.10.72.5' }),
+        clientId,
+      });
+      assert.strictEqual(flCrossLoc.status, 403);
+      assert.strictEqual(flCrossLoc.body.code, 'FORBIDDEN_LOCATION');
+
+      // 5. TECHNICIAN CAN create a Scalp SOAP Chart for same-location client (201)
+      const soapRes = await mod.handleAdminCreateScalpChart({
+        getHeader: makeHeaders({ 'x-staff-pin': '3003', 'x-forwarded-for': '10.10.72.3' }),
+        clientId,
+        body: {
+          scalpType: 'sensitive',
+          rednessLevel: 1,
+          subjective: 'Tight neck and mild scalp itchiness',
+          objective: 'Slight crown flaking',
+          assessment: 'Dry/sensitive scalp',
+          plan: 'Botanical hydrating mist + gentle waterfall rinse',
+          productRecommendations: ['PDRN Glass Skin Hydrating Mist'],
+        },
+      });
+      assert.strictEqual(soapRes.status, 201);
+      assert.strictEqual(soapRes.body.chart.technicianName, 'Manhattan Tech');
+
+      const detailAfter = await mod.handleAdminGetClientDetail({
+        getHeader: makeHeaders({ 'x-staff-pin': '2001', 'x-forwarded-for': '10.10.72.1' }),
+        clientId,
+      });
+      assert.strictEqual(detailAfter.status, 200);
+      assert.strictEqual(detailAfter.body.charts.length, 1);
+      assert.strictEqual(detailAfter.body.client.totalVisits, 1);
+      assert.strictEqual(detailAfter.body.client.contact.fullName, 'Alice Sanctuary');
+    } finally {
+      mod.resetLocalCrmStoreForTests();
+      mod.resetLocalStaffProfilesForTests();
+      mod.resetAdminPinRateLimitForTests();
+      mod.resetPinRateLimitForTests();
+      if (prevEnv === undefined) delete process.env.APP_ENV;
+      else process.env.APP_ENV = prevEnv;
+      if (prevPubEnv === undefined) delete process.env.NEXT_PUBLIC_APP_ENV;
+      else process.env.NEXT_PUBLIC_APP_ENV = prevPubEnv;
+      if (prevPin === undefined) delete process.env.STAFF_PORTAL_PIN;
+      else process.env.STAFF_PORTAL_PIN = prevPin;
+    }
+  });
+
+  // QA-73: Phase 2 POS Order Builder, NY vs NJ Tax Split, Discount Limit Guard & RBAC
+  await test('QA-73', 'Phase 2 POS computes NY vs NJ split taxes cleanly and blocks discount overage (403) & TECHNICIAN (403)', async () => {
+    const prevEnv = process.env.APP_ENV;
+    const prevPubEnv = process.env.NEXT_PUBLIC_APP_ENV;
+    const prevPin = process.env.STAFF_PORTAL_PIN;
+    process.env.APP_ENV = 'staging';
+    process.env.NEXT_PUBLIC_APP_ENV = 'staging';
+    process.env.STAFF_PORTAL_PIN = '9090';
+    mod.resetLocalPosStoreForTests();
+    mod.resetAdminPinRateLimitForTests();
+    mod.resetPinRateLimitForTests();
+
+    const makeHeaders = (map) => (name) => {
+      const lower = name.toLowerCase();
+      for (const [k, v] of Object.entries(map)) {
+        if (k.toLowerCase() === lower) return v;
+      }
+      return undefined;
+    };
+
+    try {
+      mod.setLocalStaffProfilesForTests([
+        {
+          id: 'desk-mh-73',
+          email: 'desk-mh73@kheadspawellness.com',
+          displayName: 'MH Desk Cap15',
+          globalRole: 'STAFF',
+          locationRole: 'FRONT_DESK',
+          franchiseId: 'kheadspa-corp',
+          ownedFranchiseIds: [],
+          assignedLocationId: 'manhattan',
+          canReadClientPii: true,
+          maxDiscountPct: 15,
+          pinHash: mod.hashStaffPin('2001', 'salt-mh-73'),
+          isActive: true,
+        },
+        {
+          id: 'desk-fl-73',
+          email: 'desk-fl73@kheadspawellness.com',
+          displayName: 'FL Desk Cap20',
+          globalRole: 'STAFF',
+          locationRole: 'FRONT_DESK',
+          franchiseId: 'kheadspa-corp',
+          ownedFranchiseIds: [],
+          assignedLocationId: 'fort-lee',
+          canReadClientPii: true,
+          maxDiscountPct: 20,
+          pinHash: mod.hashStaffPin('2002', 'salt-fl-73'),
+          isActive: true,
+        },
+        {
+          id: 'tech-mh-73',
+          email: 'tech-mh73@kheadspawellness.com',
+          displayName: 'MH Tech',
+          globalRole: 'STAFF',
+          locationRole: 'TECHNICIAN',
+          franchiseId: 'kheadspa-corp',
+          ownedFranchiseIds: [],
+          assignedLocationId: 'manhattan',
+          canReadClientPii: false,
+          maxDiscountPct: 0,
+          pinHash: mod.hashStaffPin('3003', 'salt-tmh-73'),
+          isActive: true,
+        },
+      ]);
+
+      // 1. NY (Manhattan): Service ($180, 4.5% = 810c) + Retail ($48, 8.88% = 426c) + Tip ($20 = 2000c)
+      const nyOrder = await mod.handleAdminCreatePosOrder({
+        getHeader: makeHeaders({ 'x-staff-pin': '2001', 'x-forwarded-for': '10.10.73.1' }),
+        body: {
+          locationId: 'manhattan',
+          serviceIds: ['service-stillness-ritual'], // 18000c
+          retailItems: [{ productId: 'retail-botanical-scalp-shampoo', quantity: 1 }], // 4800c
+          discountPct: 0,
+          tipCents: 2000,
+        },
+      });
+      assert.strictEqual(nyOrder.status, 201);
+      assert.strictEqual(nyOrder.body.order.serviceSubtotalCents, 18000);
+      assert.strictEqual(nyOrder.body.order.retailSubtotalCents, 4800);
+      assert.strictEqual(nyOrder.body.order.serviceTaxCents, 810);
+      assert.strictEqual(nyOrder.body.order.retailTaxCents, 426);
+      assert.strictEqual(nyOrder.body.order.taxCents, 1236);
+      assert.strictEqual(nyOrder.body.order.totalCents, 26036);
+
+      // 2. NJ (Fort Lee): Service ($130, 0% tax) + Retail ($48, 6.63% = 318c)
+      const njOrder = await mod.handleAdminCreatePosOrder({
+        getHeader: makeHeaders({ 'x-staff-pin': '2002', 'x-forwarded-for': '10.10.73.2' }),
+        body: {
+          locationId: 'fort-lee',
+          serviceIds: ['service-stillness-ritual'], // 13000c
+          retailItems: [{ productId: 'retail-botanical-scalp-shampoo', quantity: 1 }], // 4800c
+          discountPct: 0,
+          tipCents: 0,
+        },
+      });
+      assert.strictEqual(njOrder.status, 201);
+      assert.strictEqual(njOrder.body.order.serviceTaxCents, 0);
+      assert.strictEqual(njOrder.body.order.retailTaxCents, 318);
+      assert.strictEqual(njOrder.body.order.totalCents, 18118);
+
+      // 3. Exceeding maxDiscountPct (15%) -> 403 DISCOUNT_LIMIT_EXCEEDED
+      const discountBlocked = await mod.handleAdminCreatePosOrder({
+        getHeader: makeHeaders({ 'x-staff-pin': '2001', 'x-forwarded-for': '10.10.73.1' }),
+        body: {
+          locationId: 'manhattan',
+          serviceIds: ['service-stillness-ritual'],
+          discountPct: 25,
+        },
+      });
+      assert.strictEqual(discountBlocked.status, 403);
+      assert.strictEqual(discountBlocked.body.code, 'DISCOUNT_LIMIT_EXCEEDED');
+
+      // 4. TECHNICIAN blocked from POS orders (403 FORBIDDEN_TAB)
+      const techBlocked = await mod.handleAdminListPosOrders({
+        getHeader: makeHeaders({ 'x-staff-pin': '3003', 'x-forwarded-for': '10.10.73.3' }),
+      });
+      assert.strictEqual(techBlocked.status, 403);
+      assert.strictEqual(techBlocked.body.code, 'FORBIDDEN_TAB');
+    } finally {
+      mod.resetLocalPosStoreForTests();
+      mod.resetLocalStaffProfilesForTests();
+      mod.resetAdminPinRateLimitForTests();
+      mod.resetPinRateLimitForTests();
+      if (prevEnv === undefined) delete process.env.APP_ENV;
+      else process.env.APP_ENV = prevEnv;
+      if (prevPubEnv === undefined) delete process.env.NEXT_PUBLIC_APP_ENV;
+      else process.env.NEXT_PUBLIC_APP_ENV = prevPubEnv;
+      if (prevPin === undefined) delete process.env.STAFF_PORTAL_PIN;
+      else process.env.STAFF_PORTAL_PIN = prevPin;
+    }
+  });
+
+  // QA-74: Phase 2 Split-Tender Checkout (Tap to Pay + Cash + Gift Card), Mismatch/Sub-Cent/Tamper Guards & Atomic Redeem
+  await test('QA-74', 'Phase 2 Split-Tender settles Card+Cash+GiftCard atomically, deducts gift balance, and rejects mismatch/tamper/sub-cent/double-pay', async () => {
+    const prevEnv = process.env.APP_ENV;
+    const prevPubEnv = process.env.NEXT_PUBLIC_APP_ENV;
+    const prevPin = process.env.STAFF_PORTAL_PIN;
+    const prevDemo = process.env.ALLOW_DEMO_CHECKOUT;
+    process.env.APP_ENV = 'staging';
+    process.env.NEXT_PUBLIC_APP_ENV = 'staging';
+    process.env.STAFF_PORTAL_PIN = '9090';
+    process.env.ALLOW_DEMO_CHECKOUT = 'true';
+    mod.resetLocalPosStoreForTests();
+    mod.resetAdminPinRateLimitForTests();
+    mod.resetPinRateLimitForTests();
+
+    const makeHeaders = (map) => (name) => {
+      const lower = name.toLowerCase();
+      for (const [k, v] of Object.entries(map)) {
+        if (k.toLowerCase() === lower) return v;
+      }
+      return undefined;
+    };
+
+    try {
+      const mgrHeaders = makeHeaders({
+        'x-staff-pin': '9090',
+        'x-admin-email': 'kheadspawellness@gmail.com',
+        'x-forwarded-for': '10.10.74.1',
+      });
+
+      // 1. Issue a $100 staging gift card
+      const card = await mod.issueGiftCard({
+        faceValue: 100,
+        paidAmount: 100,
+        discountRate: 0,
+        designId: 'general',
+        buyerName: 'POS Split Buyer',
+        buyerEmail: 'split-buyer@example.com',
+        recipientType: 'self',
+        recipientName: 'POS Split Buyer',
+        recipientEmail: 'split-buyer@example.com',
+        stripePaymentIntentId: 'pi_qa74_gift_' + Date.now(),
+      });
+
+      // 2. Create Fort Lee order: Dry Head Spa ($130 = 13000c, NJ 0% tax) + Tip ($20 = 2000c) = $150.00 (15000c)
+      const orderRes = await mod.handleAdminCreatePosOrder({
+        getHeader: mgrHeaders,
+        body: {
+          locationId: 'fort-lee',
+          serviceIds: ['service-stillness-ritual'],
+          tipCents: 2000,
+          tipRecipientName: 'Fort Lee Tech',
+        },
+      });
+      assert.strictEqual(orderRes.status, 201);
+      const orderId = orderRes.body.order.id;
+      assert.strictEqual(orderRes.body.order.totalCents, 15000);
+
+      // 3. Create Tap to Pay card intent for $60.00 (6000c)
+      const cardPiRes = await mod.handleAdminCreateTerminalPaymentIntent({
+        getHeader: mgrHeaders,
+        body: {
+          orderId,
+          amountCents: 6000,
+          mode: 'card_tap_to_pay',
+          demoMode: true,
+        },
+      });
+      assert.strictEqual(cardPiRes.status, 200);
+      assert.ok(String(cardPiRes.body.paymentIntentId).startsWith('pi_pos_demo_'));
+
+      // 4a. Mismatch total must return 400 TENDER_TOTAL_MISMATCH
+      const mismatchRes = await mod.handleAdminCheckoutPosOrder({
+        getHeader: mgrHeaders,
+        orderId,
+        body: {
+          tenders: [{ method: 'cash', amountCents: 14999 }],
+        },
+      });
+      assert.strictEqual(mismatchRes.status, 400);
+      assert.strictEqual(mismatchRes.body.code, 'TENDER_TOTAL_MISMATCH');
+
+      // 4b. Sub-cent amount (6000.5) must return 400 INVALID_TENDER_AMOUNT
+      const subCentRes = await mod.handleAdminCheckoutPosOrder({
+        getHeader: mgrHeaders,
+        orderId,
+        body: {
+          tenders: [{ method: 'cash', amountCents: 14999.5 }],
+        },
+      });
+      assert.strictEqual(subCentRes.status, 400);
+      assert.strictEqual(subCentRes.body.code, 'INVALID_TENDER_AMOUNT');
+
+      // 4c. Tampered card PI must return 400 CARD_PAYMENT_VERIFICATION_FAILED
+      const tamperedPiRes = await mod.handleAdminCheckoutPosOrder({
+        getHeader: mgrHeaders,
+        orderId,
+        body: {
+          tenders: [
+            {
+              method: 'card_tap_to_pay',
+              amountCents: 6000,
+              stripePaymentIntentId: cardPiRes.body.paymentIntentId + 'tampered',
+            },
+            { method: 'giftcard', amountCents: 5000, giftCardCode: card.code },
+            { method: 'cash', amountCents: 4000 },
+          ],
+        },
+      });
+      assert.strictEqual(tamperedPiRes.status, 400);
+      assert.strictEqual(tamperedPiRes.body.code, 'CARD_PAYMENT_VERIFICATION_FAILED');
+
+      // Ensure gift card balance was NOT prematurely deducted on tampered failure
+      const cardBeforeSuccess = await mod.getGiftCardByCodeAsync(card.code);
+      assert.strictEqual(cardBeforeSuccess.card.currentBalance, 100);
+
+      // 5. Valid 3-way split checkout: Tap to Pay ($60) + Gift Card ($50) + Cash ($40) = $150
+      const checkoutRes = await mod.handleAdminCheckoutPosOrder({
+        getHeader: mgrHeaders,
+        orderId,
+        body: {
+          tenders: [
+            {
+              method: 'card_tap_to_pay',
+              amountCents: 6000,
+              stripePaymentIntentId: cardPiRes.body.paymentIntentId,
+            },
+            { method: 'giftcard', amountCents: 5000, giftCardCode: card.code },
+            { method: 'cash', amountCents: 4000 },
+          ],
+        },
+      });
+      assert.strictEqual(checkoutRes.status, 200);
+      assert.strictEqual(checkoutRes.body.order.status, 'PAID');
+      assert.strictEqual(checkoutRes.body.payments.length, 3);
+
+      const cardAfterSuccess = await mod.getGiftCardByCodeAsync(card.code);
+      assert.strictEqual(cardAfterSuccess.card.currentBalance, 50);
+
+      // 6. Double-checkout must return 409 ORDER_ALREADY_PAID
+      const doublePayRes = await mod.handleAdminCheckoutPosOrder({
+        getHeader: mgrHeaders,
+        orderId,
+        body: { tenders: [{ method: 'cash', amountCents: 15000 }] },
+      });
+      assert.strictEqual(doublePayRes.status, 409);
+      assert.strictEqual(doublePayRes.body.code, 'ORDER_ALREADY_PAID');
+    } finally {
+      mod.resetLocalPosStoreForTests();
+      mod.resetAdminPinRateLimitForTests();
+      mod.resetPinRateLimitForTests();
+      if (prevEnv === undefined) delete process.env.APP_ENV;
+      else process.env.APP_ENV = prevEnv;
+      if (prevPubEnv === undefined) delete process.env.NEXT_PUBLIC_APP_ENV;
+      else process.env.NEXT_PUBLIC_APP_ENV = prevPubEnv;
+      if (prevPin === undefined) delete process.env.STAFF_PORTAL_PIN;
+      else process.env.STAFF_PORTAL_PIN = prevPin;
+      if (prevDemo === undefined) delete process.env.ALLOW_DEMO_CHECKOUT;
+      else process.env.ALLOW_DEMO_CHECKOUT = prevDemo;
+    }
+  });
+
+  // QA-75: Dual-Mode Stripe Terminal (Wi-Fi Readers + Mobile Tap to Pay Token) & Production Demo Lockout
+  await test('QA-75', 'Dual-mode Stripe Terminal supports connection tokens & Wi-Fi readers in staging and strictly locks out demo mode in production', async () => {
+    const prevEnv = process.env.APP_ENV;
+    const prevPubEnv = process.env.NEXT_PUBLIC_APP_ENV;
+    const prevPin = process.env.STAFF_PORTAL_PIN;
+    const prevDemo = process.env.ALLOW_DEMO_CHECKOUT;
+    process.env.STAFF_PORTAL_PIN = '9090';
+    mod.resetLocalPosStoreForTests();
+    mod.resetAdminPinRateLimitForTests();
+    mod.resetPinRateLimitForTests();
+
+    const makeHeaders = (map) => (name) => {
+      const lower = name.toLowerCase();
+      for (const [k, v] of Object.entries(map)) {
+        if (k.toLowerCase() === lower) return v;
+      }
+      return undefined;
+    };
+
+    try {
+      const mgrHeaders = makeHeaders({
+        'x-staff-pin': '9090',
+        'x-admin-email': 'kheadspawellness@gmail.com',
+        'x-forwarded-for': '10.10.75.1',
+      });
+
+      // 1. Staging + ALLOW_DEMO_CHECKOUT=true -> simulated readers + pst_demo_ connection token + reader PI succeed
+      process.env.APP_ENV = 'staging';
+      process.env.NEXT_PUBLIC_APP_ENV = 'staging';
+      process.env.ALLOW_DEMO_CHECKOUT = 'true';
+
+      const readersRes = await mod.handleAdminListTerminalReaders({
+        getHeader: mgrHeaders,
+        locationId: 'manhattan',
+      });
+      assert.strictEqual(readersRes.status, 200);
+      assert.ok(readersRes.body.readers.length >= 2);
+      assert.strictEqual(readersRes.body.readers[0].locationId, 'manhattan');
+
+      const connTokenRes = await mod.handleAdminTerminalConnectionToken({
+        getHeader: mgrHeaders,
+        body: { locationId: 'manhattan', demoMode: true },
+      });
+      assert.strictEqual(connTokenRes.status, 200);
+      assert.ok(String(connTokenRes.body.secret).startsWith('pst_demo_'));
+
+      const orderRes = await mod.handleAdminCreatePosOrder({
+        getHeader: mgrHeaders,
+        body: { locationId: 'manhattan', serviceIds: ['service-stillness-ritual'] },
+      });
+      assert.strictEqual(orderRes.status, 201);
+
+      const readerPi = await mod.handleAdminCreateTerminalPaymentIntent({
+        getHeader: mgrHeaders,
+        body: {
+          orderId: orderRes.body.order.id,
+          amountCents: orderRes.body.order.totalCents,
+          mode: 'card_terminal',
+          readerId: readersRes.body.readers[0].id,
+          demoMode: true,
+        },
+      });
+      assert.strictEqual(readerPi.status, 200);
+      assert.strictEqual(readerPi.body.mode, 'card_terminal');
+      assert.strictEqual(readerPi.body.readerId, readersRes.body.readers[0].id);
+
+      // 2. Production lockout: APP_ENV=production MUST block demo connection token and demo POS card PI
+      process.env.APP_ENV = 'production';
+      process.env.NEXT_PUBLIC_APP_ENV = 'production';
+
+      const prodOrderRes = await mod.handleAdminCreatePosOrder({
+        getHeader: mgrHeaders,
+        body: { locationId: 'manhattan', serviceIds: ['service-stillness-ritual'] },
+      });
+      assert.strictEqual(prodOrderRes.status, 201);
+
+      const prodTokenBlocked = await mod.handleAdminTerminalConnectionToken({
+        getHeader: mgrHeaders,
+        body: { locationId: 'manhattan', demoMode: true },
+      });
+      assert.strictEqual(prodTokenBlocked.status, 400);
+
+      const prodPiBlocked = await mod.handleAdminCreateTerminalPaymentIntent({
+        getHeader: mgrHeaders,
+        body: {
+          orderId: prodOrderRes.body.order.id,
+          amountCents: 1000,
+          mode: 'card_tap_to_pay',
+          demoMode: true,
+        },
+      });
+      assert.strictEqual(prodPiBlocked.status, 400);
+    } finally {
+      mod.resetLocalPosStoreForTests();
+      mod.resetAdminPinRateLimitForTests();
+      mod.resetPinRateLimitForTests();
+      if (prevEnv === undefined) delete process.env.APP_ENV;
+      else process.env.APP_ENV = prevEnv;
+      if (prevPubEnv === undefined) delete process.env.NEXT_PUBLIC_APP_ENV;
+      else process.env.NEXT_PUBLIC_APP_ENV = prevPubEnv;
+      if (prevPin === undefined) delete process.env.STAFF_PORTAL_PIN;
+      else process.env.STAFF_PORTAL_PIN = prevPin;
+      if (prevDemo === undefined) delete process.env.ALLOW_DEMO_CHECKOUT;
+      else process.env.ALLOW_DEMO_CHECKOUT = prevDemo;
+    }
+  });
+
   process.stdout.write(JSON.stringify(results));
 }
 
@@ -4263,6 +4851,64 @@ function runStaticChecks(invariants) {
     }
   );
 
+  // QA-76: Phase 2 Dual-Backend Parity (8 CRM/POS routes in Next.js & Functions, no-store, React 19 / Next 16 safety)
+  check(
+    'QA-76',
+    'Phase 2 CRM, Unified POS, and Dual-Mode Terminal routes synced across Next.js & Functions with no-store & React 19/Next 16 safety',
+    () => {
+      const fnSrc = readText('functions/src/index.ts');
+      const adminShell = readText('src/components/admin/AdminShell.tsx');
+      const clientsPanel = readText('src/components/admin/ClientsChartPanel.tsx');
+      const posPanel = readText('src/components/admin/CalendarPosPanel.tsx');
+
+      const nextRoutes = [
+        'src/app/api/admin/clients/route.ts',
+        'src/app/api/admin/clients/[id]/route.ts',
+        'src/app/api/admin/clients/[id]/charts/route.ts',
+        'src/app/api/admin/pos/orders/route.ts',
+        'src/app/api/admin/pos/orders/[id]/checkout/route.ts',
+        'src/app/api/admin/pos/terminal/connection-token/route.ts',
+        'src/app/api/admin/pos/terminal/readers/route.ts',
+        'src/app/api/admin/pos/terminal/payment-intent/route.ts',
+      ];
+      for (const rel of nextRoutes) {
+        const src = readText(rel);
+        if (!src.includes('no-store')) {
+          throw new Error(`${rel} missing Cache-Control: no-store`);
+        }
+      }
+
+      for (const fnToken of [
+        '/api/admin/clients',
+        'handleAdminCreateScalpChart',
+        '/api/admin/pos/orders',
+        'handleAdminCheckoutPosOrder',
+        '/api/admin/pos/terminal/connection-token',
+        '/api/admin/pos/terminal/readers',
+        '/api/admin/pos/terminal/payment-intent',
+      ]) {
+        if (!fnSrc.includes(fnToken)) {
+          throw new Error(`functions/src/index.ts missing Phase 2 route/handler: ${fnToken}`);
+        }
+      }
+
+      if (!adminShell.includes('ClientsChartPanel') || !adminShell.includes('CalendarPosPanel')) {
+        throw new Error('AdminShell.tsx must mount ClientsChartPanel and CalendarPosPanel');
+      }
+      for (const [label, src] of [
+        ['ClientsChartPanel.tsx', clientsPanel],
+        ['CalendarPosPanel.tsx', posPanel],
+      ]) {
+        if (/useMemo\s*\([^)]*new\s+Date\s*\(/.test(src) || /useEffect\s*\(\s*\(\)\s*=>\s*\{\s*set[A-Z]/.test(src)) {
+          throw new Error(`${label} violates PITFALL-001 or PITFALL-011`);
+        }
+      }
+      if (!posPanel.includes('KHeadSpaNativeTerminal') || !posPanel.includes('card_tap_to_pay') || !posPanel.includes('card_terminal')) {
+        throw new Error('CalendarPosPanel.tsx must support both Wi-Fi reader (card_terminal) and mobile Tap to Pay (card_tap_to_pay + KHeadSpaNativeTerminal)');
+      }
+    }
+  );
+
   return results;
 }
 
@@ -4292,6 +4938,8 @@ async function main() {
       `export * from ${JSON.stringify(path.join(ROOT_DIR, 'src/lib/booking-handlers.ts').replace(/\\/g, '/'))};`,
       `export * from ${JSON.stringify(path.join(ROOT_DIR, 'src/lib/intake-schema.ts').replace(/\\/g, '/'))};`,
       `export * from ${JSON.stringify(path.join(ROOT_DIR, 'src/lib/rbac.ts').replace(/\\/g, '/'))};`,
+      `export * from ${JSON.stringify(path.join(ROOT_DIR, 'src/lib/crm-handlers.ts').replace(/\\/g, '/'))};`,
+      `export * from ${JSON.stringify(path.join(ROOT_DIR, 'src/lib/pos-handlers.ts').replace(/\\/g, '/'))};`,
     ].join('\n');
 
     fs.writeFileSync(entryTs, entryContent, 'utf-8');

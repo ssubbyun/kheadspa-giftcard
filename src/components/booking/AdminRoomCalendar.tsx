@@ -97,12 +97,14 @@ interface AdminRoomCalendarProps {
   staffPin: string;
   lang: 'ko' | 'en';
   managerEmail?: string | null;
+  onOpenPosCheckout?: (booking: BookingRecord) => void;
 }
 
 export default function AdminRoomCalendar({
   staffPin,
   lang,
   managerEmail,
+  onOpenPosCheckout,
 }: AdminRoomCalendarProps) {
   const todayKey = useSyncExternalStore(subscribeNoop, getTodayClient, () => '2026-01-01');
   const [selectedDate, setSelectedDate] = useState('');
@@ -2132,6 +2134,16 @@ export default function AdminRoomCalendar({
                     : '📋 View Intake & Signature'}
               </span>
             </button>
+            {onOpenPosCheckout && selectedBooking.status !== 'CANCELED' && (
+              <button
+                type="button"
+                data-testid="booking-open-pos-btn"
+                onClick={() => onOpenPosCheckout(linkedPrimary || selectedBooking)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#775a19] hover:bg-[#5e4612] text-white text-xs font-semibold cursor-pointer shadow-xs transition"
+              >
+                <span>{lang === 'ko' ? 'POS 체크아웃 →' : 'Open in POS →'}</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() =>

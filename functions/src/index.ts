@@ -48,6 +48,21 @@ import {
   handleAdminPinVerify,
   verifyStaffPinHeadersWithRbac,
 } from '../../src/lib/rbac';
+import {
+  handleAdminCreateClient,
+  handleAdminCreateScalpChart,
+  handleAdminGetClientDetail,
+  handleAdminListClients,
+  handleAdminUpdateClient,
+} from '../../src/lib/crm-handlers';
+import {
+  handleAdminCheckoutPosOrder,
+  handleAdminCreatePosOrder,
+  handleAdminCreateTerminalPaymentIntent,
+  handleAdminListPosOrders,
+  handleAdminListTerminalReaders,
+  handleAdminTerminalConnectionToken,
+} from '../../src/lib/pos-handlers';
 import { AdminTabId } from '../../src/types/admin';
 import { BranchId } from '../../src/types/booking';
 import { GiftCardDesignId } from '../../src/types/gift-card';
@@ -742,6 +757,127 @@ export const api = onRequest({ region: 'us-central1', invoker: 'public' }, async
     if (result.retryAfterSec) {
       res.set('Retry-After', String(result.retryAfterSec));
     }
+    res.status(result.status).json(result.body);
+    return;
+  }
+
+  if (route === '/api/admin/clients') {
+    const getHeader = (name: string) => getHeaderString(req.headers[name.toLowerCase()]) || undefined;
+    if (method === 'GET') {
+      const result = await handleAdminListClients({
+        getHeader,
+        locationId: typeof req.query.locationId === 'string' ? req.query.locationId : null,
+        search: typeof req.query.search === 'string' ? req.query.search : null,
+      });
+      if (result.retryAfterSec) res.set('Retry-After', String(result.retryAfterSec));
+      res.status(result.status).json(result.body);
+      return;
+    }
+    if (method === 'POST') {
+      const body = (parseJsonBody(req.body) || {}) as Record<string, unknown>;
+      const result = await handleAdminCreateClient({ getHeader, body });
+      if (result.retryAfterSec) res.set('Retry-After', String(result.retryAfterSec));
+      res.status(result.status).json(result.body);
+      return;
+    }
+  }
+
+  const clientChartMatch = /^\/api\/admin\/clients\/([^/]+)\/charts$/.exec(route);
+  if (clientChartMatch && method === 'POST') {
+    const clientId = decodeURIComponent(clientChartMatch[1]);
+    const body = (parseJsonBody(req.body) || {}) as Record<string, unknown>;
+    const result = await handleAdminCreateScalpChart({
+      getHeader: (name) => getHeaderString(req.headers[name.toLowerCase()]) || undefined,
+      clientId,
+      body,
+    });
+    if (result.retryAfterSec) res.set('Retry-After', String(result.retryAfterSec));
+    res.status(result.status).json(result.body);
+    return;
+  }
+
+  const clientDetailMatch = /^\/api\/admin\/clients\/([^/]+)$/.exec(route);
+  if (clientDetailMatch) {
+    const clientId = decodeURIComponent(clientDetailMatch[1]);
+    const getHeader = (name: string) => getHeaderString(req.headers[name.toLowerCase()]) || undefined;
+    if (method === 'GET') {
+      const result = await handleAdminGetClientDetail({ getHeader, clientId });
+      if (result.retryAfterSec) res.set('Retry-After', String(result.retryAfterSec));
+      res.status(result.status).json(result.body);
+      return;
+    }
+    if (method === 'PATCH') {
+      const body = (parseJsonBody(req.body) || {}) as Record<string, unknown>;
+      const result = await handleAdminUpdateClient({ getHeader, clientId, body });
+      if (result.retryAfterSec) res.set('Retry-After', String(result.retryAfterSec));
+      res.status(result.status).json(result.body);
+      return;
+    }
+  }
+
+  if (route === '/api/admin/pos/orders') {
+    const getHeader = (name: string) => getHeaderString(req.headers[name.toLowerCase()]) || undefined;
+    if (method === 'GET') {
+      const result = await handleAdminListPosOrders({
+        getHeader,
+        locationId: typeof req.query.locationId === 'string' ? req.query.locationId : null,
+        status: typeof req.query.status === 'string' ? req.query.status : null,
+      });
+      if (result.retryAfterSec) res.set('Retry-After', String(result.retryAfterSec));
+      res.status(result.status).json(result.body);
+      return;
+    }
+    if (method === 'POST') {
+      const body = (parseJsonBody(req.body) || {}) as Record<string, unknown>;
+      const result = await handleAdminCreatePosOrder({ getHeader, body });
+      if (result.retryAfterSec) res.set('Retry-After', String(result.retryAfterSec));
+      res.status(result.status).json(result.body);
+      return;
+    }
+  }
+
+  const posCheckoutMatch = /^\/api\/admin\/pos\/orders\/([^/]+)\/checkout$/.exec(route);
+  if (posCheckoutMatch && method === 'POST') {
+    const orderId = decodeURIComponent(posCheckoutMatch[1]);
+    const body = (parseJsonBody(req.body) || {}) as Record<string, unknown>;
+    const result = await handleAdminCheckoutPosOrder({
+      getHeader: (name) => getHeaderString(req.headers[name.toLowerCase()]) || undefined,
+      orderId,
+      body,
+    });
+    if (result.retryAfterSec) res.set('Retry-After', String(result.retryAfterSec));
+    res.status(result.status).json(result.body);
+    return;
+  }
+
+  if (route === '/api/admin/pos/terminal/connection-token' && method === 'POST') {
+    const body = (parseJsonBody(req.body) || {}) as Record<string, unknown>;
+    const result = await handleAdminTerminalConnectionToken({
+      getHeader: (name) => getHeaderString(req.headers[name.toLowerCase()]) || undefined,
+      body,
+    });
+    if (result.retryAfterSec) res.set('Retry-After', String(result.retryAfterSec));
+    res.status(result.status).json(result.body);
+    return;
+  }
+
+  if (route === '/api/admin/pos/terminal/readers' && method === 'GET') {
+    const result = await handleAdminListTerminalReaders({
+      getHeader: (name) => getHeaderString(req.headers[name.toLowerCase()]) || undefined,
+      locationId: typeof req.query.locationId === 'string' ? req.query.locationId : null,
+    });
+    if (result.retryAfterSec) res.set('Retry-After', String(result.retryAfterSec));
+    res.status(result.status).json(result.body);
+    return;
+  }
+
+  if (route === '/api/admin/pos/terminal/payment-intent' && method === 'POST') {
+    const body = (parseJsonBody(req.body) || {}) as Record<string, unknown>;
+    const result = await handleAdminCreateTerminalPaymentIntent({
+      getHeader: (name) => getHeaderString(req.headers[name.toLowerCase()]) || undefined,
+      body,
+    });
+    if (result.retryAfterSec) res.set('Retry-After', String(result.retryAfterSec));
     res.status(result.status).json(result.body);
     return;
   }
