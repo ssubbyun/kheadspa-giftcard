@@ -1159,18 +1159,30 @@ export default function CalendarPosPanel({
                         onChange={(e) => setSelectedReaderId(e.target.value)}
                         className="px-2.5 py-1.5 rounded-lg border border-[#d6c9bf]"
                       >
-                        {readers.map((r) => (
-                          <option key={r.id} value={r.id}>
-                            {r.label} ({r.status})
+                        {readers.length === 0 ? (
+                          <option value="">
+                            {lang === 'ko'
+                              ? '등록된 Wi-Fi 단말기 없음 (Stripe 등록 필요)'
+                              : 'No Wi-Fi reader registered yet'}
                           </option>
-                        ))}
+                        ) : (
+                          readers.map((r) => (
+                            <option key={r.id} value={r.id}>
+                              {r.label} ({r.status})
+                            </option>
+                          ))
+                        )}
                       </select>
                     </div>
                     <div className="flex flex-wrap gap-2">
                       <button
                         type="button"
                         data-testid="pos-charge-reader-btn"
-                        disabled={posBusy || Boolean(pendingReaderCharge)}
+                        disabled={
+                          posBusy ||
+                          Boolean(pendingReaderCharge) ||
+                          (readers.length === 0 && !demoCheckoutAllowed)
+                        }
                         onClick={() => handleAddCardTender('card_terminal')}
                         className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#061910] text-white font-semibold cursor-pointer disabled:opacity-40"
                       >

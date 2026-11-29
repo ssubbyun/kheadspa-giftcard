@@ -1212,6 +1212,21 @@ export async function handleAdminCreateTerminalPaymentIntent(params: {
         ? params.body.readerId.trim()
         : undefined;
 
+    if (
+      rawMode === 'card_terminal' &&
+      !Boolean(params.body.demoMode) &&
+      hasRealStripeSecretKey() &&
+      !readerId
+    ) {
+      return {
+        status: 400,
+        body: {
+          error: '청구할 Stripe Wi-Fi 단말기(readerId)를 선택해 주세요.',
+          code: 'READER_REQUIRED',
+        },
+      };
+    }
+
     let stripeCustomerId: string | undefined;
     let stripePaymentMethodId: string | undefined;
     if (rawMode === 'card_on_file' && order.bookingId) {
